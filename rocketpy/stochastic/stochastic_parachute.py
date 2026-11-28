@@ -2,36 +2,8 @@
 
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.rocket import Parachute
-from rocketpy.rocket.parachute import _is_a_height_trigger
 
 from .stochastic_model import StochasticModel, _sampler_seed
-
-
-def _is_a_trigger(member):
-    """One of the forms ``Parachute`` accepts, and no more.
-
-    The numeric forms defer to ``Parachute``'s own predicate instead of
-    restating it. Both were written out separately before and drifted: this one
-    kept ``(int, float)`` while ``Parachute`` widened to ``numbers.Real``, so a
-    ``numpy.int64`` height was refused here even though the ``Parachute`` it
-    would have built accepts it. Calling the same function is what keeps the
-    promise that what this accepts is what a parachute accepts.
-
-    That applies to the delay of a ``("time", t_deploy)`` trigger too, so a
-    string is refused rather than quietly coerced by ``float()``.
-    """
-    if callable(member):
-        return True
-    if isinstance(member, str):
-        return member.lower() == "apogee"
-    if (
-        isinstance(member, (tuple, list))
-        and len(member) == 2
-        and isinstance(member[0], str)
-        and member[0].lower() == "time"
-    ):
-        return bool(_is_a_height_trigger(member[1]) and member[1] > 0)
-    return _is_a_height_trigger(member)
 
 
 class StochasticParachute(StochasticModel):
@@ -170,15 +142,17 @@ class StochasticParachute(StochasticModel):
             "`trigger` must be a non-empty list whose members are "
             "callables, the string 'apogee', heights, or ('time', t_deploy)"
         )
-        # Raised rather than asserted: `python -O` strips an assert, and this
-        # is the only thing standing between a bad trigger and a Parachute
-        # that either refuses it much later or reads True as a height of 1.
-        if not isinstance(trigger, list) or not all(
-            _is_a_trigger(member) for member in trigger
-        ):
+        if not isinstance(trigger, list):
             raise StochasticTypeError(error_msg)
         if not trigger:
             raise StochasticValueError(error_msg)
+        # Parachute decides what a valid trigger is. Each simulation draws one
+        # member, so a bad one would otherwise fail only when it is drawn.
+        for member in trigger:
+            try:
+                Parachute(self.parachute.name, 1.0, member, 100)
+            except ValueError as error:
+                raise StochasticTypeError(f"{error_msg}. {error}") from error
 
     def _validate_noise(self, noise):
         """Validates the noise input. If the noise input argument is not
