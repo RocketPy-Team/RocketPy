@@ -744,22 +744,6 @@ def test_potential_energy_extrapolates_gravity_above_sampled_domain():
     assert delta_potential == pytest.approx(expected_delta, rel=1e-6)
 
 
-def test_gravitational_potential_per_mass_nan_altitude():
-    """A NaN altitude must yield NaN potential per mass so a diverged
-    trajectory node appears as a gap rather than a finite (often zero)
-    value.
-    """
-    flight = _drag_free_ballistic_flight(gravity=9.81)
-    altitudes = np.array([0.0, np.nan, 100.0])
-
-    potential_per_mass = flight._gravitational_potential_per_mass(altitudes)
-
-    assert potential_per_mass[0] == pytest.approx(0.0)
-    assert np.isnan(potential_per_mass[1])
-    assert potential_per_mass[2] == pytest.approx(9.81 * 100.0)
-    assert np.isnan(flight._gravitational_potential_per_mass(np.nan))
-
-
 @pytest.mark.parametrize(
     "flight_time_attr",
     ["t_initial", "out_of_rail_time", "apogee_time", "t_final"],

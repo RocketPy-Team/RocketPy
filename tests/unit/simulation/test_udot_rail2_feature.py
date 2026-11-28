@@ -26,6 +26,19 @@ from rocketpy.mathutils import Matrix, Vector
 from rocketpy.simulation.flight import Flight
 
 
+def _rail_direction(flight):
+    """Unit vector along the rail, in the inertial frame."""
+    inclination = math.radians(flight.inclination)
+    heading = math.radians(flight.heading)
+    return Vector(
+        [
+            math.cos(inclination) * math.sin(heading),
+            math.cos(inclination) * math.cos(heading),
+            math.sin(inclination),
+        ]
+    )
+
+
 def _make_flight(rocket, environment, **kwargs):
     return Flight(
         rocket=rocket,
@@ -159,7 +172,7 @@ def test_udot_rail2_button_stays_on_rail(calisto_robust, example_spaceport_env):
     """The lower rail button stays on the rail line throughout the window."""
     flight = _make_flight(calisto_robust, example_spaceport_env)
     r_b = _lower_button_body_position(flight.rocket)
-    rail_dir = flight.attitude_unit
+    rail_dir = _rail_direction(flight)
     rows = _tip_off_rows(flight)
     first_state = rows[0][1:]
     rail_origin = (
@@ -264,7 +277,7 @@ def _pivot_model_end_state(flight, inclination):
         )
         return [s_dot, phi_dot, s_ddot, phi_ddot]
 
-    speed = start[3:6] @ np.array(list(flight.attitude_unit))
+    speed = start[3:6] @ np.array(list(_rail_direction(flight)))
     end = solve_ivp(
         derivative,
         (t1, t2),
@@ -280,7 +293,7 @@ def _pitch_from_the_rail(flight, state):
     """Pitch angle and pitch rate of the rocket in the vertical plane of the
     rail, measured from the rail and positive when the nose rises."""
     state = np.array(state)
-    rail = np.array(list(flight.attitude_unit))
+    rail = np.array(list(_rail_direction(flight)))
     up = np.array([0.0, 0.0, 1.0])
     across = up - (up @ rail) * rail
     across /= np.linalg.norm(across)
@@ -363,7 +376,7 @@ def test_udot_rail2_reports_the_force_on_the_lower_button():
         ]
     )
     force = np.array(Matrix.transformation(state[6:10])) @ force_body
-    rail = np.array(list(flight.attitude_unit))
+    rail = np.array(list(_rail_direction(flight)))
     up_across_the_rail = np.array([0.0, 0.0, 1.0]) - rail[2] * rail
     up_across_the_rail /= np.linalg.norm(up_across_the_rail)
 
@@ -416,8 +429,8 @@ def test_udot_rail2_is_skipped_where_it_cannot_run(
 def test_udot_rail2_is_skipped_for_a_given_initial_solution(
     calisto_robust, example_spaceport_env
 ):
-    """A flight that starts from a given state has no rail phases. The rail
-    direction is still defined, and no window is reported."""
+    """A flight that starts from a given state has no rail phases, and no
+    window is reported."""
     launch = _make_flight(calisto_robust, example_spaceport_env)
     mid_flight_state = list(launch.solution[len(launch.solution) // 2])
 
@@ -427,9 +440,6 @@ def test_udot_rail2_is_skipped_for_a_given_initial_solution(
 
     assert "udot_rail2" not in _phase_names(continuation)
     assert continuation.tip_off_duration == 0
-    assert abs(continuation.attitude_unit) == pytest.approx(1)
-    for axis in range(3):
-        assert continuation.attitude_unit[axis] == launch.attitude_unit[axis]
 
 
 def test_udot_rail2_reports_the_window_in_prints(

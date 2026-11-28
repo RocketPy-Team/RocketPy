@@ -162,13 +162,12 @@ class Flight:
     Flight.y : list
         Current integration state vector u.
     Flight.out_of_rail_time : int, float
-        Time, in seconds, in which the rocket completely leaves the
-        rail.
+        Time, in seconds, at which the upper rail button leaves the rail. The
+        rocket is fully off the rail at ``tip_off_end_time``.
     Flight.out_of_rail_state : list
-        State vector u corresponding to state when the rocket
-        completely leaves the rail.
+        State vector u when the upper rail button leaves the rail.
     Flight.out_of_rail_velocity : int, float
-        Velocity, in m/s, with which the rocket completely leaves the
+        Velocity, in m/s, of the rocket when the upper rail button leaves the
         rail.
     Flight.apogee_state : array
         State vector u corresponding to state when the rocket's
@@ -425,7 +424,8 @@ class Flight:
     Flight.initial_stability_margin : float
         Rocket's initial stability margin in calibers.
     Flight.out_of_rail_stability_margin : float
-        Rocket's stability margin in calibers when it leaves the rail.
+        Rocket's stability margin in calibers when the upper rail button
+        leaves the rail.
     Flight.stream_velocity_x : Function
         Freestream velocity x (East) component, in m/s, as a function of
         time.
@@ -1622,16 +1622,6 @@ class Flight:
 
     def __init_flight_state(self):
         """Initialize flight state variables."""
-        # The rail is a fixed inertial line set by the launch inclination and
-        # heading, so its unit vector is known regardless of how the flight
-        # state is initialized. udot_rail2 constrains the lower button to it.
-        self.attitude_unit = Vector(
-            [
-                np.cos(np.radians(self.inclination)) * np.sin(np.radians(self.heading)),
-                np.cos(np.radians(self.inclination)) * np.cos(np.radians(self.heading)),
-                np.sin(np.radians(self.inclination)),
-            ]
-        )
         if self.initial_solution is None:
             # Initialize time and state variables
             self.t_initial = 0
@@ -2018,9 +2008,19 @@ class Flight:
             - Matrix([[shift, 0, 0], [0, shift, 0], [0, 0, 0]])
         ).inverse
 
+        # Unit vector along the rail, in the inertial frame
+        inclination = np.radians(self.inclination)
+        heading = np.radians(self.heading)
+        rail_direction = Vector(
+            [
+                np.cos(inclination) * np.sin(heading),
+                np.cos(inclination) * np.cos(heading),
+                np.sin(inclination),
+            ]
+        )
         # Two unit vectors perpendicular to the rail, in the body frame, built
         # from a body axis that is not parallel to the rail
-        rail = Kt @ self.attitude_unit
+        rail = Kt @ rail_direction
         e1 = rail ^ Vector([1, 0, 0] if abs(rail.x) < 0.9 else [0, 1, 0])
         e1 = e1 / abs(e1)
         e2 = rail ^ e1
@@ -3311,7 +3311,9 @@ class Flight:
 
     @property
     def out_of_rail_velocity(self):
-        """Velocity at which the rocket leaves the launch rail."""
+        """Velocity of the rocket when the upper rail button leaves the rail,
+        in m/s. The rocket is fully off the rail at :attr:`tip_off_end_time`.
+        """
         return self.speed.get_value_opt(self.out_of_rail_time)
 
     @property
@@ -3597,7 +3599,7 @@ class Flight:
 
     @property
     def out_of_rail_stability_margin(self):
-        """Stability margin at the time the rocket leaves the rail.
+        """Stability margin when the upper rail button leaves the rail.
 
         Returns
         -------
@@ -3723,7 +3725,8 @@ class Flight:
         """
         total_mass = deepcopy(self.rocket.total_mass)
         total_mass.set_discrete_based_on_model(self.z)
-        potential_per_mass = self._gravitational_potential_per_mass(self.z.y_array)
+        gravity = self.env.gravity
+        potential_per_mass = [gravity.integral(0, z) for z in self.z.y_array]
         gravitational_potential = Function(
             np.column_stack((self.z.x_array, potential_per_mass)),
             "Time (s)",
@@ -3732,47 +3735,6 @@ class Flight:
             extrapolation="constant",
         )
         return total_mass * gravitational_potential
-
-    def _gravitational_potential_per_mass(self, altitude):
-        """Potential per unit mass relative to sea level.
-
-        Parameters
-        ----------
-        altitude : float or array_like
-            Geometric height above sea level in meters.
-
-        Returns
-        -------
-        float or np.ndarray
-            ``∫_0^z g(h) dh`` in J/kg, using ``Environment.gravity``.
-            Non-sampled gravity is discretized once over the altitude
-            range without mutating ``Environment.gravity``, so its
-            potential carries that sampling error. The
-            antiderivative of the interpolant is evaluated so that the
-            potential stays consistent with the dynamics, including
-            constant extrapolation of ``g`` outside its sampled domain.
-            NaN altitudes yield NaN potential.
-        """
-        gravity = self.env.gravity
-        altitudes = np.asarray(altitude, dtype=float)
-        if not (gravity.is_array_source() and gravity.__dom_dim__ == 1):
-            finite_altitudes = np.atleast_1d(altitudes)
-            finite_altitudes = finite_altitudes[np.isfinite(finite_altitudes)]
-            if finite_altitudes.size:
-                lower = min(0.0, float(np.min(finite_altitudes)))
-                upper = max(0.0, float(np.max(finite_altitudes)))
-            else:
-                lower, upper = 0.0, 1.0
-            if lower == upper:
-                upper = lower + 1.0
-            gravity = gravity.set_discrete(lower, upper, mutate_self=False)
-        potential_per_mass = gravity._evaluator.definite_integral(0.0, altitudes)
-        potential_per_mass = np.where(
-            np.isfinite(altitudes), potential_per_mass, np.nan
-        )
-        if np.ndim(altitude) == 0:
-            return float(np.reshape(potential_per_mass, -1)[0])
-        return potential_per_mass
 
     # Total Mechanical Energy
     @funcify_method("Time (s)", "Mechanical Energy (J)", "spline", "constant")

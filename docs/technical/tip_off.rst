@@ -76,8 +76,7 @@ instantaneous center of mass gives
    - \mathbf{r}_{CM}\mathbf{r}_{CM}^{\mathsf T}\right).
 
 The rail is a line fixed in the inertial frame, set by the launch inclination
-and heading. Its unit vector is the ``attitude_unit`` attribute of
-:class:`rocketpy.Flight`. The constrained body point is the lower rail button,
+and heading. The constrained body point is the lower rail button,
 at the fixed body position :math:`\mathbf{r}_{B}` relative to the CDM.
 
 The constraint
