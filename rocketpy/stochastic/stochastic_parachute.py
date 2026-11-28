@@ -1,5 +1,6 @@
 """Defines the StochasticParachute class."""
 
+from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.rocket import Parachute
 from rocketpy.rocket.parachute import _is_a_height_trigger
 
@@ -29,7 +30,7 @@ def _is_a_trigger(member):
         and isinstance(member[0], str)
         and member[0].lower() == "time"
     ):
-        return bool(_is_a_height_trigger(member[1]) and member[1] >= 0)
+        return bool(_is_a_height_trigger(member[1]) and member[1] > 0)
     return _is_a_height_trigger(member)
 
 
@@ -165,19 +166,19 @@ class StochasticParachute(StochasticModel):
         if trigger is None:
             return
 
-        valid = (
-            isinstance(trigger, list)
-            and bool(trigger)
-            and all(_is_a_trigger(member) for member in trigger)
+        error_msg = (
+            "`trigger` must be a non-empty list whose members are "
+            "callables, the string 'apogee', heights, or ('time', t_deploy)"
         )
         # Raised rather than asserted: `python -O` strips an assert, and this
         # is the only thing standing between a bad trigger and a Parachute
         # that either refuses it much later or reads True as a height of 1.
-        if not valid:
-            raise AssertionError(
-                "`trigger` must be a non-empty list whose members are "
-                "callables, the string 'apogee', heights, or ('time', t_deploy)"
-            )
+        if not isinstance(trigger, list) or not all(
+            _is_a_trigger(member) for member in trigger
+        ):
+            raise StochasticTypeError(error_msg)
+        if not trigger:
+            raise StochasticValueError(error_msg)
 
     def _validate_noise(self, noise):
         """Validates the noise input. If the noise input argument is not
@@ -189,7 +190,7 @@ class StochasticParachute(StochasticModel):
                 isinstance(noise, list)
                 and all(isinstance(member, tuple) for member in noise)
             ):
-                raise AssertionError(
+                raise StochasticTypeError(
                     "`noise` must be a list of tuples in the form of "
                     "(mean, standard deviation, time-correlation)"
                 )
@@ -207,11 +208,17 @@ class StochasticParachute(StochasticModel):
         # Tie pressure noise into the Monte Carlo seed tree when one is set.
         # Key by parachute name so drogue and main on the same rocket do not
         # share one noise stream.
+        noise_seed = None
         if self._seed is not None:
-            generated_dict["seed"] = _sampler_seed(
+            # Cut to 63 bits: the seed is recorded in the inputs, and pandas
+            # reads JSON integers as int64.
+            noise_seed = _sampler_seed(
                 self._seed, ("pressure_noise", generated_dict["name"])
-            )
-            # Recorded after the seed is in, or the inputs describe a parachute
-            # with noise nobody can reproduce.
-            self._record_draw(generated_dict)
-        return Parachute(**generated_dict)
+            ) & (2**63 - 1)
+            # Recorded with the seed, or the inputs describe a parachute with
+            # noise nobody can reproduce. Rebuild it with Parachute.from_dict.
+            self._record_draw({**generated_dict, "seed": noise_seed})
+        parachute = Parachute(**generated_dict)
+        if noise_seed is not None:
+            parachute._set_noise_seed(noise_seed)
+        return parachute

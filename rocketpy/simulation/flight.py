@@ -932,6 +932,9 @@ class Flight:
             else:
                 continue  # Parachute already triggered, skip to next
 
+            if self.__defer_trigger_on_rail(parachute, node.t):
+                continue
+
             # Create phase for time after detection and before inflation
             # Must only be created if parachute has any lag
             i = 1
@@ -982,6 +985,30 @@ class Flight:
             return True
 
         return False
+
+    def __defer_trigger_on_rail(self, parachute, t):
+        """Cancel a parachute trigger that fires before the rocket leaves the
+        rail and remember it, returning whether it was cancelled.
+
+        Deploying there would swap the rail dynamics for free flight, so the
+        rocket would sink into the ground or lose the parachute at rail exit.
+        The error is raised at rail exit, once that time is known.
+        """
+        if len(self.out_of_rail_state) > 1:
+            return False
+        self._triggered_on_rail.append((parachute, t))
+        return True
+
+    def __raise_if_triggered_on_rail(self):
+        """Raise if a parachute trigger fired before the rail exit."""
+        if not self._triggered_on_rail:
+            return
+        parachute, t = self._triggered_on_rail[0]
+        raise ValueError(
+            f"Parachute '{parachute.name}' is set to deploy at {round(t, 3):g} s, "
+            f"before the rocket leaves the rail at "
+            f"{round(self.out_of_rail_time, 3):g} s."
+        )
 
     def __check_simulation_events(self, phase, phase_index, node_index):
         """Check for simulation events like out of rail, apogee, and impact.
@@ -1094,6 +1121,7 @@ class Flight:
         self.out_of_rail_time = self.t
         self.out_of_rail_time_index = len(self.solution) - 1
         self.out_of_rail_state = self.y_sol
+        self.__raise_if_triggered_on_rail()
         # Tip-off runs only with two buttons on the rail and the standard
         # 6 DOF equations. Otherwise the rocket goes straight to free flight.
         if (
@@ -1423,6 +1451,9 @@ class Flight:
             # Remove parachute from flight parachutes
             self.parachutes.remove(parachute)
 
+            if self.__defer_trigger_on_rail(parachute, overshootable_node.t):
+                continue
+
             # Create phase for time after detection and before inflation
             # Must only be created if parachute has any lag
             i = 1
@@ -1585,6 +1616,7 @@ class Flight:
         self.impact_velocity = 0
         self.impact_state = np.array([0])
         self.parachute_events = []
+        self._triggered_on_rail = []
         self.__post_processed_variables = []
         self._tip_off_button_forces = []
 
@@ -3682,20 +3714,65 @@ class Flight:
     # Potential Energy
     @funcify_method("Time (s)", "Potential Energy (J)", "spline", "constant")
     def potential_energy(self):
-        """Gravitational potential energy as a Function of time, given by
-        ``mu * m * (1 / R - 1 / (R + z))``. It is zero at sea level and
-        positive above it, increasing with altitude."""
-        # Constants
-        # TODO: this constant should come from Environment.
-        standard_gravitational_parameter = 3.986004418e14
-        # Redefine total_mass time grid to allow for efficient Function algebra
+        """Gravitational potential energy as a Function of time.
+
+        Computed as ``m * ∫_0^z g(h) dh``, where ``g`` is
+        ``Environment.gravity``, the same model used to integrate the
+        trajectory. The potential is zero at sea level and positive above
+        it, increasing with altitude.
+        """
         total_mass = deepcopy(self.rocket.total_mass)
         total_mass.set_discrete_based_on_model(self.z)
-        return (
-            standard_gravitational_parameter
-            * total_mass
-            * (1 / self.env.earth_radius - 1 / (self.z + self.env.earth_radius))
+        potential_per_mass = self._gravitational_potential_per_mass(self.z.y_array)
+        gravitational_potential = Function(
+            np.column_stack((self.z.x_array, potential_per_mass)),
+            "Time (s)",
+            "Gravitational Potential (J/kg)",
+            interpolation=self.z.__interpolation__,
+            extrapolation="constant",
         )
+        return total_mass * gravitational_potential
+
+    def _gravitational_potential_per_mass(self, altitude):
+        """Potential per unit mass relative to sea level.
+
+        Parameters
+        ----------
+        altitude : float or array_like
+            Geometric height above sea level in meters.
+
+        Returns
+        -------
+        float or np.ndarray
+            ``∫_0^z g(h) dh`` in J/kg, using ``Environment.gravity``.
+            Non-sampled gravity is discretized once over the altitude
+            range without mutating ``Environment.gravity``, so its
+            potential carries that sampling error. The
+            antiderivative of the interpolant is evaluated so that the
+            potential stays consistent with the dynamics, including
+            constant extrapolation of ``g`` outside its sampled domain.
+            NaN altitudes yield NaN potential.
+        """
+        gravity = self.env.gravity
+        altitudes = np.asarray(altitude, dtype=float)
+        if not (gravity.is_array_source() and gravity.__dom_dim__ == 1):
+            finite_altitudes = np.atleast_1d(altitudes)
+            finite_altitudes = finite_altitudes[np.isfinite(finite_altitudes)]
+            if finite_altitudes.size:
+                lower = min(0.0, float(np.min(finite_altitudes)))
+                upper = max(0.0, float(np.max(finite_altitudes)))
+            else:
+                lower, upper = 0.0, 1.0
+            if lower == upper:
+                upper = lower + 1.0
+            gravity = gravity.set_discrete(lower, upper, mutate_self=False)
+        potential_per_mass = gravity._evaluator.definite_integral(0.0, altitudes)
+        potential_per_mass = np.where(
+            np.isfinite(altitudes), potential_per_mass, np.nan
+        )
+        if np.ndim(altitude) == 0:
+            return float(np.reshape(potential_per_mass, -1)[0])
+        return potential_per_mass
 
     # Total Mechanical Energy
     @funcify_method("Time (s)", "Mechanical Energy (J)", "spline", "constant")
