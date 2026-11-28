@@ -2274,9 +2274,10 @@ class Environment:
     def __stack_open_meteo_members(self, hourly, time_index, member_suffixes):
         """Stacks each ensemble member's profile into regular 2D arrays.
 
-        Members may resolve a different number of pressure levels, so every
-        profile is truncated to the shortest one; otherwise the stacked arrays
-        would be ragged and could not be indexed by member.
+        All members share one list of pressure levels, so only the levels that
+        every member has data for are kept. Members can miss different levels,
+        and each row of the stacked arrays must be the same pressure level for
+        every member.
 
         Parameters
         ----------
@@ -2293,41 +2294,57 @@ class Environment:
             The pressure levels (hPa) plus the geometric heights, temperatures
             and wind components, each as an array of shape
             ``(members, levels)``.
+
+        Raises
+        ------
+        ValueError
+            If the members have fewer than two pressure levels in common.
         """
-        levels = None
+        profiles = [
+            self.__parse_open_meteo_levels(hourly, time_index, suffix)
+            for suffix in member_suffixes
+        ]
+
+        shared_levels = set(profiles[0][0]).intersection(
+            *(member_levels for member_levels, *_ in profiles[1:])
+        )
+        levels = np.array([level for level in profiles[0][0] if level in shared_levels])
+        if len(levels) < 2:
+            raise ValueError(
+                "The Open-Meteo ensemble members have fewer than two pressure "
+                "levels in common for this location and time, which is not "
+                "enough to build an atmospheric profile."
+            )
+
         heights = []
         temperatures = []
         wind_us = []
         wind_vs = []
 
-        for suffix in member_suffixes:
-            (
-                member_levels,
-                geopotential_heights,
-                member_temperatures,
-                member_wind_u,
-                member_wind_v,
-            ) = self.__parse_open_meteo_levels(hourly, time_index, suffix)
-
-            if levels is None or len(member_levels) < len(levels):
-                levels = member_levels
+        for (
+            member_levels,
+            geopotential_heights,
+            member_temperatures,
+            member_wind_u,
+            member_wind_v,
+        ) in profiles:
+            # Rows of this member that hold the shared levels, in the same order
+            rows = [np.flatnonzero(member_levels == level)[0] for level in levels]
             heights.append(
                 geopotential_height_to_geometric_height(
-                    geopotential_heights, self.earth_radius
+                    geopotential_heights[rows], self.earth_radius
                 )
             )
-            temperatures.append(member_temperatures)
-            wind_us.append(member_wind_u)
-            wind_vs.append(member_wind_v)
-
-        profile_length = min(len(levels), *(len(h) for h in heights))
+            temperatures.append(member_temperatures[rows])
+            wind_us.append(member_wind_u[rows])
+            wind_vs.append(member_wind_v[rows])
 
         return (
-            levels[:profile_length],
-            np.array([h[:profile_length] for h in heights]),
-            np.array([t[:profile_length] for t in temperatures]),
-            np.array([u[:profile_length] for u in wind_us]),
-            np.array([v[:profile_length] for v in wind_vs]),
+            levels,
+            np.array(heights),
+            np.array(temperatures),
+            np.array(wind_us),
+            np.array(wind_vs),
         )
 
     def process_open_meteo_ensemble(self, model="gfs05"):
