@@ -413,6 +413,82 @@ class TestOpenMeteoEnsemble:
             [100_000.0, 85_000.0, 50_000.0]
         )
 
+    @staticmethod
+    def _response_with_gaps(levels, missing_level_by_suffix):
+        """Builds an ensemble payload where a member can lack one pressure level.
+
+        Parameters
+        ----------
+        levels : dict
+            Mapping of pressure level (hPa) to its variables.
+        missing_level_by_suffix : dict
+            Mapping of member suffix to the pressure level (hPa) that member
+            has no data for, or ``None`` for a member with every level.
+        """
+        hourly = {}
+        for suffix, missing_level in missing_level_by_suffix.items():
+            member_levels = {
+                level: dict.fromkeys(variables) if level == missing_level else variables
+                for level, variables in levels.items()
+            }
+            hourly.update(
+                _build_hourly(levels=member_levels, member_suffixes=(suffix,))
+            )
+        return _build_response(hourly=hourly)
+
+    def test_members_missing_different_levels_keep_the_shared_levels(
+        self, example_euroc_env, monkeypatch
+    ):
+        """Keep each row at the same pressure level for every member.
+
+        One member has no data at the lowest level and another has none at the
+        highest one. Only the two levels all members share must remain, and
+        every member's pressure at those heights must be the level's pressure.
+        """
+        # Arrange
+        levels = {
+            **FAKE_LEVELS,
+            700: {
+                "temperature": -5.0,
+                "geopotential_height": 3000.0,
+                "wind_speed": 25.0,
+                "wind_direction": 180.0,
+            },
+        }
+        response = self._response_with_gaps(
+            levels, {"": None, "_member01": 1000, "_member02": 500}
+        )
+        _patch_ensemble(monkeypatch, response=response)
+
+        # Act
+        example_euroc_env.set_atmospheric_model(type="open_meteo_ensemble")
+
+        # Assert
+        assert example_euroc_env.level_ensemble == pytest.approx([85_000.0, 70_000.0])
+        assert example_euroc_env.height_ensemble.shape == (3, 2)
+        for member in range(3):
+            example_euroc_env.select_ensemble_member(member)
+            height_850, height_700 = example_euroc_env.height_ensemble[member]
+            assert example_euroc_env.pressure(height_850) == pytest.approx(85_000.0)
+            assert example_euroc_env.pressure(height_700) == pytest.approx(70_000.0)
+            # 5 degC at 850 hPa and -5 degC at 700 hPa
+            assert example_euroc_env.temperature(height_850) == pytest.approx(278.15)
+            assert example_euroc_env.temperature(height_700) == pytest.approx(268.15)
+
+    def test_members_with_one_shared_level_raise(self, example_euroc_env, monkeypatch):
+        """Fail clearly when the members share too few levels for a profile."""
+        # Arrange: only the 850 hPa level has data in every member
+        response = self._response_with_gaps(
+            FAKE_LEVELS, {"": None, "_member01": 1000, "_member02": 500}
+        )
+        _patch_ensemble(monkeypatch, response=response)
+
+        # Act and assert
+        with pytest.raises(
+            ValueError, match="fewer than two pressure levels in common"
+        ):
+            example_euroc_env.set_atmospheric_model(type="open_meteo_ensemble")
+
     def test_payload_without_members_raises(self, example_euroc_env, monkeypatch):
         """Fail clearly when the response carries no ensemble members at all."""
         _patch_ensemble(monkeypatch, response=_build_response())
