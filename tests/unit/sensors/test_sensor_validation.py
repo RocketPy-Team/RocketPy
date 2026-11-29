@@ -69,7 +69,7 @@ def test_live_rng_objects_are_rejected(seed):
 )
 def test_non_integer_seeds_are_rejected(seed):
     """NumPy refuses a seed that is not made of integers."""
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="SeedSequence|integer"):
         Barometer(sampling_rate=1, seed=seed)
 
 
@@ -114,7 +114,7 @@ def test_integer_ndarray_seed_is_accepted():
 def test_float_ndarray_seed_is_rejected():
     """The dtype is what decides it: a float array cannot seed
     ``default_rng``, so it must be refused with the others."""
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="SeedSequence|integer"):
         Barometer(sampling_rate=1, seed=np.array([1.0, 2.0]))
 
 

@@ -693,8 +693,7 @@ def test_potential_energy_matches_altitude_dependent_gravity_integral():
 
 def test_potential_energy_with_callable_gravity_assigned_on_environment():
     """Users can replace ``env.gravity`` with a non-discretized Function
-    after construction. Potential energy must still integrate that model
-    without falling back to a per-node numerical quadrature.
+    after construction. Potential energy must still integrate that model.
     """
     flight = _drag_free_ballistic_flight(gravity=9.81)
     flight.env.gravity = Function(lambda height: 9.81 - height / 1e5)
@@ -742,6 +741,24 @@ def test_potential_energy_extrapolates_gravity_above_sampled_domain():
 
     assert z_apogee > 1000
     assert delta_potential == pytest.approx(expected_delta, rel=1e-6)
+
+
+@pytest.mark.parametrize("callable_gravity", [False, True], ids=["array", "callable"])
+def test_potential_energy_is_nan_at_a_nan_altitude(callable_gravity):
+    """A diverged trajectory node shows as a gap in the potential energy
+    rather than as a finite (often zero) value, for both kinds of gravity.
+    """
+    flight = _drag_free_ballistic_flight(gravity=9.81)
+    if callable_gravity:
+        flight.env.gravity = Function(lambda height: 9.81)
+    source = flight.z.source.copy()
+    source[1, 1] = np.nan
+    flight.z = Function(source, interpolation="linear", extrapolation="constant")
+
+    potential = flight.potential_energy.y_array
+
+    assert np.isnan(potential[1])
+    assert np.all(np.isfinite(np.delete(potential, 1)))
 
 
 @pytest.mark.parametrize(
