@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, GenericSurface, NoseCone, Rocket, SolidMotor
+from rocketpy import Environment, Flight, Function, GenericSurface, NoseCone, Rocket, SolidMotor
 from rocketpy.exceptions import (
     InvalidInertiaError,
     InvalidParameterError,
@@ -1179,6 +1179,99 @@ def test_power_drag_exposed_as_function_objects_and_inputs_preserved():
     # Raw user input is preserved for serialization / round-tripping.
     assert rocket._power_off_drag_input == off_input
     assert rocket._power_on_drag_input == on_input
+
+
+def test_post_construction_drag_assignment_rebuilds_7d_function():
+    """Regression for #1240: drag assigned after construction must update ``*_7d``."""
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+    )
+    rocket.power_off_drag = Function(lambda mach: 0.9)
+    rocket.power_on_drag = Function(lambda mach: 0.9)
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(0.9)
+    assert rocket.power_off_drag_7d(0, 0, 0.3, 1e6, 0, 0, 0) == pytest.approx(0.9)
+    assert rocket.power_on_drag_7d(0, 0, 0.3, 1e6, 0, 0, 0) == pytest.approx(0.9)
+
+    reference = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=Function(lambda mach: 0.9),
+        power_on_drag=Function(lambda mach: 0.9),
+        center_of_mass_without_motor=0,
+    )
+    query = (0, 0, 0.3, 1e6, 0, 0, 0)
+    assert rocket.power_off_drag_7d(*query) == pytest.approx(
+        reference.power_off_drag_7d(*query)
+    )
+    assert rocket.power_on_drag_7d(*query) == pytest.approx(
+        reference.power_on_drag_7d(*query)
+    )
+
+
+@pytest.mark.slow
+def test_post_construction_drag_assignment_affects_flight():
+    """Flight must use drag curves assigned after Rocket construction (#1240)."""
+    env = Environment(latitude=0, longitude=0, elevation=0)
+
+    def build_rocket(cd):
+        motor = SolidMotor(
+            thrust_source=1500,
+            burn_time=3.0,
+            dry_mass=1.8,
+            dry_inertia=(0.125, 0.125, 0.002),
+            center_of_dry_mass_position=0.317,
+            grains_center_of_mass_position=0.397,
+            grain_number=5,
+            grain_separation=0.005,
+            grain_density=1815,
+            grain_outer_radius=0.033,
+            grain_initial_inner_radius=0.015,
+            grain_initial_height=0.12,
+            nozzle_radius=0.033,
+            throat_radius=0.011,
+            nozzle_position=0,
+            coordinate_system_orientation="nozzle_to_combustion_chamber",
+        )
+        rocket = Rocket(
+            radius=0.0635,
+            mass=14.4,
+            inertia=(6.32, 6.32, 0.034),
+            power_off_drag=cd,
+            power_on_drag=cd,
+            center_of_mass_without_motor=0,
+            coordinate_system_orientation="tail_to_nose",
+        )
+        rocket.add_motor(motor, position=-1.255)
+        rocket.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+        rocket.add_trapezoidal_fins(
+            n=4, root_chord=0.120, tip_chord=0.060, span=0.110, position=-1.04956
+        )
+        return rocket
+
+    rocket_assigned = build_rocket(0.5)
+    rocket_assigned.power_off_drag = Function(lambda mach: 0.9)
+    rocket_assigned.power_on_drag = Function(lambda mach: 0.9)
+    rocket_built = build_rocket(0.9)
+
+    flight_kwargs = {
+        "environment": env,
+        "rail_length": 5.2,
+        "inclination": 85,
+        "heading": 0,
+        "terminate_on_apogee": True,
+    }
+    apogee_assigned = Flight(rocket=rocket_assigned, **flight_kwargs).apogee
+    apogee_built = Flight(rocket=rocket_built, **flight_kwargs).apogee
+
+    assert apogee_assigned == pytest.approx(apogee_built, rel=1e-3)
+    assert apogee_assigned < Flight(rocket=build_rocket(0.5), **flight_kwargs).apogee
 
 
 def test_evaluate_reduced_mass_without_motor(calisto_motorless):
