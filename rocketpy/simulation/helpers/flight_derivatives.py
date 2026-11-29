@@ -192,15 +192,10 @@ def udot_rail2(flight, t, u, post_processing=False):
         - Matrix([[shift, 0, 0], [0, shift, 0], [0, 0, 0]])
     ).inverse
 
-    # Unit vector along the rail, in the inertial frame
-    inclination = np.radians(flight.inclination)
-    heading = np.radians(flight.heading)
-    rail_direction = Vector(
-        [
-            np.cos(inclination) * np.sin(heading),
-            np.cos(inclination) * np.cos(heading),
-            np.sin(inclination),
-        ]
+    # Unit vector along the rail, in the inertial frame: the rocket axis when
+    # the upper button left the rail, the rail the rail phase moved it along
+    rail_direction = Matrix.transformation(flight.out_of_rail_state[6:10]) @ Vector(
+        [0, 0, 1]
     )
     # Two unit vectors perpendicular to the rail, in the body frame, built
     # from a body axis that is not parallel to the rail

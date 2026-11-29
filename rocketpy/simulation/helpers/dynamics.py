@@ -488,6 +488,7 @@ BUILT_IN_DYNAMICS = {
     dynamics.name: dynamics
     for dynamics in (
         RAIL_DYNAMICS,
+        TIP_OFF_DYNAMICS,
         SOLID_PROPULSION_DYNAMICS,
         SIX_DOF_DYNAMICS,
         THREE_DOF_DYNAMICS,

@@ -3557,7 +3557,7 @@ class _FlightPlots:
         None
         """
         time = self.flight.mach_number[:, 0]
-        mask = time <= self.first_event_time
+        mask = time <= self.first_parachute_event_time
         time = time[mask]
         mach = self.flight.mach_number[:, 1][mask]
 
@@ -3579,7 +3579,7 @@ class _FlightPlots:
             color="#ff7f0e",
             label="Center of Mass",
         )
-        ax1.set_xlim(0, self.first_event_time)
+        ax1.set_xlim(0, self.first_parachute_event_time)
         ax1.set_title("Center of Pressure Evolution")
         ax1.set_xlabel("Time (s)")
         ax1.set_ylabel("Position (m)")

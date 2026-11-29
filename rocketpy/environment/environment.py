@@ -577,7 +577,6 @@ class Environment:
                 extrapolation="constant",
                 mutate_self=True,
             )
-        self.__reset_height_above_ground_level_function()
 
     def __set_temperature_function(self, source):
         self.temperature = Function(
@@ -669,14 +668,17 @@ class Environment:
             )
         self.barometric_height.set_inputs("Pressure (Pa)")
         self.barometric_height.set_outputs("Height Above Sea Level (m)")
-        self.__reset_height_above_ground_level_function()
 
-    def __reset_height_above_ground_level_function(self):
-        """Set height above ground level function from pressure input."""
-        self.height_above_ground_level = self.barometric_height - self.elevation
-        self.height_above_ground_level.set_inputs("Pressure (Pa)")
-        self.height_above_ground_level.set_outputs("Height Above Ground Level (m)")
-        self.height_above_ground_level.set_title("Height Above Ground Level Profile")
+    @property
+    def height_above_ground_level(self):
+        """Height above ground level, in m, as a Function of the pressure, in
+        Pa. Built from :attr:`barometric_height` and :attr:`elevation` when read,
+        so it follows any later change to either."""
+        height = self.barometric_height - self.elevation
+        height.set_inputs("Pressure (Pa)")
+        height.set_outputs("Height Above Ground Level (m)")
+        height.set_title("Height Above Ground Level Profile")
+        return height
 
     def __reset_wind_speed_function(self):
         # NOTE: assume wind_velocity_x and wind_velocity_y as Function objects
@@ -1278,9 +1280,6 @@ class Environment:
             self.elevation = fetch_open_elevation(self.latitude, self.longitude)
             logger.info("Elevation received: %.2f m", self.elevation)
 
-        if hasattr(self, "barometric_height"):
-            self.__reset_height_above_ground_level_function()
-
     def set_topographic_profile(  # pylint: disable=redefined-builtin, unused-argument
         self, type, file, dictionary="netCDF4", crs=None
     ):
@@ -1790,7 +1789,6 @@ class Environment:
         # Save temperature, pressure and wind profiles
         self.pressure = self.pressure_ISA
         self.barometric_height = self.barometric_height_ISA
-        self.__reset_height_above_ground_level_function()
         self.temperature = self.temperature_ISA
 
         # Set wind profiles to zero
@@ -1885,7 +1883,6 @@ class Environment:
             # Use standard atmosphere
             self.pressure = self.pressure_ISA
             self.barometric_height = self.barometric_height_ISA
-            self.__reset_height_above_ground_level_function()
         else:
             # Use custom input
             self.__set_pressure_function(pressure)
