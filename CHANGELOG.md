@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 <!-- These are the changes that were not released yet, please add them correctly.
 Attention: The newest changes should be on top -->
 
+### Added
+
+### Changed
+
+### Fixed
+
+## [v1.14.0] - 2026-11-29
+
 ### Breaking changes
 
 - Monte Carlo runs with a fixed seed give different results from v1.13. Every simulation is now reseeded from one study `random_seed`, and each `StochasticRocket` component draws from its own random stream, so fixed-seed baselines have to be regenerated. [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1170](https://github.com/RocketPy-Team/RocketPy/pull/1170) [#1213](https://github.com/RocketPy-Team/RocketPy/pull/1213)
@@ -67,6 +75,7 @@ Attention: The newest changes should be on top -->
 
 ### Changed
 
+- REL: bumps up rocketpy version to 1.14.0 [#1245](https://github.com/RocketPy-Team/RocketPy/pull/1245)
 - MNT: Raise `StochasticTypeError` or `StochasticValueError`, from `rocketpy.exceptions`, for invalid inputs to the stochastic models instead of a bare `AssertionError`. Both also subclass `AssertionError`, so existing `except AssertionError` code keeps working. [#1221](https://github.com/RocketPy-Team/RocketPy/pull/1221) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
 - BUG: Negate `com_to_cdm_function` and `nozzle_to_cdm` where `u_dot_generalized` reads them. Both are defined pointing at the center of dry mass and the derivation measures from it, so the moment arm they formed had the wrong sign. Every result out of the generalized equations of motion changes, so a study built on the old numbers will not reproduce. On the measured 2024 Defiance flight the apogee error against 9308.32 m AGL goes from 0.6928 % to 0.6483 %. [#1196](https://github.com/RocketPy-Team/RocketPy/pull/1196) [#1186](https://github.com/RocketPy-Team/RocketPy/issues/1186)
 - ENH: Number new Monte Carlo runs from zero in both execution modes, as the parallel path already did; serial runs used `1..n`, so their `index` shifts by one. Every simulation is now reseeded from one study `random_seed` (a non-negative integer), so individual object seeds are ignored and fixed-seed results from v1.13 change. New input and output rows record that `seed`, and an append refuses logs whose seeds disagree; metadata is kept out of results, statistics and plots. Legacy checkpoints keep their rows when extended, filling index 0 like any other hole, with a warning that their original draws cannot be reproduced. [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
@@ -80,6 +89,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: Install `contextily` with the `monte-carlo` extra on Python 3.14 too, so the background map of the Monte Carlo plots is available there. [#1243](https://github.com/RocketPy-Team/RocketPy/pull/1243)
 - BUG: Keep the members of an `open_meteo_ensemble` on the same pressure levels. When members had data at different levels, some of them got a pressure profile shifted by one level. [#1242](https://github.com/RocketPy-Team/RocketPy/pull/1242) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
 - BUG: Load a saved `PointMassMotor`, `PointMassRocket` or a flight of them. Loading raised a `TypeError`, and the propellant masses and `weathercock_coeff` were not saved. [#1234](https://github.com/RocketPy-Team/RocketPy/pull/1234)
 - BUG: Compute `Flight.potential_energy` from `Environment.gravity` instead of a hard-coded inverse-square `mu`, so `total_energy` matches the integrated dynamics. Stored `potential_energy` and `total_energy` values change; trajectories do not. [#1224](https://github.com/RocketPy-Team/RocketPy/pull/1224) [#1216](https://github.com/RocketPy-Team/RocketPy/issues/1216)
