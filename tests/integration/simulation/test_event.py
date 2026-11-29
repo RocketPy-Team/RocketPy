@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from rocketpy import Environment, Event, Flight, Rocket, SolidMotor
+from rocketpy import Environment, Event, Flight, Parachute, Rocket, SolidMotor
 from rocketpy.simulation.events import Commands, exact_time_solvers
 from rocketpy.simulation.events.event_builders import (
     apogee_callback,
@@ -16,9 +16,11 @@ from rocketpy.simulation.events.event_builders import (
     impact_event_exact_time_function,
     impact_trigger,
     out_of_rail_callback,
-    out_of_rail_exact_time_derivative,
     out_of_rail_exact_time_function,
     out_of_rail_trigger,
+    tip_off_end_callback,
+    tip_off_end_exact_time_function,
+    tip_off_end_trigger,
 )
 from rocketpy.simulation.events.event_execution import apply_exact_time_result
 from rocketpy.simulation.events.exact_time_solvers import (
@@ -305,11 +307,15 @@ def test_commands_api_records_expected_payloads():
 def test_core_event_builders_update_flight_state_and_commands():
     """The built-in event builders should mutate the flight state as expected."""
 
-    out_of_rail_event, apogee_event, impact_event = build_core_events()
+    out_of_rail_event, _, apogee_event, impact_event = build_core_events()
 
     flight = SimpleNamespace(
         env=SimpleNamespace(elevation=0.0),
         effective_1rl=1.0,
+        # No lower rail button exit after the upper one: no tip-off phase
+        effective_2rl=0.0,
+        simulation_mode="6DOF",
+        equations_of_motion="standard",
         out_of_rail_state=np.array([0.0]),
         out_of_rail_time=None,
         out_of_rail_time_index=None,
@@ -349,6 +355,9 @@ def test_core_event_builders_update_flight_state_and_commands():
     assert out_of_rail_event.commands.new_dynamics_kwargs == {}
     assert out_of_rail_event.commands.new_flight_phase is True
     assert out_of_rail_event.commands.new_flight_phase_name == "free_flight"
+    # Without a tip-off phase the rocket is free as the upper button leaves
+    assert flight.tip_off_end_time == flight.out_of_rail_time
+    assert flight.tip_off_end_time_index == flight.out_of_rail_time_index
 
     assert apogee_trigger(
         {"flight": flight, "canonical_state": _sample_state(1.0, -1.0)[1:]}
@@ -390,9 +399,6 @@ def test_core_event_builders_update_flight_state_and_commands():
     assert impact_event.commands._terminate is True
 
     assert out_of_rail_exact_time_function(
-        {"canonical_state": out_of_rail_state[1:], "flight": flight}
-    ) == pytest.approx(0.0)
-    assert out_of_rail_exact_time_derivative(
         {"canonical_state": out_of_rail_state[1:], "flight": flight}
     ) == pytest.approx(0.0)
     assert apogee_event_exact_time_function(
@@ -726,12 +732,93 @@ def test_the_custom_events_list_given_is_not_changed_by_the_flight():
     assert first.custom_events[1] is not second.custom_events[1]
 
 
-def _flight_on_the_rail(*rows):
-    """A stand-in flight holding the given rows, for the rail exit callback."""
+def _flight_on_the_rail(*rows, effective_2rl=0.0):
+    """A stand-in flight holding the given rows, for the rail exit callbacks.
+    With ``effective_2rl`` above 1 m the lower rail button leaves the rail
+    after the upper one, so the rocket goes through the tip-off phase."""
     return SimpleNamespace(
+        env=SimpleNamespace(elevation=0.0),
+        effective_1rl=1.0,
+        effective_2rl=effective_2rl,
+        simulation_mode="6DOF",
+        equations_of_motion="standard",
         solution=_canonical_solution(*rows),
         u_dot_generalized=lambda *_args, **_kwargs: None,
+        udot_rail2=lambda *_args, **_kwargs: None,
     )
+
+
+def test_a_rocket_with_two_rail_buttons_goes_through_tip_off():
+    """When the upper button leaves the rail first, the rocket pivots about the
+    lower one until it reaches ``effective_2rl``, then flies freely."""
+    out_of_rail_event, tip_off_end_event, _, _ = build_core_events()
+    flight = _flight_on_the_rail(
+        _sample_state(0.0, 1.0), _sample_state(1.0, 1.0), effective_2rl=2.0
+    )
+    exit_state = _sample_state(1.0, 1.0)[1:]
+
+    out_of_rail_callback(
+        {
+            "flight": flight,
+            "event": out_of_rail_event,
+            "time": 1.0,
+            "canonical_state": exit_state,
+        }
+    )
+    assert out_of_rail_event.commands.new_dynamics is flight.udot_rail2
+    assert out_of_rail_event.commands.new_flight_phase_name == "tip_off"
+
+    # The lower button leaves the rail at 2 m, during the tip-off phase only
+    lower_exit = _sample_state(2.0, 1.0)[1:]
+    lower_exit[:3] = [0.0, 0.0, 2.0]
+    flight.solution.phases[-1].dynamics = SimpleNamespace(name="tip_off")
+    context = {"flight": flight, "canonical_state": lower_exit}
+    assert tip_off_end_trigger(context)
+    assert tip_off_end_exact_time_function(context) == pytest.approx(0.0)
+    flight.solution.phases[-1].dynamics = SimpleNamespace(name="six_dof")
+    assert not tip_off_end_trigger(context)
+
+    tip_off_end_callback(
+        {
+            "flight": flight,
+            "event": tip_off_end_event,
+            "time": 1.0,
+            "canonical_state": lower_exit,
+        }
+    )
+    assert flight.tip_off_end_time == 1.0
+    assert tip_off_end_event.commands.new_dynamics is flight.u_dot_generalized
+    assert tip_off_end_event.commands.new_flight_phase_name == "free_flight"
+
+
+def test_a_parachute_triggered_on_the_rail_is_refused():
+    """A parachute cannot open while a rail button is still on the rail: its
+    event raises there, before and during tip-off, and opens the parachute once
+    the lower button has left the rail too."""
+    parachute = Parachute(
+        name="Early", cd_s=1.0, trigger=("time", 0.2), sampling_rate=10
+    )
+    for flight in (
+        # both buttons on the rail
+        SimpleNamespace(
+            out_of_rail_state=np.array([0.0]), tip_off_end_state=np.array([0.0])
+        ),
+        # tip-off: only the lower button on the rail
+        SimpleNamespace(
+            out_of_rail_state=np.zeros(13), tip_off_end_state=np.array([0.0])
+        ),
+    ):
+        with pytest.raises(ValueError, match="'Early' is set to deploy at 0.25 s"):
+            parachute.event.callback(
+                {"flight": flight, "event": parachute.event, "time": 0.25}
+            )
+
+    off_the_rail = SimpleNamespace(tip_off_end_state=np.zeros(13), parachute_events=[])
+    parachute.event.callback(
+        {"flight": off_the_rail, "event": parachute.event, "time": 0.25}
+    )
+    assert off_the_rail.parachute_events == [[0.25, parachute]]
+    assert parachute.event.commands.new_flight_phase is True
 
 
 @pytest.mark.parametrize(

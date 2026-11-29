@@ -72,7 +72,7 @@ ignored-modules=
 # Use multiple processes to speed up Pylint. Specifying 0 will auto-detect the
 # number of processors available to use, and will cap the count on Windows to
 # avoid hangs.
-jobs=1
+jobs=0
 
 # Control the amount of potential inferred values when inferring a single
 # object. This can help the performance when dealing with large functions or
@@ -390,7 +390,7 @@ indent-string='    '
 max-line-length=88
 
 # Maximum number of lines in a module.
-max-module-lines=3000
+max-module-lines=3050
 
 # Allow the body of a class to be on the same line as the declaration if body
 # contains single statement.
@@ -476,7 +476,6 @@ disable=raw-checker-failed,
         locally-disabled,
         file-ignored,
         suppressed-message,
-        useless-suppression,
         deprecated-pragma, # because we have some pending deprecations in the code.
         use-symbolic-message-instead,
         use-implicit-booleaness-not-comparison-to-string,
@@ -503,6 +502,7 @@ disable=raw-checker-failed,
         method-cache-max-size-none,
         no-else-raise, # pointless
         unnecessary-lambda-assignment, # ruff already checks this
+        abstract-method, # NotImplementedError marks optional methods (polations, sensors, plots)
 
 
 
@@ -511,6 +511,7 @@ disable=raw-checker-failed,
 # multiple time (only on the command line, not in the configuration file where
 # it should appear only once). See also the "--disable" option for examples.
 enable=
+    useless-suppression
 
 
 [METHOD_ARGS]

@@ -1,3 +1,4 @@
+import logging
 import warnings
 from copy import deepcopy
 from functools import cached_property
@@ -7,7 +8,6 @@ from scipy.integrate import BDF, DOP853, LSODA, RK23, RK45, OdeSolver, Radau
 
 from rocketpy.simulation.flight_data_exporter import FlightDataExporter
 
-from .._logging import enable_logging, logger
 from ..mathutils.function import Function, funcify_method
 from ..mathutils.vector_matrix import Matrix
 from ..motors.solid_motor import SolidMotor
@@ -26,6 +26,7 @@ from .events.event_builders import (
     build_core_events,
     impact_trigger,
     out_of_rail_trigger,
+    tip_off_end_trigger,
 )
 from .events.event_context import build_event_kwargs, refresh_event_kwargs
 from .events.event_execution import call_events, process_overshootable_event
@@ -35,9 +36,12 @@ from .helpers.dynamics import (
     SIX_DOF_DYNAMICS,
     SOLID_PROPULSION_DYNAMICS,
     THREE_DOF_DYNAMICS,
+    TIP_OFF_DYNAMICS,
 )
 from .helpers.flight_phase import _FlightPhases, _TimeNodes
 from .solution import Solution
+
+logger = logging.getLogger(__name__)
 
 ODE_SOLVER_MAP = {
     "RK23": RK23,
@@ -173,13 +177,12 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     Flight.y : list
         Current integration state vector u.
     Flight.out_of_rail_time : int, float
-        Time, in seconds, in which the rocket completely leaves the
-        rail.
+        Time, in seconds, at which the upper rail button leaves the rail. The
+        rocket is fully off the rail at ``tip_off_end_time``.
     Flight.out_of_rail_state : list
-        State vector u corresponding to state when the rocket
-        completely leaves the rail.
+        State vector u when the upper rail button leaves the rail.
     Flight.out_of_rail_velocity : int, float
-        Velocity, in m/s, with which the rocket completely leaves the
+        Velocity, in m/s, of the rocket when the upper rail button leaves the
         rail.
     Flight.apogee_state : array
         State vector u corresponding to state when the rocket's
@@ -372,28 +375,32 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         as array.
     Flight.rail_button1_normal_force : Function
         Upper rail button normal force in N as a function
-        of time.
+        of time. Zero once the upper button has left the rail.
     Flight.max_rail_button1_normal_force : float
         Maximum upper rail button normal force experienced
         during rail flight phase in N.
     Flight.rail_button1_shear_force : Function
         Upper rail button shear force in N as a function
-        of time.
+        of time. Zero once the upper button has left the rail.
     Flight.max_rail_button1_shear_force : float
         Maximum upper rail button shear force experienced
         during rail flight phase in N.
     Flight.rail_button2_normal_force : Function
         Lower rail button normal force in N as a function
-        of time.
+        of time. While both buttons are on the rail it counts the
+        aerodynamic loads only. During the tip-off phase, when the lower
+        button holds the rocket alone, it is the full force between the
+        button and the rail, which also carries the weight of the rocket.
     Flight.max_rail_button2_normal_force : float
         Maximum lower rail button normal force experienced
-        during rail flight phase in N.
+        on the rail, tip-off phase included, in N.
     Flight.rail_button2_shear_force : Function
         Lower rail button shear force in N as a function
-        of time.
+        of time. See ``Flight.rail_button2_normal_force`` for what it
+        counts in each phase.
     Flight.max_rail_button2_shear_force : float
         Maximum lower rail button shear force experienced
-        during rail flight phase in N.
+        on the rail, tip-off phase included, in N.
     Flight.rotational_energy : Function
         Rocket's rotational kinetic energy as a function of time.
         Units in J.
@@ -438,7 +445,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     Flight.initial_stability_margin : float
         Rocket's initial stability margin in calibers.
     Flight.out_of_rail_stability_margin : float
-        Rocket's stability margin in calibers when it leaves the rail.
+        Rocket's stability margin in calibers when the upper rail button
+        leaves the rail.
     Flight.stream_velocity_x : Function
         Freestream velocity x (East) component, in m/s, as a function of
         time.
@@ -490,6 +498,21 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         array.
     Flight.simulation_mode : str
         Simulation mode for the flight. Can be "6DOF" or "3DOF".
+    Flight.tip_off_end_time : float
+        Time at which the lower rail button leaves the rail, ending the tip-off
+        phase, in seconds. Equal to ``out_of_rail_time`` when the tip-off phase
+        does not run: a rocket with fewer than two rail buttons, a flight with
+        ``simulation_mode="3 DOF"`` or with
+        ``equations_of_motion="solid_propulsion"``, or a flight started off the
+        rail from an ``initial_solution``.
+    Flight.tip_off_end_velocity : float
+        Rocket velocity magnitude when the lower rail button leaves the rail,
+        in m/s.
+    Flight.tip_off_end_state : list
+        State vector at the moment the lower rail button leaves the rail.
+    Flight.tip_off_duration : float
+        Time the rocket spends pivoting about the lower rail button, in
+        seconds. Zero when the tip-off phase does not run.
     Flight.rail_button1_bending_moment : Function
         Internal bending moment at upper rail button attachment point in N·m
         as a function of time. Calculated using beam theory during rail phase.
@@ -591,15 +614,11 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             necessary trigger function evaluation points and then interpolation
             is used to calculate them and feed the triggers. Can greatly improve
             run time in some cases. Default is True.
-        verbose : bool or str, optional
-            If truthy, shows a live readout of the current simulation time and
-            enables console logging for milestones such as phase transitions and
-            completion. ``True`` uses the ``INFO`` level; pass a level name
-            instead (e.g. ``"debug"``, ``"warning"``) to control how much detail
-            is shown. This is a convenience wrapper around
-            :func:`rocketpy.enable_logging`; for finer control configure the
-            ``"rocketpy"`` logger directly (e.g. via
-            :func:`rocketpy.set_log_level`). Default is False.
+        verbose : bool, optional
+            If true, verbose mode is activated: the current simulation time is
+            shown as the simulation runs, and the final time when it ends. For
+            the messages RocketPy logs, see
+            :func:`rocketpy.utilities.enable_logging`. Default is False.
         name : str, optional
             Name of the flight. Default is "Flight".
         equations_of_motion : str, optional
@@ -631,6 +650,11 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Save arguments
         self.env = environment
         self.rocket = rocket
+        # Warn about an aerodynamically unstable rocket now that it is fully
+        # assembled and about to be simulated. Doing it here (instead of on every
+        # add_surfaces call during construction) avoids spurious warnings for
+        # partially-built rockets that are ultimately stable.
+        self.rocket.warn_if_unstable()
         self.rail_length = rail_length
         if self.rail_length <= 0:
             raise ValueError("Rail length must be a positive value.")
@@ -643,6 +667,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.rtol = rtol
         self.atol = atol or 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3]
         self.initial_solution = initial_solution
+        # Kept apart: the attribute is filled in with the rail launch state.
+        self._initial_solution_given = initial_solution is not None
         self.time_overshoot = time_overshoot
         self.terminate_on_apogee = terminate_on_apogee
         self.name = name
@@ -650,13 +676,6 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.simulation_mode = simulation_mode
         self.ode_solver = ode_solver
         self.verbose = verbose
-        if verbose:
-            # Convenience: route progress/diagnostics to the console. ``verbose``
-            # may also be a logging level name (e.g. "debug") to control how much
-            # detail is shown; True maps to "INFO". Users who manage logging
-            # themselves can leave verbose=False and configure the "rocketpy"
-            # logger directly.
-            enable_logging("INFO" if verbose is True else verbose)
         # A list of the flight's own: events added during the flight are appended
         # to it, and the list the user passed must not change
         if custom_events is None:
@@ -757,6 +776,9 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.out_of_rail_time = 0
         self.out_of_rail_time_index = 0
         self.out_of_rail_state = np.array([0])
+        self.tip_off_end_time = 0
+        self.tip_off_end_time_index = 0
+        self.tip_off_end_state = np.array([0])
         self.apogee_state = np.array([0])
         self.apogee_x = 0
         self.apogee_y = 0
@@ -779,7 +801,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.u_dot_generalized_3dof = THREE_DOF_DYNAMICS.bind(self)
         self.u_dot_parachute = PARACHUTE_DYNAMICS.bind(self)
         self.udot_rail1 = RAIL_DYNAMICS.bind(self)
-        self.udot_rail2 = self.u_dot_generalized
+        self.udot_rail2 = TIP_OFF_DYNAMICS.bind(self)
 
         normalized_simulation_mode = "".join(self.simulation_mode.split()).upper()
         if normalized_simulation_mode == "3DOF":
@@ -912,10 +934,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             previous_flight = self.initial_solution
             self.t_initial = previous_flight.solution.raw_row(-1)[0]
             self.initial_solution = previous_flight.solution.canonical_row(-1)
-            # Set unused monitors
-            self.out_of_rail_state = self.initial_solution[1:]
-            self.out_of_rail_time = self.initial_solution[0]
-            self.out_of_rail_time_index = 0
+            # Set unused monitors: both rail phases are skipped
+            self.__start_off_the_rail()
             # Set initial derivative for 6-DOF flight phase
             self.initial_dynamics = self.u_dot_generalized
         else:
@@ -933,12 +953,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 >= self.effective_1rl**2
             )
             if is_initial_state_out_of_rail:
-                self.out_of_rail_state = self.initial_solution[1:]
-                self.out_of_rail_time = self.initial_solution[0]
-                self.out_of_rail_time_index = 0
+                self.__start_off_the_rail()
                 self.initial_dynamics = self.u_dot_generalized
             else:
                 self.initial_dynamics = self.udot_rail1
+
+    def __start_off_the_rail(self):
+        """Record the starting state as the exit of both rail buttons, for a
+        flight that starts off the rail and so skips both rail phases."""
+        self.out_of_rail_state = self.initial_solution[1:]
+        self.out_of_rail_time = self.initial_solution[0]
+        self.out_of_rail_time_index = 0
+        self.tip_off_end_state = self.initial_solution[1:]
+        self.tip_off_end_time = self.initial_solution[0]
+        self.tip_off_end_time_index = 0
 
     def __set_ode_solver(self, solver):
         """Sets the ODE solver to be used in the simulation.
@@ -1183,8 +1211,12 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 interpolated_time=interpolated_time,
                 interpolated_state=interpolated_state,
             )
-            if out_of_rail_trigger(event_kwargs) or impact_trigger(event_kwargs):
-                continue  # past the rail exit or the impact, where the step is cut
+            if (
+                out_of_rail_trigger(event_kwargs)
+                or tip_off_end_trigger(event_kwargs)
+                or impact_trigger(event_kwargs)
+            ):
+                continue  # past a rail exit or the impact, where the step is cut
 
             # Check events for current node
             rolled_back = False
@@ -1309,6 +1341,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.t_final = self.t
         if self.sensors:
             self.__cache_sensor_data()
+        if self.verbose:
+            print(f"\n>>> Simulation Completed at Time: {self.t:3.4f} s")
         logger.info("Simulation completed at time: %.4f s", self.t)
 
     def __cache_sensor_data(self):
@@ -1601,19 +1635,19 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     @funcify_method("Time (s)", "M1 (Nm)", "linear", "zero")
     def M1(self):
         """Aerodynamic moment acting along the x-axis of the rocket's body
-        frame as a function of time. Expressed in Newtons (N)."""
+        frame as a function of time. Expressed in Newton-metres (N·m)."""
         return self.solution.post["M1"]
 
     @funcify_method("Time (s)", "M2 (Nm)", "linear", "zero")
     def M2(self):
         """Aerodynamic moment acting along the y-axis of the rocket's body
-        frame as a function of time. Expressed in Newtons (N)."""
+        frame as a function of time. Expressed in Newton-metres (N·m)."""
         return self.solution.post["M2"]
 
     @funcify_method("Time (s)", "M3 (Nm)", "linear", "zero")
     def M3(self):
         """Aerodynamic moment acting along the z-axis of the rocket's body
-        frame as a function of time. Expressed in Newtons (N)."""
+        frame as a function of time. Expressed in Newton-metres (N·m)."""
         return self.solution.post["M3"]
 
     @funcify_method("Time (s)", "Net Thrust (N)", "linear", "zero")
@@ -1743,8 +1777,28 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @property
     def out_of_rail_velocity(self):
-        """Velocity at which the rocket leaves the launch rail."""
+        """Velocity of the rocket when the upper rail button leaves the rail,
+        in m/s. The rocket is fully off the rail at :attr:`tip_off_end_time`.
+        """
         return self.speed.get_value_opt(self.out_of_rail_time)
+
+    @property
+    def tip_off_end_velocity(self):
+        """Velocity at which the lower rail button leaves the launch rail,
+        ending the tip-off phase, in m/s. Equal to :attr:`out_of_rail_velocity`
+        when the tip-off phase does not run.
+        """
+        return self.speed.get_value_opt(self.tip_off_end_time)
+
+    @property
+    def tip_off_duration(self):
+        """Duration of the tip-off window, i.e. the time the rocket spends
+        pivoting about the lower rail button between the upper button leaving
+        the rail and the lower button leaving it, in seconds. Zero when the
+        tip-off phase does not run, or when the lower button never leaves the
+        rail because the flight ends first.
+        """
+        return max(self.tip_off_end_time - self.out_of_rail_time, 0.0)
 
     @cached_property
     def max_speed_time(self):
@@ -2010,7 +2064,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @property
     def out_of_rail_stability_margin(self):
-        """Stability margin at the time the rocket leaves the rail.
+        """Stability margin when the upper rail button leaves the rail.
 
         Returns
         -------
@@ -2161,18 +2215,25 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     # Potential Energy
     @funcify_method("Time (s)", "Potential Energy (J)", "spline", "constant")
     def potential_energy(self):
-        """Potential energy as a Function of time in relation to sea
-        level."""
-        # Constants
-        standard_gravitational_parameter = 3.986004418e14
-        # Redefine total_mass time grid to allow for efficient Function algebra
+        """Gravitational potential energy as a Function of time.
+
+        Computed as ``m * ∫_0^z g(h) dh``, where ``g`` is
+        ``Environment.gravity``, the same model used to integrate the
+        trajectory. The potential is zero at sea level and positive above
+        it, increasing with altitude.
+        """
         total_mass = deepcopy(self.rocket.total_mass)
         total_mass.set_discrete_based_on_model(self.z)
-        return (
-            standard_gravitational_parameter
-            * total_mass
-            * (1 / (self.z + self.env.earth_radius) - 1 / self.env.earth_radius)
+        gravity = self.env.gravity
+        potential_per_mass = [gravity.integral(0, z) for z in self.z.y_array]
+        gravitational_potential = Function(
+            np.column_stack((self.z.x_array, potential_per_mass)),
+            "Time (s)",
+            "Gravitational Potential (J/kg)",
+            interpolation=self.z.__interpolation__,
+            extrapolation="constant",
         )
+        return total_mass * gravitational_potential
 
     # Total Mechanical Energy
     @funcify_method("Time (s)", "Mechanical Energy (J)", "spline", "constant")
@@ -2355,7 +2416,9 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     def __calculate_rail_button_forces(self):
         """Calculate the forces applied to the rail buttons while rocket is
         still on the launch rail. It will return 0 if no rail buttons are
-        defined.
+        defined. While both buttons are on the rail only the aerodynamic loads
+        are shared between them. During the tip-off phase the lower button
+        takes the force found in ``udot_rail2`` and the upper button none.
 
         Returns
         -------
@@ -2409,8 +2472,11 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         F22 = (self.R2 * D1 - self.M1) / (D1 + D2)
         F22.set_outputs("Lower button force direction 2 (m)")
 
+        # Points up to the upper button exit. Selected by time, since flights
+        # with controllers do not store one point per solution step.
+        on_rail = F11.get_source()
         model = Function(
-            F11.get_source()[: self.out_of_rail_time_index + 1, :],
+            on_rail[on_rail[:, 0] <= self.out_of_rail_time],
             interpolation=F11.__interpolation__,
         )
 
@@ -2419,6 +2485,30 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         F12.set_discrete_based_on_model(model)
         F21.set_discrete_based_on_model(model)
         F22.set_discrete_based_on_model(model)
+
+        # During tip-off only the lower button is on the rail: it carries the
+        # force found in udot_rail2 and the upper button carries none
+        tip_off = np.array(self._tip_off_button_forces).reshape(-1, 3)
+        tip_off = tip_off[tip_off[:, 0] > self.out_of_rail_time]
+        if len(tip_off) > 0:
+            no_force = np.zeros(len(tip_off))
+            F11, F12, F21, F22 = (
+                Function(
+                    np.vstack(
+                        (force.get_source(), np.column_stack((tip_off[:, 0], values)))
+                    ),
+                    force.__inputs__,
+                    force.__outputs__,
+                    interpolation="linear",
+                    extrapolation="zero",
+                )
+                for force, values in (
+                    (F11, no_force),
+                    (F12, no_force),
+                    (F21, tip_off[:, 1]),
+                    (F22, tip_off[:, 2]),
+                )
+            )
 
         rail_button1_normal_force = F11 * np.cos(angular_position_rad) + F12 * np.sin(
             angular_position_rad
@@ -2439,6 +2529,31 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             rail_button2_normal_force,
             rail_button2_shear_force,
         )
+
+    @cached_property
+    def _tip_off_button_forces(self):
+        """Rows ``[t, force_1, force_2]`` of the force of the lower rail button
+        on the rail during the tip-off phase, along body axes 1 and 2, in N.
+        Empty when the tip-off phase did not run. A flight read back from a
+        file gets the rows it was saved with.
+        """
+        rows = []
+        solution = self.solution
+        for index, phase in enumerate(solution.phases):
+            if phase.dynamics.name != "tip_off":
+                continue
+            values = solution.post.phase_values(index)
+            if values is None:
+                continue
+            start, stop = solution.phase_span(index)
+            columns = phase.dynamics.post_process_index
+            force_1 = values[:, columns["lower_button_force_1"]]
+            force_2 = values[:, columns["lower_button_force_2"]]
+            rows.extend(
+                [float(t), float(f1), float(f2)]
+                for t, f1, f2 in zip(solution.time[start:stop], force_1, force_2)
+            )
+        return rows
 
     @funcify_method("Time (s)", "Upper Rail Button Normal Force (N)", "spline", "zero")
     def rail_button1_normal_force(self):
@@ -2693,6 +2808,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             "solution": self.solution,
             "out_of_rail_time": self.out_of_rail_time,
             "out_of_rail_time_index": self.out_of_rail_time_index,
+            "tip_off_end_time": self.tip_off_end_time,
             "apogee_time": self.apogee_time,
             "apogee": self.apogee,
             "parachute_events": self.parachute_events,
@@ -2715,6 +2831,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             "M2": self.M2,
             "M3": self.M3,
             "net_thrust": self.net_thrust,
+            "tip_off_button_forces": self._tip_off_button_forces,
         }
 
         if kwargs.get("include_outputs", False):
@@ -2723,6 +2840,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                     "time": self.time,
                     "out_of_rail_velocity": self.out_of_rail_velocity,
                     "out_of_rail_state": self.out_of_rail_state,
+                    "tip_off_end_state": self.tip_off_end_state,
                     "apogee_x": self.apogee_x,
                     "apogee_y": self.apogee_y,
                     "apogee_state": self.apogee_state,
@@ -2802,84 +2920,45 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         )
 
     @deprecated(
-        reason="Moved to FlightDataExporter.export_pressures()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_pressures",
-    )
-    def export_pressures(self, file_name, time_step):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_pressures(...)``.
-        """
-        return self.exports.export_pressures(file_name, time_step)
-
-    @deprecated(
-        reason="Moved to FlightDataExporter.export_data()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_data",
-    )
-    def export_data(self, file_name, *variables, time_step=None):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_data(...)``.
-        """
-        return self.exports.export_data(file_name, *variables, time_step=time_step)
-
-    @deprecated(
-        reason="Moved to FlightDataExporter.export_sensor_data()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_sensor_data",
-    )
-    def export_sensor_data(self, file_name, sensor=None):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_sensor_data(...)``.
-        """
-        return self.exports.export_sensor_data(file_name, sensor=sensor)
-
-    @deprecated(
-        reason="Moved to FlightDataExporter.export_kml()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_kml",
-    )
-    def export_kml(
-        self,
-        file_name="trajectory.kml",
-        time_step=None,
-        extrude=True,
-        color="641400F0",
-        altitude_mode="absolute",
-    ):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_kml(...)``.
-        """
-        return self.exports.export_kml(
-            file_name=file_name,
-            time_step=time_step,
-            extrude=extrude,
-            color=color,
-            altitude_mode=altitude_mode,
-        )
-
-    @deprecated(
-        reason="Moved to rocketpy.utilities.calculate_stall_wind_velocity",
-        version="v1.16.0",
+        reason="This method is deprecated in version 1.13.0 and will be fully "
+        "removed by version 1.15.0",
         alternative="rocketpy.utilities.calculate_stall_wind_velocity",
     )
     def calculate_stall_wind_velocity(self, stall_angle):
-        """Deprecated. See
-        :func:`rocketpy.utilities.calculate_stall_wind_velocity`."""
-        # Local import avoids a circular import (utilities imports flight).
-        from ..utilities import (  # pylint: disable=import-outside-toplevel
+        """Calculate the maximum wind velocity before the angle of attack exceeds
+        a desired angle, at the instant of departing rail launch. Can be helpful
+        if you know the exact stall angle of all aerodynamics surfaces.
+
+        .. deprecated:: 1.13.0
+           This method is deprecated and will be fully removed by version
+           1.15.0. Use :func:`rocketpy.utilities.calculate_stall_wind_velocity`
+           instead.
+
+        Parameters
+        ----------
+        stall_angle : float
+            Angle, in degrees, for which you would like to know the maximum wind
+            speed before the angle of attack exceeds it.
+
+        Return
+        ------
+        float
+            Maximum wind velocity, in m/s, at rail departure before the angle of
+            attack exceeds ``stall_angle``.
+        """
+        # Imported lazily to avoid a circular import (utilities imports Flight).
+        from rocketpy.utilities import (  # pylint: disable=import-outside-toplevel
             calculate_stall_wind_velocity,
         )
 
-        return calculate_stall_wind_velocity(self, stall_angle)
+        w_v = calculate_stall_wind_velocity(self, stall_angle)
+        # Display for interactive use, but also return the value so it is never
+        # silently lost (it was previously only logged at INFO level).
+        print(
+            "Maximum wind velocity at Rail Departure time before angle "
+            f"of attack exceeds {stall_angle:.3f}°: {w_v:.3f} m/s"
+        )
+        return w_v
 
     @deprecated(
         reason="Prefer direct pair iteration (for example zip(seq, seq[1:]))",

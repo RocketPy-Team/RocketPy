@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -128,3 +129,70 @@ def test_names_must_match_the_objects():
         _Controller(lambda context: None, one, 10, controlled_objects_name=["a"])
     with pytest.raises(TypeError):
         _Controller(lambda context: None, one, 10, controlled_objects_name=3)
+
+
+@dataclass(frozen=True)
+class ControlledObject:
+    """An object a controller acts on, with the name the prints show."""
+
+    name: str
+
+
+def controller_function(context):  # pylint: disable=unused-argument
+    """A controller that does nothing, named so the prints can show it."""
+    return None
+
+
+def test_controller_info_reports_discrete_rate_and_each_controlled_object(capsys):
+    controller = _Controller(
+        controller_function,
+        [ControlledObject("Left air brake"), ControlledObject("Right air brake")],
+        sampling_rate=4,
+        name="Roll controller",
+    )
+
+    controller.all_info()
+
+    assert capsys.readouterr().out == (
+        "\nController Details\n\n"
+        "Controller 'Roll controller' with sampling rate 4 Hz.\n"
+        "Controller function: controller_function\n"
+        "Controller refresh rate: 4.000 Hz\n"
+        "Controlled Objects\n"
+        "Left air brake\n"
+        "Right air brake\n"
+    )
+
+
+def test_controller_info_reports_continuous_rate_and_single_object(capsys):
+    controller = _Controller(
+        controller_function,
+        ControlledObject("Thrust vector actuator"),
+        sampling_rate=None,
+        name="Pitch controller",
+    )
+
+    controller.info()
+
+    assert capsys.readouterr().out == (
+        "\nController Details\n\n"
+        "Controller 'Pitch controller' with continuous sampling.\n"
+        "Controller function: controller_function\n"
+        "Controller refresh rate: continuous (every solver step)\n"
+        "Controlled Objects\n"
+        "Thrust vector actuator\n"
+    )
+
+
+def test_controller_from_dict_accepts_an_existing_callable():
+    data = {
+        "controller_function": controller_function,
+        "sampling_rate": 5,
+        "name": "Restored controller",
+    }
+
+    restored = _Controller.from_dict(data, ControlledObject("Actuator"))
+
+    assert restored.controller_function is controller_function
+    assert restored.sampling_rate == 5
+    assert restored.name == "Restored controller"

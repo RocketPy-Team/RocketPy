@@ -1,12 +1,19 @@
 import csv
 import inspect
+import logging
 import math
+import numbers
 import warnings
 from typing import Iterable
 
 import numpy as np
 
 from rocketpy.control.controller import _Controller
+from rocketpy.exceptions import (
+    InvalidInertiaError,
+    InvalidParameterError,
+    UnstableRocketWarning,
+)
 from rocketpy.mathutils.function import Function
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.empty_motor import EmptyMotor
@@ -33,6 +40,8 @@ from rocketpy.tools import (
     find_obj_from_hash,
     parallel_axis_theorem_from_com,
 )
+
+logger = logging.getLogger(__name__)
 
 
 # pylint: disable=too-many-instance-attributes, too-many-public-methods, too-many-instance-attributes
@@ -261,18 +270,18 @@ class Rocket:
             in the direction of e_i x e_j. Alternatively, the inertia tensor can
             be given as (I_11, I_22, I_33), where I_12 = I_13 = I_23 = 0. This
             can also be called as "rocket dry inertia tensor".
-        power_off_drag : int, float, callable, string, array
-            Rocket's drag coefficient when the motor is off. Can be given as an
-            entry to the Function class. See help(Function) for more
-            information. If int or float is given, it is assumed constant. If
-            callable, string or array is given, it must be a function of Mach
-            number only.
-        power_on_drag : int, float, callable, string, array
-            Rocket's drag coefficient when the motor is on. Can be given as an
-            entry to the Function class. See help(Function) for more
-            information. If int or float is given, it is assumed constant. If
-            callable, string or array is given, it must be a function of Mach
-            number only.
+        power_off_drag : int, float, callable, string, array, Function
+            Rocket's drag coefficient when the motor is off. Scalars define a
+            constant coefficient. One-dimensional sources are evaluated as a
+            function of Mach number. A callable or Function may instead accept
+            seven arguments in this order: angle of attack, sideslip angle,
+            Mach number, Reynolds number, pitch rate, yaw rate and roll rate.
+            Angles are given in radians and angular rates in radians per second.
+            See :ref:`rocketusage` for examples and supported table formats.
+        power_on_drag : int, float, callable, string, array, Function
+            Rocket's drag coefficient when the motor is on. It accepts the same
+            constant, Mach-only and seven-variable formats as
+            ``power_off_drag``. See :ref:`rocketusage` for details.
         center_of_mass_without_motor : int, float
             Position, in m, of the rocket's center of mass without motor
             relative to the rocket's coordinate system. Default is 0, which
@@ -310,6 +319,29 @@ class Rocket:
                     "Invalid coordinate system orientation. Please choose between "
                     + '"tail_to_nose" and "nose_to_tail".'
                 )
+
+        # Validate inputs. Accept Python and NumPy numeric scalars for
+        # radius/mass, and any length-3 or length-6 sequence (tuple, list or
+        # numpy array) for inertia, matching the permissive behavior of earlier
+        # versions (numpy inputs are common when computing inertia tensors).
+        if not isinstance(radius, numbers.Real) or radius <= 0:
+            raise InvalidParameterError(
+                f"Rocket radius must be a positive number, got {radius!r}."
+            )
+        if not isinstance(mass, numbers.Real) or mass <= 0:
+            raise InvalidParameterError(
+                f"Rocket mass must be a positive number, got {mass!r}."
+            )
+        try:
+            inertia_length = len(inertia)
+        except TypeError:
+            inertia_length = None
+        if isinstance(inertia, str) or inertia_length not in (3, 6):
+            raise InvalidInertiaError(
+                "Inertia must be a length-3 (I_11, I_22, I_33) or length-6 "
+                "(I_11, I_22, I_33, I_12, I_13, I_23) sequence, "
+                f"got {inertia!r}."
+            )
 
         # Define rocket inertia attributes in SI units
         self.mass = mass
@@ -355,9 +387,10 @@ class Rocket:
             inputs="Mach Number",
             outputs="Total Lift Coefficient Derivative",
         )
-        self.static_margin = Function(
+        self._static_margin = Function(
             lambda time: 0, inputs="Time (s)", outputs="Static Margin (c)"
         )
+        self._static_margin_dirty = True
         self.stability_margin = Function(
             lambda mach, time: 0,
             inputs=["Mach", "Time (s)"],
@@ -412,10 +445,10 @@ class Rocket:
         self.evaluate_reduced_mass()
         self.evaluate_thrust_to_weight()
 
-        # Evaluate stability (even though no aerodynamic surfaces are present yet)
+        # Evaluate stability quantities needed for later work. Static margin is
+        # left dirty and built lazily on first access (see static_margin).
         self.evaluate_center_of_pressure()
         self.evaluate_stability_margin()
-        self.evaluate_static_margin()
 
         # Initialize plots and prints object
         self.prints = _RocketPrints(self)
@@ -480,7 +513,7 @@ class Rocket:
         """
         # Make sure there is a motor associated with the rocket
         if self.motor is None:
-            print("Please associate this rocket with a motor!")
+            logger.warning("Please associate this rocket with a motor!")
             return False
 
         self.total_mass = self.mass + self.motor.total_mass
@@ -500,7 +533,7 @@ class Rocket:
         """
         # Make sure there is a motor associated with the rocket
         if self.motor is None:
-            print("Please associate this rocket with a motor!")
+            logger.warning("Please associate this rocket with a motor!")
             return False
 
         self.dry_mass = self.mass + self.motor.dry_mass
@@ -580,10 +613,9 @@ class Rocket:
         self.reduced_mass : Function
             Function of time expressing the reduced mass of the rocket.
         """
-        # TODO: add tests for reduced_mass values
         # Make sure there is a motor associated with the rocket
         if self.motor is None:
-            print("Please associate this rocket with a motor!")
+            logger.warning("Please associate this rocket with a motor!")
             return False
 
         # Get nicknames
@@ -634,8 +666,7 @@ class Rocket:
             for aero_surface, position in self.aerodynamic_surfaces:
                 if isinstance(aero_surface, GenericSurface):
                     continue
-                # ref_factor corrects lift for different reference areas
-                ref_factor = (aero_surface.rocket_radius / self.radius) ** 2
+                ref_factor = self._reference_area_factor(aero_surface)
                 self.total_lift_coeff_der += ref_factor * aero_surface.clalpha
                 self.cp_position += (
                     ref_factor
@@ -646,6 +677,11 @@ class Rocket:
             if self.total_lift_coeff_der.get_value(0) != 0:
                 self.cp_position /= self.total_lift_coeff_der
         return self.cp_position
+
+    def _reference_area_factor(self, surface):
+        """Scales a surface's lift coefficient from its own reference area to
+        the rocket's. Computed on demand so it follows later radius changes."""
+        return (surface.rocket_radius / self.radius) ** 2
 
     def evaluate_surfaces_cp_to_cdm(self):
         """Calculates the relative position of each aerodynamic surface center
@@ -708,6 +744,40 @@ class Rocket:
         )
         return self.stability_margin
 
+    def _invalidate_static_margin(self):
+        """Mark the cached static margin as stale.
+
+        Call this whenever rocket geometry, mass properties, or aerodynamic
+        surfaces change in a way that can alter the static margin. The next
+        access of :attr:`static_margin` (or an explicit call to
+        :meth:`evaluate_static_margin`) rebuilds the Function.
+        """
+        self._static_margin_dirty = True
+
+    @property
+    def static_margin(self):
+        """Static margin of the rocket as a function of time (calibers).
+
+        Computed lazily: rebuilt only when first accessed after construction or
+        after geometry/mass/surface changes that invalidate the cache.
+        """
+        if self._static_margin_dirty:
+            self.evaluate_static_margin()
+        return self._static_margin
+
+    @static_margin.setter
+    @deprecated(
+        reason=(
+            "Assigning `static_margin` is deprecated and will be removed in a "
+            "future version, because the static margin is computed from the "
+            "rocket's geometry"
+        )
+    )
+    def static_margin(self, value):
+        # Kept until the next geometry/mass/surface change marks it dirty.
+        self._static_margin = value
+        self._static_margin_dirty = False
+
     def evaluate_static_margin(self):
         """Calculates the static margin of the rocket as a function of time.
 
@@ -718,25 +788,72 @@ class Rocket:
             Static margin is defined as the distance between the center of
             pressure and the center of mass, divided by the rocket's diameter.
         """
-        # Calculate static margin
-        self.static_margin.set_source(
+        # An assigned non-Function value (e.g. a float) cannot be updated in place.
+        if not isinstance(self._static_margin, Function):
+            self._static_margin = Function(
+                lambda time: 0, inputs="Time (s)", outputs="Static Margin (c)"
+            )
+        # Calculate static margin; fold _csys into the source so we do not
+        # rebind a property when multiplying.
+        self._static_margin.set_source(
             lambda time: (
                 (
-                    self.center_of_mass.get_value_opt(time)
-                    - self.cp_position.get_value_opt(0)
+                    (
+                        self.center_of_mass.get_value_opt(time)
+                        - self.cp_position.get_value_opt(0)
+                    )
+                    / (2 * self.radius)
                 )
-                / (2 * self.radius)
+                * self._csys
             )
         )
-        # Change sign if coordinate system is upside down
-        self.static_margin *= self._csys
-        self.static_margin.set_inputs("Time (s)")
-        self.static_margin.set_outputs("Static Margin (c)")
-        self.static_margin.set_title("Static Margin")
-        self.static_margin.set_discrete(
+        self._static_margin.set_inputs("Time (s)")
+        self._static_margin.set_outputs("Static Margin (c)")
+        self._static_margin.set_title("Static Margin")
+        self._static_margin.set_discrete(
             lower=0, upper=self.motor.burn_out_time, samples=200
         )
-        return self.static_margin
+        self._static_margin_dirty = False
+        return self._static_margin
+
+    def warn_if_unstable(self):
+        """Warn if the rocket is aerodynamically unstable at motor ignition.
+
+        Emits an :class:`UnstableRocketWarning` when the static margin at
+        ``t=0`` is negative. This is meant to be checked once the rocket is
+        fully assembled (e.g. when a :class:`Flight` is created), not during
+        incremental construction, so that partially-built-but-ultimately-stable
+        rockets do not raise spurious warnings.
+
+        The check is skipped when ``GenericSurface`` instances are present:
+        their lift coefficient derivative is not accounted for in
+        ``evaluate_center_of_pressure``, so the computed static margin does not
+        reflect their contribution and cannot be trusted for this check.
+
+        Returns
+        -------
+        bool
+            ``True`` if a warning was emitted, ``False`` otherwise.
+        """
+        has_generic_surface = any(
+            isinstance(aero_surface, GenericSurface)
+            for aero_surface, _position in self.aerodynamic_surfaces
+        )
+        if has_generic_surface:
+            return False
+
+        initial_static_margin = self.static_margin.get_value_opt(0)
+        if initial_static_margin < 0:
+            warnings.warn(
+                f"The rocket has a negative static margin "
+                f"({initial_static_margin:.2f} cal) at motor ignition (t=0), "
+                "indicating an aerodynamically unstable configuration. Check the "
+                "placement of fins and nose cone relative to the center of mass.",
+                UnstableRocketWarning,
+                stacklevel=2,
+            )
+            return True
+        return False
 
     def evaluate_dry_inertias(self):
         """Calculates and returns the rocket's dry inertias relative to
@@ -905,8 +1022,8 @@ class Rocket:
 
     def evaluate_nozzle_gyration_tensor(self):
         """Calculates and returns the nozzle gyration tensor relative to the
-        rocket's center of dry mass. The gyration tensor is saved and returned
-        in units of kg*m².
+        rocket's center of dry mass. The gyration tensor is a second moment of
+        area per unit area, so it is saved and returned in units of m².
 
         Returns
         -------
@@ -914,7 +1031,7 @@ class Rocket:
             Matrix containing the nozzle gyration tensor.
         """
         S_noz_33 = 0.5 * self.motor.nozzle_radius**2
-        S_noz_11 = S_noz_22 = 0.5 * S_noz_33 + 0.25 * self.nozzle_to_cdm**2
+        S_noz_11 = S_noz_22 = 0.5 * S_noz_33 + self.nozzle_to_cdm**2
         S_noz_12, S_noz_13, S_noz_23 = 0, 0, 0  # Due to axis symmetry
         self.nozzle_gyration_tensor = Matrix(
             [
@@ -1038,9 +1155,9 @@ class Rocket:
         if hasattr(self, "motor"):
             # pylint: disable=access-member-before-definition
             if not isinstance(self.motor, EmptyMotor):
-                print(
+                logger.warning(
                     "Only one motor per rocket is currently supported. "
-                    + "Overwriting previous motor."
+                    "Overwriting previous motor."
                 )
         self.motor = motor
         self.motor_position = position
@@ -1069,7 +1186,7 @@ class Rocket:
         self.evaluate_center_of_pressure()
         self.evaluate_surfaces_cp_to_cdm()
         self.evaluate_stability_margin()
-        self.evaluate_static_margin()
+        self._invalidate_static_margin()
         self.evaluate_com_to_cdm_function()
         self.evaluate_nozzle_gyration_tensor()
 
@@ -1122,6 +1239,7 @@ class Rocket:
             For Fins type, position refers to the z-coordinate of the root
             chord leading-edge point closest to the nose cone, before any
             cant-angle offset is considered.
+            For TubeFins type, position refers to the leading edge of the tubes.
             For Tail type, position is relative to the point belonging to the
             tail which is highest in the rocket coordinate system.
             For RailButtons type, position is relative to the lower rail button.
@@ -1150,7 +1268,7 @@ class Rocket:
 
         self.evaluate_center_of_pressure()
         self.evaluate_stability_margin()
-        self.evaluate_static_margin()
+        self._invalidate_static_margin()
 
     def _add_controllers(self, controllers):
         """Adds a controller to the rocket.
@@ -1369,10 +1487,13 @@ class Rocket:
             Fin set object created.
         """
         if n <= 2:
-            raise ValueError(
-                "Number of fins must be greater than 2. "
-                "For 1 or 2 fins, create a FreeFormFin object "
-                "and add it to the rocket using the add_surfaces method."
+            warnings.warn(
+                "Fin sets with 2 or fewer fins assume a symmetric, evenly-spaced "
+                "configuration and may not accurately capture asymmetric forces. "
+                "For 1 or 2 fins, consider creating individual fin objects "
+                "(e.g. TrapezoidalFin) and adding them with add_surfaces.",
+                UserWarning,
+                stacklevel=2,
             )
 
         # Modify radius if not given, use rocket radius, otherwise use given.
@@ -1461,10 +1582,13 @@ class Rocket:
             Fin set object created.
         """
         if n <= 2:
-            raise ValueError(
-                "Number of fins must be greater than 2. "
-                "For 1 or 2 fins, create a FreeFormFin object "
-                "and add it to the rocket using the add_surfaces method."
+            warnings.warn(
+                "Fin sets with 2 or fewer fins assume a symmetric, evenly-spaced "
+                "configuration and may not accurately capture asymmetric forces. "
+                "For 1 or 2 fins, consider creating individual fin objects "
+                "(e.g. TrapezoidalFin) and adding them with add_surfaces.",
+                UserWarning,
+                stacklevel=2,
             )
 
         radius = radius if radius is not None else self.radius
@@ -1534,10 +1658,13 @@ class Rocket:
             Fin set object created.
         """
         if n <= 2:
-            raise ValueError(
-                "Number of fins must be greater than 2. "
-                "For 1 or 2 fins, create a FreeFormFin object "
-                "and add it to the rocket using the add_surfaces method."
+            warnings.warn(
+                "Fin sets with 2 or fewer fins assume a symmetric, evenly-spaced "
+                "configuration and may not accurately capture asymmetric forces. "
+                "For 1 or 2 fins, consider creating individual fin objects "
+                "(e.g. TrapezoidalFin) and adding them with add_surfaces.",
+                UserWarning,
+                stacklevel=2,
             )
 
         # Modify radius if not given, use rocket radius, otherwise use given.
@@ -1585,7 +1712,7 @@ class Rocket:
             force is the dynamic pressure computed on the parachute
             times its cd_s coefficient. Has units of area and must be
             given in squared meters.
-        trigger : callable, float, str
+        trigger : callable, float, str, tuple
             Defines the trigger condition for the parachute ejection system. It
             can be one of the following:
 
@@ -1603,6 +1730,12 @@ class Rocket:
                 height above ground level.
             - The string "apogee" which triggers the parachute at apogee, i.e., \
                 when the rocket reaches its highest point and starts descending.
+            - A tuple ``("time", t_deploy)`` that triggers when flight time \
+                ``t >= t_deploy`` (seconds from flight start). It must be \
+                positive and after both rail buttons leave the rail, or \
+                ``Flight`` raises. For a \
+                delay charge referenced to motor burnout, use \
+                ``("time", motor.burn_out_time + delay)``.
 
             .. note::
 
@@ -2248,8 +2381,11 @@ class Rocket:
         return rocket_dict
 
     @classmethod
-    def from_dict(cls, data):
-        rocket = cls(
+    def _new_from_dict(cls, data):
+        """Build the rocket itself from a saved dictionary, before its motor,
+        surfaces and other parts are added. A subclass whose constructor takes
+        other arguments overrides this."""
+        return cls(
             radius=data["radius"],
             mass=data["mass"],
             inertia=(
@@ -2265,6 +2401,10 @@ class Rocket:
             center_of_mass_without_motor=data["center_of_mass_without_motor"],
             coordinate_system_orientation=data["coordinate_system_orientation"],
         )
+
+    @classmethod
+    def from_dict(cls, data):
+        rocket = cls._new_from_dict(data)
 
         if (motor := data["motor"]) is not None:
             rocket.add_motor(
@@ -2455,7 +2595,7 @@ class Rocket:
             "Function, or callable."
         )
 
-    def __load_rocket_drag_csv(self, file_path, coeff_name):  # pylint: disable=too-many-statements,import-outside-toplevel
+    def __load_rocket_drag_csv(self, file_path, coeff_name):  # pylint: disable=too-many-statements
         """Load Rocket drag CSV into a 7D Function.
 
         Supports either headerless two-column (mach, coefficient) tables or
@@ -2554,6 +2694,13 @@ class Rocket:
             extrapolation="constant",
         )
         if csv_func is None:
+            warnings.warn(
+                f"{coeff_name} CSV {file_path!r} does not form a full regular "
+                "grid; using scattered interpolation. Drag coefficient values "
+                "may differ both between and outside the tabulated points.",
+                UserWarning,
+                stacklevel=4,
+            )
             csv_func = Function(
                 file_path,
                 interpolation="linear",

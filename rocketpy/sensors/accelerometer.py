@@ -14,7 +14,8 @@ class Accelerometer(InertialSensor):
     Attributes
     ----------
     consider_gravity : bool
-        Whether the sensor considers the effect of gravity on the acceleration.
+        Whether the sensor reports proper acceleration, which includes the
+        reaction to gravity, rather than the coordinate acceleration alone.
     prints : _InertialSensorPrints
         Object that contains the print functions for the sensor.
     sampling_rate : float
@@ -74,12 +75,13 @@ class Accelerometer(InertialSensor):
         random_walk_density=0,
         random_walk_variance=1,
         constant_bias=0,
-        operating_temperature=25,
+        operating_temperature=298.15,
         temperature_bias=0,
         temperature_scale_factor=0,
         cross_axis_sensitivity=0,
         consider_gravity=False,
         name="Accelerometer",
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -167,10 +169,19 @@ class Accelerometer(InertialSensor):
             Skewness of the sensor's axes in percentage. Default is 0, meaning
             no cross-axis sensitivity is applied.
         consider_gravity : bool, optional
-            If True, the sensor will consider the effect of gravity on the
-            acceleration. Default is False.
+            If True, the sensor reports proper acceleration, as a real
+            accelerometer does: the inertial acceleration less the local
+            gravitational field, so one at rest reads g along its up axis
+            rather than zero. If False it reports the coordinate acceleration,
+            which is zero at rest. Default is False.
         name : str, optional
             The name of the sensor. Default is "Accelerometer".
+        seed : int, list of ints or numpy.random.SeedSequence, optional
+            Seed for the random number generator that draws the measurement
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -195,6 +206,7 @@ class Accelerometer(InertialSensor):
             temperature_scale_factor=temperature_scale_factor,
             cross_axis_sensitivity=cross_axis_sensitivity,
             name=name,
+            seed=seed,
         )
         self.consider_gravity = consider_gravity
         self.prints = _InertialSensorPrints(self)
@@ -216,19 +228,26 @@ class Accelerometer(InertialSensor):
                 Derivative of the state vector of the rocket.
             - relative_position : np.array
                 Position of the sensor relative to the rocket center of mass.
-            - environment : Environment
-                Environment object containing the atmospheric conditions.
+            - gravity : float, optional
+                Gravity magnitude in m/s² at the rocket altitude. Used only
+                when ``consider_gravity`` is True. ``Flight`` passes it.
+            - environment : Environment, optional
+                Used only when ``consider_gravity`` is True and ``gravity`` is
+                not given: ``environment.gravity`` is evaluated at ``u[2]``,
+                the altitude in meters above sea level.
         """
         u = kwargs["u"]
         u_dot = kwargs["u_dot"]
         relative_position = kwargs["relative_position"]
-        gravity = kwargs["environment"].gravity.get_value_opt(u[3])
 
         # Linear acceleration of rocket cdm in inertial frame
-        gravity = (
-            Vector([0, 0, -gravity]) if self.consider_gravity else Vector([0, 0, 0])
-        )
-        inertial_acceleration = Vector(u_dot[3:6]) + gravity
+        inertial_acceleration = Vector(u_dot[3:6])
+        if self.consider_gravity:
+            gravity = kwargs.get("gravity")
+            if gravity is None:
+                gravity = kwargs["environment"].gravity.get_value_opt(u[2])
+            # Proper acceleration: subtracting the downward gravity adds +g
+            inertial_acceleration += Vector([0, 0, gravity])
 
         # Vector from rocket cdm to sensor in rocket frame
         r = relative_position
@@ -302,4 +321,5 @@ class Accelerometer(InertialSensor):
             cross_axis_sensitivity=data["cross_axis_sensitivity"],
             consider_gravity=data["consider_gravity"],
             name=data["name"],
+            seed=data.get("seed"),
         )

@@ -349,23 +349,14 @@ All simulation information will be saved in the ``test_flight`` object.
             inclination=85, heading=0, verbose=True,
         )
 
-    ``verbose=True`` is a shortcut that enables RocketPy's logging at the
-    ``INFO`` level. You can also pass a level name directly to control the
-    amount of detail, for example ``verbose="debug"``. If you manage logging
-    yourself, leave ``verbose=False`` and configure the ``"rocketpy"`` logger
-    directly. RocketPy is silent by default (it attaches a
-    :class:`logging.NullHandler`), so nothing is printed unless you opt in:
+    RocketPy is silent by default. To also see the messages it logs, such as
+    the flight phases it enters, turn logging on (see :doc:`logging`):
 
     .. jupyter-input::
 
-        import logging
         import rocketpy
 
-        # Quick console output (attaches a handler for you):
-        rocketpy.enable_logging("DEBUG")
-
-        # Or, if you already configured logging, just set the level:
-        rocketpy.set_log_level(logging.INFO)
+        rocketpy.utilities.enable_logging(level="INFO")
 
 RocketPy has two submodules to access the results of the simulation: ``prints``
 and ``plots``. Each class has its ``prints`` and ``plots`` submodule imported as
@@ -614,7 +605,7 @@ Every ``Flight`` object exposes a ready-to-use data exporter through its
 
 .. note::
 
-    The legacy method ``Flight.export_kml`` is deprecated. Use
+    The legacy method ``Flight.export_kml`` was removed in v1.13.0. Use
     ``test_flight.exports.kml()`` instead.
 
 Manipulating results
@@ -712,7 +703,7 @@ by not passing any attribute names:
 
 .. note::
 
-    The legacy method ``Flight.export_data`` is deprecated. Use
+    The legacy method ``Flight.export_data`` was removed in v1.13.0. Use
     ``test_flight.exports.data()`` instead.
 
 Saving and Storing Plots

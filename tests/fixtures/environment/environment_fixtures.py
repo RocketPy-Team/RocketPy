@@ -5,6 +5,42 @@ import pytest
 from rocketpy import Environment, EnvironmentAnalysis
 
 
+class _DummyTimeArray:
+    """Minimal time array with netCDF-like units metadata."""
+
+    units = "hours since 2023-06-24 00:00:00"
+
+    def __init__(self, values):
+        self.values = values
+
+    def __getitem__(self, index):
+        return self.values[index]
+
+
+class _DummyCftimeDate:
+    """Small cftime-like datetime used to exercise NetCDF date conversion."""
+
+    year = 2023
+    month = 6
+    day = 24
+    hour = 9
+    minute = 30
+    second = 15
+    microsecond = 123456
+
+
+@pytest.fixture
+def dummy_time_array():
+    """NetCDF-like time array for environment date helper tests."""
+    return _DummyTimeArray([0, 6])
+
+
+@pytest.fixture
+def dummy_cftime_date():
+    """cftime-like date object for environment date helper tests."""
+    return _DummyCftimeDate()
+
+
 @pytest.fixture
 def example_plain_env():
     """Simple object of the Environment class to be used in the tests.
@@ -63,7 +99,7 @@ def example_euroc_env(example_date_naive):
     return euroc_env
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def env_analysis():
     """Environment Analysis class with hardcoded parameters
 
@@ -80,7 +116,7 @@ def env_analysis():
         end_hour=18,
         surface_data_file="./data/weather/EuroC_single_level_reanalysis_2002_2021.nc",
         pressure_level_data_file="./data/weather/EuroC_pressure_levels_reanalysis_2001-2021.nc",
-        timezone=None,
+        timezone="Europe/Lisbon",  # what timezonefinder gives, without needing it
         unit_system="metric",
         forecast_date=None,
         forecast_args=None,

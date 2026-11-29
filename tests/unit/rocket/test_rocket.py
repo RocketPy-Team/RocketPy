@@ -1,3 +1,4 @@
+import copy
 import warnings
 from itertools import product
 from unittest.mock import patch
@@ -5,7 +6,12 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, NoseCone, Rocket, SolidMotor
+from rocketpy import Function, GenericSurface, NoseCone, Rocket, SolidMotor
+from rocketpy.exceptions import (
+    InvalidInertiaError,
+    InvalidParameterError,
+    UnstableRocketWarning,
+)
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.motors.motor import Motor
@@ -35,6 +41,104 @@ def test_evaluate_static_margin_assert_cp_equals_cm(dimensionless_calisto):
     ) == pytest.approx(rocket.static_margin(burn_time[1]), 1e-8)
     assert pytest.approx(rocket.total_lift_coeff_der(0), 1e-8) == pytest.approx(0, 1e-8)
     assert pytest.approx(rocket.cp_position(0), 1e-8) == pytest.approx(0, 1e-8)
+
+
+def test_static_margin_lazy_until_accessed(calisto_motorless):
+    """Static margin must not be discretized until first access."""
+    rocket = calisto_motorless
+    assert rocket._static_margin_dirty is True
+
+    with patch.object(
+        rocket._static_margin,
+        "set_discrete",
+        wraps=rocket._static_margin.set_discrete,
+    ) as mock_set_discrete:
+        rocket.add_nose(length=0.55829, kind="ogive", position=1.160)
+        mock_set_discrete.assert_not_called()
+        assert rocket._static_margin_dirty is True
+
+        static_margin = rocket.static_margin
+        assert mock_set_discrete.call_count == 1
+        assert rocket._static_margin_dirty is False
+        assert isinstance(static_margin, Function)
+
+        # Second access must reuse the cached Function.
+        _ = rocket.static_margin(0)
+        assert mock_set_discrete.call_count == 1
+
+
+def test_static_margin_rebuilds_after_adding_surface(calisto):
+    """Adding an aero surface invalidates SM; access rebuilds it once."""
+    rocket = calisto
+    margin_before = rocket.static_margin(0)
+    assert rocket._static_margin_dirty is False
+
+    with patch.object(
+        rocket._static_margin,
+        "set_discrete",
+        wraps=rocket._static_margin.set_discrete,
+    ) as mock_set_discrete:
+        rocket.add_nose(length=0.55829, kind="ogive", position=1.160)
+        mock_set_discrete.assert_not_called()
+        assert rocket._static_margin_dirty is True
+
+        margin_after = rocket.static_margin(0)
+        assert mock_set_discrete.call_count == 1
+        assert rocket._static_margin_dirty is False
+
+        _ = rocket.static_margin(0)
+        assert mock_set_discrete.call_count == 1
+
+    assert margin_after != pytest.approx(margin_before, abs=1e-6)
+
+
+def test_static_margin_assignment_warns_and_is_returned(calisto):
+    """Assigning static_margin warns at the caller's line and sticks."""
+    with pytest.warns(DeprecationWarning, match="static_margin") as record:
+        calisto.static_margin = 2.0
+
+    assert len(record) == 1
+    assert record[0].filename == __file__
+    assert "will be removed in a future version" in str(record[0].message)
+    assert calisto.static_margin == 2.0
+
+
+def test_static_margin_assignment_is_recomputed_after_geometry_change(calisto):
+    """A later surface change discards an assigned value, as evaluate does."""
+    with pytest.warns(DeprecationWarning):
+        calisto.static_margin = 2.0
+
+    calisto.add_nose(length=0.55829, kind="ogive", position=1.160)
+
+    margin = calisto.static_margin
+    assert isinstance(margin, Function)
+    assert margin(0) != pytest.approx(2.0, abs=1e-6)
+
+
+def test_evaluate_static_margin_overwrites_assigned_value(calisto):
+    """Explicit evaluate_static_margin replaces an assigned float."""
+    expected = calisto.static_margin(0)
+    with pytest.warns(DeprecationWarning):
+        calisto.static_margin = 2.0
+
+    calisto.evaluate_static_margin()
+
+    assert calisto.static_margin(0) == pytest.approx(expected, abs=1e-8)
+
+
+def test_static_margin_internal_use_does_not_warn(calisto_motorless):
+    """Building and updating a rocket never triggers the assignment warning."""
+    rocket = calisto_motorless
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        rocket.add_nose(length=0.55829, kind="ogive", position=1.160)
+        rocket.add_trapezoidal_fins(
+            4, span=0.100, root_chord=0.120, tip_chord=0.040, position=-1.04956
+        )
+        _ = rocket.static_margin(0)
+        rocket.evaluate_static_margin()
+        rocket.static_margin.get_value_opt(0)
+        rocket.to_dict()
 
 
 @pytest.mark.parametrize(
@@ -461,15 +565,46 @@ def test_evaluate_nozzle_to_cdm(calisto):
 
 def test_evaluate_nozzle_gyration_tensor(calisto):
     expected_gyration_tensor = np.array(
-        [[0.3940207, 0, 0], [0, 0.3940207, 0], [0, 0, 0.0005445]]
+        [[1.57526603, 0, 0], [0, 1.57526603, 0], [0, 0, 0.0005445]]
     )
-    atol = 1e-3 * 1e-2 * 1e-2  # Equivalent to 1g * 1cm^2
+    atol = 1e-7  # equivalent to 0.1 mm^2, and rtol=0 so that is what it means
     assert np.allclose(
-        expected_gyration_tensor, np.array(calisto.nozzle_gyration_tensor), atol=atol
+        expected_gyration_tensor,
+        np.array(calisto.nozzle_gyration_tensor),
+        rtol=0,
+        atol=atol,
     )
     # Test if calling the function returns the same result
     res = calisto.evaluate_nozzle_gyration_tensor()
-    assert np.allclose(expected_gyration_tensor, np.array(res), atol=atol)
+    assert np.allclose(expected_gyration_tensor, np.array(res), rtol=0, atol=atol)
+
+
+@pytest.mark.parametrize(
+    "rocket_fixture",
+    ["calisto", "calisto_liquid_modded", "calisto_hybrid_modded"],
+)
+def test_evaluate_nozzle_gyration_tensor_matches_the_exit_disk(rocket_fixture, request):
+    """The tensor is the exit disk second moment per unit area, about the CDM."""
+    rocket = request.getfixturevalue(rocket_fixture)
+    radius = rocket.motor.nozzle_radius
+    offset = rocket.nozzle_to_cdm
+
+    tensor = np.array(rocket.evaluate_nozzle_gyration_tensor())
+
+    lateral = radius**2 / 4 + offset**2
+    assert tensor[0, 0] == pytest.approx(lateral, rel=1e-12)
+    assert tensor[1, 1] == pytest.approx(lateral, rel=1e-12)
+    assert tensor[2, 2] == pytest.approx(radius**2 / 2, rel=1e-12)
+    assert (tensor[0, 1], tensor[0, 2], tensor[1, 2]) == (0, 0, 0)
+
+
+def test_evaluate_nozzle_gyration_tensor_parallel_axis_term(calisto):
+    """Taking the disk term out leaves the whole squared offset, not a fraction."""
+    tensor = np.array(calisto.evaluate_nozzle_gyration_tensor())
+
+    parallel_axis = tensor[0, 0] - tensor[2, 2] / 2
+
+    assert parallel_axis == pytest.approx(calisto.nozzle_to_cdm**2, rel=1e-12)
 
 
 def test_evaluate_com_to_cdm_function(calisto):
@@ -752,6 +887,59 @@ def test_drag_csv_header_order_independent_for_multivariable_input(tmp_path):
     assert swapped_csv_function.get_interpolation_method() == "regular_grid"
 
 
+def test_load_rocket_drag_csv_missing_combination_warns_and_uses_scattered_interpolation(
+    tmp_path,
+):
+    """Non-grid drag CSVs must warn and still load with scattered interpolation.
+
+    A multi-variable CSV missing one input combination cannot form a regular
+    grid, so ``Rocket.__load_rocket_drag_csv`` falls back to interpolating
+    scattered points. The warning names the drag file and points at the
+    caller's ``Rocket(...)`` line. The rocket must still construct and
+    evaluate the table.
+    """
+    irregular_csv = tmp_path / "drag_missing_combination.csv"
+    irregular_csv.write_text(
+        "alpha,mach,cd\n0.0,0.5,0.30\n0.0,1.0,0.45\n0.1,0.5,0.32\n",
+        encoding="utf-8",
+    )
+
+    with pytest.warns(
+        UserWarning,
+        match="does not form a full regular grid.*scattered interpolation",
+    ) as caught:
+        rocket = Rocket(
+            radius=0.05,
+            mass=1.0,
+            inertia=(1.0, 1.0, 1.0),
+            power_off_drag=str(irregular_csv),
+            power_on_drag=0.3,
+            center_of_mass_without_motor=0.0,
+        )
+
+    warning = caught[0]
+    assert warning.filename == __file__
+    warning_text = str(warning.message)
+    assert irregular_csv.name in warning_text
+    path_str = str(irregular_csv)
+    assert path_str in warning_text or repr(path_str) in warning_text
+
+    closure = rocket.power_off_drag_7d.source.__closure__
+    csv_function = next(
+        cell.cell_contents
+        for cell in closure
+        if isinstance(cell.cell_contents, Function)
+    )
+
+    assert csv_function.get_interpolation_method() != "regular_grid"
+    assert rocket.power_off_drag_7d(0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0) == pytest.approx(
+        0.30
+    )
+    assert rocket.power_off_drag_7d(0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0) == pytest.approx(
+        0.45
+    )
+
+
 def test_drag_input_types_supported_for_power_on_and_power_off(tmp_path):
     """Ensure drag input processing accepts all supported input types.
 
@@ -835,3 +1023,240 @@ def test_drag_input_types_supported_for_power_on_and_power_off(tmp_path):
 
         assert rocket.power_off_drag_7d(*query_point) == pytest.approx(expected)
         assert rocket.power_on_drag_7d(*query_point) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("radius", [-1, 0, -0.001])
+def test_rocket_invalid_radius_raises(radius):
+    """InvalidParameterError must be raised for non-positive radius values."""
+    with pytest.raises(InvalidParameterError, match="radius"):
+        Rocket(
+            radius=radius,
+            mass=10,
+            inertia=(0.1, 0.1, 0.01),
+            power_off_drag=0.3,
+            power_on_drag=0.3,
+            center_of_mass_without_motor=0,
+        )
+
+
+@pytest.mark.parametrize("mass", [-1, 0, -0.001])
+def test_rocket_invalid_mass_raises(mass):
+    """InvalidParameterError must be raised for non-positive mass values."""
+    with pytest.raises(InvalidParameterError, match="mass"):
+        Rocket(
+            radius=0.05,
+            mass=mass,
+            inertia=(0.1, 0.1, 0.01),
+            power_off_drag=0.3,
+            power_on_drag=0.3,
+            center_of_mass_without_motor=0,
+        )
+
+
+@pytest.mark.parametrize("inertia", [(0.1,), (0.1, 0.1), (0.1, 0.1, 0.01, 0.0, 0.0)])
+def test_rocket_invalid_inertia_length_raises(inertia):
+    """InvalidInertiaError must be raised when inertia tuple has wrong length."""
+    with pytest.raises(InvalidInertiaError):
+        Rocket(
+            radius=0.05,
+            mass=10,
+            inertia=inertia,
+            power_off_drag=0.3,
+            power_on_drag=0.3,
+            center_of_mass_without_motor=0,
+        )
+
+
+@pytest.mark.parametrize(
+    "inertia",
+    [
+        np.array([6.321, 6.321, 0.034]),
+        np.array([6.321, 6.321, 0.034, 0.0, 0.0, 0.0]),
+    ],
+)
+def test_rocket_accepts_numpy_inertia_and_scalars(inertia):
+    """Regression: numpy-array inertia and numpy numeric scalars for
+    radius/mass must be accepted (they were rejected by an overly strict
+    isinstance check, breaking code that computes inertia tensors with numpy)."""
+    rocket = Rocket(
+        radius=np.float64(0.05),
+        mass=np.int64(10),
+        inertia=inertia,
+        power_off_drag=0.3,
+        power_on_drag=0.3,
+        center_of_mass_without_motor=0,
+    )
+    assert rocket.I_11_without_motor == inertia[0]
+    assert rocket.I_33_without_motor == inertia[2]
+
+
+def test_add_trapezoidal_fins_two_fins_warns_but_succeeds(calisto):
+    """Regression: fin sets with n<=2 must still be accepted (as on master),
+    now with an informative warning instead of a hard error."""
+    with pytest.warns(UserWarning, match="2 or fewer fins"):
+        fins = calisto.add_trapezoidal_fins(
+            2, span=0.1, root_chord=0.12, tip_chord=0.04, position=-1.0
+        )
+    assert fins in [surface for surface, _ in calisto.aerodynamic_surfaces]
+
+
+def test_unstable_rocket_warning_raised(calisto):
+    """UnstableRocketWarning must be raised (at finalization, e.g. via
+    ``warn_if_unstable``) when the static margin at motor ignition is negative.
+    The warning must NOT fire during incremental ``add_surfaces`` construction,
+    to avoid spurious warnings for partially-built-but-stable rockets."""
+    nose = NoseCone(
+        length=0.55829,
+        kind="vonkarman",
+        base_radius=0.0635,
+        rocket_radius=0.0635,
+        name="Nose Cone",
+    )
+    # Adding surfaces during construction must not warn.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UnstableRocketWarning)
+        calisto.add_surfaces(nose, 1.16)
+
+    # The check fires explicitly once the rocket is finalized.
+    with pytest.warns(UnstableRocketWarning):
+        calisto.warn_if_unstable()
+    assert calisto.static_margin(0) < 0
+
+
+def test_unstable_rocket_warning_skipped_with_generic_surface(calisto):
+    """UnstableRocketWarning must not be raised when the rocket has a
+    GenericSurface, since its lift coefficient derivative is not accounted
+    for in the center of pressure calculation, making the static margin
+    unreliable for this check."""
+    nose = NoseCone(
+        length=0.55829,
+        kind="vonkarman",
+        base_radius=0.0635,
+        rocket_radius=0.0635,
+        name="Nose Cone",
+    )
+    generic_surface = GenericSurface(
+        reference_area=None,
+        reference_length=None,
+        coefficients={
+            "cL": lambda alpha, beta, mach, reynolds, pitch_rate, yaw_rate, roll_rate: 1
+        },
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UnstableRocketWarning)
+        calisto.add_surfaces([nose, generic_surface], [1.16, 0])
+        calisto.warn_if_unstable()
+    assert calisto.static_margin(0) < 0
+
+
+def test_power_drag_exposed_as_function_objects_and_inputs_preserved():
+    """Regression for PR #941: ``power_off_drag``/``power_on_drag`` must be
+    exposed as Mach-only ``Function`` objects, while the raw user input is
+    preserved in the ``_power_off_drag_input``/``_power_on_drag_input``
+    attributes."""
+    off_input = "data/rockets/calisto/powerOffDragCurve.csv"
+    on_input = "data/rockets/calisto/powerOnDragCurve.csv"
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=off_input,
+        power_on_drag=on_input,
+        center_of_mass_without_motor=0,
+        coordinate_system_orientation="tail_to_nose",
+    )
+
+    # Public drag attributes are Function objects (Mach-only aliases).
+    assert isinstance(rocket.power_off_drag, Function)
+    assert isinstance(rocket.power_on_drag, Function)
+    assert rocket.power_off_drag(0.5) == pytest.approx(
+        rocket.power_off_drag_7d(0, 0, 0.5, 0, 0, 0, 0)
+    )
+    assert rocket.power_on_drag(0.5) == pytest.approx(
+        rocket.power_on_drag_7d(0, 0, 0.5, 0, 0, 0, 0)
+    )
+
+    # Raw user input is preserved for serialization / round-tripping.
+    assert rocket._power_off_drag_input == off_input
+    assert rocket._power_on_drag_input == on_input
+
+
+def test_evaluate_reduced_mass_without_motor(calisto_motorless):
+    """Test evaluate_reduced_mass returns False when there is no motor
+    associated with the rocket (self.motor is None).
+    """
+    # Arrange
+    rocket = calisto_motorless
+    rocket.motor = None
+
+    # Act
+    result = rocket.evaluate_reduced_mass()
+
+    # Assert
+    assert result is False
+
+
+def test_evaluate_reduced_mass_empty_motor(calisto_motorless):
+    """Test evaluate_reduced_mass returns a Function evaluating to 0 when
+    the motor is an EmptyMotor.
+    """
+    # Arrange
+    rocket = calisto_motorless
+
+    # Act
+    reduced_mass = rocket.evaluate_reduced_mass()
+
+    # Assert
+    assert isinstance(reduced_mass, Function)
+    assert reduced_mass(0) == pytest.approx(0)
+
+
+def test_evaluate_reduced_mass_with_motor(calisto):
+    """Test evaluate_reduced_mass returns the correct Function when a motor
+    is associated with the rocket.
+    """
+    # Arrange
+    rocket = calisto
+    dry_mass = rocket.dry_mass
+    prop_mass = rocket.motor.propellant_mass
+
+    # Act
+    reduced_mass = rocket.evaluate_reduced_mass()
+
+    # Assert
+    assert isinstance(reduced_mass, Function)
+    for t in [0.0, 1.0, 2.0, 3.0]:
+        expected = prop_mass(t) * dry_mass / (prop_mass(t) + dry_mass)
+        assert reduced_mass(t) == pytest.approx(expected)
+
+
+def test_static_margin_follows_surface_radius_changed_after_adding(
+    calisto_motorless,
+):
+    """A surface's reference-area factor must reflect its current
+    rocket_radius, not the one it had when it was added."""
+
+    def add_aero(rocket, nose_radius):
+        nose = NoseCone(
+            length=0.55829,
+            kind="vonkarman",
+            base_radius=nose_radius,
+            rocket_radius=nose_radius,
+        )
+        rocket.add_surfaces(nose, 1.278)
+        rocket.add_trapezoidal_fins(
+            4, root_chord=0.120, tip_chord=0.060, span=0.110, position=-1.04956
+        )
+        return nose
+
+    fresh = copy.deepcopy(calisto_motorless)
+    add_aero(fresh, 0.0635)
+
+    changed = calisto_motorless
+    nose = add_aero(changed, 0.03)
+    nose.base_radius = 0.0635
+    nose.rocket_radius = 0.0635
+    changed.evaluate_center_of_pressure()
+    changed.evaluate_static_margin()
+
+    assert changed.static_margin(0) == pytest.approx(fresh.static_margin(0))

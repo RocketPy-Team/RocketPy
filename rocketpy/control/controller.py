@@ -51,7 +51,7 @@ class _Controller:
         self,
         controller_function,
         controlled_objects,
-        sampling_rate,
+        sampling_rate=None,
         memory=None,
         name="Controller",
         controlled_objects_name=None,
@@ -83,9 +83,10 @@ class _Controller:
             Object(s) the controller is allowed to modify (e.g. an air brakes
             instance). May be a single object or a list. They are held by
             reference, so mutations persist in the simulation.
-        sampling_rate : float
+        sampling_rate : float, optional
             Rate in hertz at which the controller executes; it runs every
-            ``1 / sampling_rate`` seconds.
+            ``1 / sampling_rate`` seconds. If None, the controller is
+            continuous and runs at every solver step. Default is None.
         memory : dict, optional
             The controller's own dictionary, kept from one run to the next.
             Read and write it as ``context.controller.memory``. It is the
@@ -261,7 +262,15 @@ class _Controller:
         if hasattr(self, "event"):
             self.event.enabled = self._enabled
 
+    @property
+    def is_continuous(self):
+        """bool: True if the controller runs at every solver step (i.e.
+        ``sampling_rate`` is None), False if it is sampled at a fixed rate."""
+        return self.sampling_rate is None
+
     def __str__(self):
+        if self.is_continuous:
+            return f"Controller '{self.name}' with continuous sampling."
         return f"Controller '{self.name}' with sampling rate {self.sampling_rate} Hz."
 
     @property
