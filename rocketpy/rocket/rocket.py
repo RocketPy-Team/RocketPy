@@ -396,33 +396,8 @@ class Rocket:
         )
 
         # Define aerodynamic drag coefficients
-        # Coefficients used during flight simulation
-        self.power_off_drag_7d = self.__process_drag_input(
-            power_off_drag, "Drag Coefficient with Power Off"
-        )
-        self.power_on_drag_7d = self.__process_drag_input(
-            power_on_drag, "Drag Coefficient with Power On"
-        )
-        self.power_on_drag_by_mach = Function(
-            lambda mach: self.power_on_drag_7d(0, 0, mach, 0, 0, 0, 0),
-            inputs="Mach Number",
-            outputs="Drag Coefficient with Power On",
-            interpolation="linear",
-            extrapolation="constant",
-        )
-        self.power_off_drag_by_mach = Function(
-            lambda mach: self.power_off_drag_7d(0, 0, mach, 0, 0, 0, 0),
-            inputs="Mach Number",
-            outputs="Drag Coefficient with Power Off",
-            interpolation="linear",
-            extrapolation="constant",
-        )
-        # Saving raw user input for reconstruction and Monte Carlo
-        self._power_off_drag_input = power_off_drag
-        self._power_on_drag_input = power_on_drag
-        # Public API attributes: keep as Function (Mach-only) for backward compatibility
-        self.power_off_drag = self.power_off_drag_by_mach
-        self.power_on_drag = self.power_on_drag_by_mach
+        self._set_power_off_drag_from_input(power_off_drag)
+        self._set_power_on_drag_from_input(power_on_drag)
 
         # Create a, possibly, temporary empty motor
         # self.motors = Components()  # currently unused, only 1 motor is supported
@@ -495,6 +470,52 @@ class Rocket:
     def tails(self):
         """A list with all the tails currently added to the rocket"""
         return self.aerodynamic_surfaces.get_by_type(Tail)
+
+    @property
+    def power_off_drag(self):
+        """Mach-only drag coefficient with motor off (plotting alias)."""
+        return self.power_off_drag_by_mach
+
+    @power_off_drag.setter
+    def power_off_drag(self, input_data):
+        self._set_power_off_drag_from_input(input_data)
+
+    @property
+    def power_on_drag(self):
+        """Mach-only drag coefficient with motor on (plotting alias)."""
+        return self.power_on_drag_by_mach
+
+    @power_on_drag.setter
+    def power_on_drag(self, input_data):
+        self._set_power_on_drag_from_input(input_data)
+
+    def _set_power_off_drag_from_input(self, input_data):
+        """Rebuild power-off drag used in simulation and Mach-only alias."""
+        self._power_off_drag_input = input_data
+        self.power_off_drag_7d = self.__process_drag_input(
+            input_data, "Drag Coefficient with Power Off"
+        )
+        self.power_off_drag_by_mach = Function(
+            lambda mach: self.power_off_drag_7d(0, 0, mach, 0, 0, 0, 0),
+            inputs="Mach Number",
+            outputs="Drag Coefficient with Power Off",
+            interpolation="linear",
+            extrapolation="constant",
+        )
+
+    def _set_power_on_drag_from_input(self, input_data):
+        """Rebuild power-on drag used in simulation and Mach-only alias."""
+        self._power_on_drag_input = input_data
+        self.power_on_drag_7d = self.__process_drag_input(
+            input_data, "Drag Coefficient with Power On"
+        )
+        self.power_on_drag_by_mach = Function(
+            lambda mach: self.power_on_drag_7d(0, 0, mach, 0, 0, 0, 0),
+            inputs="Mach Number",
+            outputs="Drag Coefficient with Power On",
+            interpolation="linear",
+            extrapolation="constant",
+        )
 
     def evaluate_total_mass(self):
         """Calculates and returns the rocket's total mass. The total

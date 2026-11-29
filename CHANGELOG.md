@@ -99,8 +99,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
-- BUG: `set_atmospheric_model(type="Forecast", file="NAM")` raises a `ValueError` that points to HRRR, RAP or GFS. UCAR THREDDS stopped publishing NAM on 2026-11-03, and the shortcut failed with "Chosen launch time is not available". [#1246](https://github.com/RocketPy-Team/RocketPy/pull/1246)
-- BUG: Install `contextily` with the `monte-carlo` extra on Python 3.14 too, so the background map of the Monte Carlo plots is available there. [#1243](https://github.com/RocketPy-Team/RocketPy/pull/1243)
+- BUG: Rebuild ``power_off_drag_7d`` / ``power_on_drag_7d`` when ``power_off_drag`` / ``power_on_drag`` are assigned after Rocket construction [#1240](https://github.com/RocketPy-Team/RocketPy/issues/1240)
 - BUG: Keep the members of an `open_meteo_ensemble` on the same pressure levels. When members had data at different levels, some of them got a pressure profile shifted by one level. [#1242](https://github.com/RocketPy-Team/RocketPy/pull/1242) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
 - BUG: Load a saved `PointMassMotor`, `PointMassRocket` or a flight of them. Loading raised a `TypeError`, and the propellant masses and `weathercock_coeff` were not saved. [#1234](https://github.com/RocketPy-Team/RocketPy/pull/1234)
 - BUG: Compute `Flight.potential_energy` from `Environment.gravity` instead of a hard-coded inverse-square `mu`, so `total_energy` matches the integrated dynamics. Stored `potential_energy` and `total_energy` values change; trajectories do not. [#1224](https://github.com/RocketPy-Team/RocketPy/pull/1224) [#1216](https://github.com/RocketPy-Team/RocketPy/issues/1216)
