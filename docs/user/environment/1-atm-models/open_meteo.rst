@@ -213,6 +213,6 @@ be satisfied.
 
 .. seealso::
 
-    - :ref:`forecast` for OPeNDAP-based forecasts (GFS, NAM, RAP, HRRR).
+    - :ref:`forecast` for OPeNDAP-based forecasts (GFS, RAP, HRRR).
     - :ref:`reanalysis` for ERA5 and MERRA-2 reanalysis files.
     - :ref:`ensemble_atmosphere` for the ensemble workflow in general.
