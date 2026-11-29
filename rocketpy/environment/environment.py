@@ -1483,8 +1483,7 @@ class Environment:
               documentation for the models available to your account.
             - ``"forecast"``: local path, OPeNDAP URL, open
               ``netCDF4.Dataset``, or one of ``"AIGFS"``, ``"GFS"``,
-              ``"NAM"``, ``"RAP"``, ``"HRRR"`` or ``"HIRESW"`` for the
-              latest available forecast.
+              ``"RAP"`` or ``"HRRR"`` for the latest available forecast.
             - ``"reanalysis"``: local path, OPeNDAP URL, or open
               ``netCDF4.Dataset``.
             - ``"ensemble"``: local path, OPeNDAP URL, open
@@ -1579,7 +1578,7 @@ class Environment:
             the system (``~/.cache/rocketpy`` on Linux), and use it again in
             later Python sessions instead of downloading it again. Only used
             for the latest forecast shortcuts (``type="Forecast"`` with
-            ``file="GFS"``, ``"NAM"``, ``"RAP"``, ``"HRRR"`` or ``"AIGFS"``) and
+            ``file="GFS"``, ``"RAP"``, ``"HRRR"`` or ``"AIGFS"``) and
             for a reanalysis given by a web address. A saved forecast is used
             only while the server says its model run is still the latest one,
             or, with a warning, when the server cannot be reached. A saved
@@ -1683,6 +1682,13 @@ class Environment:
                             "unavailable because NOMADS OPeNDAP is deactivated. "
                             "Please use another forecast source or provide a "
                             "compatible dataset path/URL explicitly."
+                        )
+                    if type == "forecast" and file_upper == "NAM":
+                        raise ValueError(
+                            "The NAM latest-model shortcut is no longer "
+                            "available because UCAR THREDDS stopped publishing "
+                            "NAM on 2026-11-03. Please use 'HRRR', 'RAP' or "
+                            "'GFS', or provide a NAM dataset path/URL explicitly."
                         )
                     if type == "ensemble" and file_upper == "GEFS":
                         raise ValueError(

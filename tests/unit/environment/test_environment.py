@@ -1246,6 +1246,11 @@ def test_resolve_dictionary_returns_original_when_no_compatible_builtin(
             "HIRESW latest-model shortcut is currently unavailable",
         ),
         (
+            "Forecast",
+            "nam",
+            "NAM latest-model shortcut is no longer available",
+        ),
+        (
             "Ensemble",
             "gefs",
             "GEFS latest-model shortcut is currently unavailable",
