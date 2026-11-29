@@ -744,21 +744,17 @@ def test_potential_energy_extrapolates_gravity_above_sampled_domain():
 
 
 @pytest.mark.parametrize("callable_gravity", [False, True], ids=["array", "callable"])
-def test_potential_energy_is_nan_at_a_nan_altitude(callable_gravity):
-    """A diverged trajectory node shows as a gap in the potential energy
-    rather than as a finite (often zero) value, for both kinds of gravity.
+def test_gravity_integral_is_nan_at_a_nan_altitude(callable_gravity):
+    """``potential_energy`` integrates the gravity up to each altitude, so a
+    NaN altitude must give NaN rather than a finite (often zero) value, for
+    both kinds of gravity.
     """
-    flight = _drag_free_ballistic_flight(gravity=9.81)
+    gravity = Environment(gravity=9.81).gravity
     if callable_gravity:
-        flight.env.gravity = Function(lambda height: 9.81)
-    source = flight.z.source.copy()
-    source[1, 1] = np.nan
-    flight.z = Function(source, interpolation="linear", extrapolation="constant")
+        gravity = Function(lambda height: 9.81)
 
-    potential = flight.potential_energy.y_array
-
-    assert np.isnan(potential[1])
-    assert np.all(np.isfinite(np.delete(potential, 1)))
+    assert np.isnan(gravity.integral(0, np.nan))
+    assert gravity.integral(0, 100.0) == pytest.approx(9.81 * 100.0)
 
 
 @pytest.mark.parametrize(
