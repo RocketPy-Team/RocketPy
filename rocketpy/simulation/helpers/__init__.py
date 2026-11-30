@@ -8,6 +8,8 @@ from .dynamics import (
     SIX_DOF_DYNAMICS,
     SOLID_PROPULSION_DYNAMICS,
     THREE_DOF_DYNAMICS,
+    TIP_OFF_DYNAMICS,
+    TIP_OFF_POST_PROCESS_VARS,
 )
 from .flight_derivatives import (
     u_dot,
@@ -34,4 +36,6 @@ __all__ = [
     "SIX_DOF_DYNAMICS",
     "SOLID_PROPULSION_DYNAMICS",
     "THREE_DOF_DYNAMICS",
+    "TIP_OFF_DYNAMICS",
+    "TIP_OFF_POST_PROCESS_VARS",
 ]

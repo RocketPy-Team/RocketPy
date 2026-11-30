@@ -2,16 +2,22 @@ import copy
 import csv
 import inspect
 import math
+import os
 import re
+import sys
 import warnings
 
 import numpy as np
 
 from rocketpy.mathutils import Function
-from rocketpy.mathutils._regular_grid import _RegularGrid
 from rocketpy.rocket.aero_surface._helpers import (
     _as_function,
     total_angle_and_roll,
+)
+
+# The rocketpy package, so warnings can point past it at the user's code
+_PACKAGE_DIR = os.path.dirname(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
 
 # Single source of truth for the seven base coefficient independent variables.
@@ -453,7 +459,14 @@ class AeroCoefficient:
                     "apart, so check the order)."
                 )
             source, variables = (
-                _RegularGrid.points_from_axes(list(source.values()), variables),
+                Function.from_grid(
+                    variables,
+                    list(source.values()),
+                    inputs=list(source),
+                    outputs=[self.name],
+                    interpolation=self.interpolation or "linear",
+                    extrapolation=self.extrapolation or "constant",
+                ),
                 list(source),
             )
         elif not (
@@ -632,6 +645,21 @@ class AeroCoefficient:
         function = Function(
             file_path, interpolation=interpolation, extrapolation=extrapolation
         )
+        if len(variables) > 1 and not function.is_regular_grid:
+            # Point the warning at the first line outside rocketpy: the call
+            # that gave the file
+            frame, stacklevel = sys._getframe(1), 2
+            while frame is not None and frame.f_code.co_filename.startswith(
+                _PACKAGE_DIR
+            ):
+                frame, stacklevel = frame.f_back, stacklevel + 1
+            warnings.warn(
+                f"{name} CSV {file_path!r} does not form a full regular "
+                "grid; using scattered interpolation. Coefficient values "
+                "may differ both between and outside the tabulated points.",
+                UserWarning,
+                stacklevel=stacklevel,
+            )
         return function, variables
 
     @staticmethod

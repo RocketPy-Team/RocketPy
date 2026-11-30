@@ -186,6 +186,7 @@ class FreeFormFin(Fin):
         self.geometry = _FreeFormGeometry(self, shape_points)
         self._build_surface()
         self.evaluate_shape()
+        self.evaluate_rotation_matrix()
 
         self.prints = _FreeFormFinPrints(self)
         self.plots = _FreeFormFinPlots(self)

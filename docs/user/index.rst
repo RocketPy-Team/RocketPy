@@ -25,7 +25,11 @@ RocketPy's User Guide
    :caption: Special Case Simulations
 
    Compare Flights Class<compare_flights.rst>
+   Flight Comparator Class <flight_comparator.rst>
+   Parachute Triggers (Acceleration-Based) <parachute_triggers.rst>
+   Software-in-the-Loop Parachute Ejection <sil_parachute_ejection.rst>
    Deployable Payload <deployable.rst>
+   Controllers <controllers.rst>
    Air Brakes Example <airbrakes.rst>
    Sensors <sensors_usage.rst>
    ../matlab/matlab.rst
@@ -49,3 +53,5 @@ RocketPy's User Guide
    Center of Pressure and Stability <center_of_pressure_and_stability.rst>
    Function <function.rst>
    Utilities <analysis.rst>
+   Aerodynamic Surfaces <aerodynamics/surfaces.rst>
+   Logging <logging.rst>

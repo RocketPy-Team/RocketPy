@@ -1,11 +1,13 @@
 import inspect
+import logging
 import warnings
 from copy import deepcopy
 from numbers import Real
 
-from ..._logging import logger
 from .commands import Commands
 from .exact_time_solvers import SOLVERS
+
+logger = logging.getLogger(__name__)
 
 PRESETS = {
     "apogee": lambda context: (

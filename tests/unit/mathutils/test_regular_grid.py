@@ -1,5 +1,5 @@
-"""Tests of the regular-grid interpolation: the ``_RegularGrid`` helper on its
-own, and the way ``Function`` finds a grid in its data and uses it."""
+"""Tests of the regular-grid interpolation: finding a grid in a table of
+points, evaluating it, and the way ``Function`` uses it."""
 
 import warnings
 
@@ -8,7 +8,12 @@ import pytest
 from scipy.interpolate import RegularGridInterpolator
 
 from rocketpy import Function
-from rocketpy.mathutils._regular_grid import _RegularGrid
+from rocketpy.mathutils._calc import build_interpolation_evaluator
+from rocketpy.mathutils._regular_grid import (
+    find_grid,
+    grid_method,
+    points_from_axes,
+)
 from rocketpy.units import convert_units
 
 
@@ -26,16 +31,23 @@ def plane_points():
     return _points([axis, axis], x_grid + 10 * y_grid)
 
 
-# ----------------------------------------------------------------- _RegularGrid
+def _grid_evaluator(axes, values, method="linear", extrapolation="natural"):
+    """The evaluation a Function builds for values on a grid."""
+    return build_interpolation_evaluator(
+        method, extrapolation, len(axes), grid_axes=axes, grid_data=values
+    )
 
 
-def test_from_points_reads_rows_in_any_order():
+# ------------------------------------------------------------ finding the grid
+
+
+def test_find_grid_reads_rows_in_any_order():
     axes = [np.array([0.0, 1.0, 2.0]), np.array([-1.0, 0.0]), np.array([5.0, 7.0])]
     values = np.arange(12.0).reshape(3, 2, 2)
     rows = _points(axes, values)
     shuffled = rows[np.random.default_rng(0).permutation(len(rows))]
 
-    grid = _RegularGrid.from_points(shuffled)
+    grid = find_grid(shuffled)
 
     assert grid is not None
     for found, expected in zip(grid.axes, axes):
@@ -60,13 +72,15 @@ def test_from_points_reads_rows_in_any_order():
         ),
     ],
 )
-def test_from_points_rejects_what_is_not_a_grid(points):
-    assert _RegularGrid.from_points(points) is None
+def test_find_grid_rejects_what_is_not_a_grid(points):
+    assert find_grid(points) is None
 
 
 @pytest.mark.parametrize("method", ["shepard", "rbf"])
-def test_from_points_leaves_scattered_methods_alone(plane_points, method):
-    assert _RegularGrid.from_points(plane_points, method) is None
+def test_scattered_methods_keep_the_points_off_the_grid(plane_points, method):
+    function = Function(plane_points, interpolation=method)
+    assert not function.is_regular_grid
+    assert function.get_interpolation_method() == method
 
 
 @pytest.mark.parametrize(
@@ -74,7 +88,7 @@ def test_from_points_leaves_scattered_methods_alone(plane_points, method):
     [(None, "linear"), ("linear", "linear"), ("spline", "cubic"), ("akima", "pchip")],
 )
 def test_method_names_are_mapped_onto_the_grid(plane_points, requested, expected):
-    assert _RegularGrid.from_points(plane_points, requested).method == expected
+    assert grid_method(requested, find_grid(plane_points).axes) == expected
 
 
 @pytest.mark.parametrize("method", ["akima", "spline", "pchip", "cubic"])
@@ -83,14 +97,14 @@ def test_a_coarse_grid_falls_back_to_linear(method):
     axis = np.linspace(0.0, 2.0, 3)
     points = _points([axis, axis], np.zeros((3, 3)))
     with pytest.warns(UserWarning, match="falling back to 'linear'"):
-        grid = _RegularGrid.from_points(points, method, name="cN")
-    assert grid.method == "linear"
+        resolved = grid_method(method, find_grid(points).axes, name="cN")
+    assert resolved == "linear"
 
 
 def test_an_unknown_method_says_so(plane_points):
     with pytest.warns(UserWarning, match="not supported for the regular grid"):
-        grid = _RegularGrid.from_points(plane_points, "splien")
-    assert grid.method == "linear"
+        resolved = grid_method("splien", find_grid(plane_points).axes)
+    assert resolved == "linear"
 
 
 @pytest.mark.parametrize("extrapolation", ["constant", "natural", "zero"])
@@ -101,7 +115,7 @@ def test_single_point_lookup_matches_scipy(sizes, extrapolation):
     rng = np.random.default_rng(len(sizes))
     axes = [np.sort(rng.uniform(-1, 1, size)) for size in sizes]
     values = rng.normal(size=sizes)
-    grid = _RegularGrid(axes, values, "linear", extrapolation)
+    grid = _grid_evaluator(axes, values, "linear", extrapolation)
     reference = RegularGridInterpolator(
         axes, values, bounds_error=False, fill_value=None
     )
@@ -134,7 +148,8 @@ def test_single_point_lookup_matches_scipy(sizes, extrapolation):
 def test_sequences_of_one_value_give_an_array(plane_points, method):
     """What comes back follows what was given, so a batch of one point reads
     like any other batch."""
-    grid = _RegularGrid.from_points(plane_points, method, "constant")
+    found = find_grid(plane_points)
+    grid = _grid_evaluator(found.axes, found.values, method, "constant")
 
     number = grid.evaluate(0.5, 0.5)
     assert isinstance(number, float)
@@ -151,10 +166,10 @@ def test_sequences_of_one_value_give_an_array(plane_points, method):
 
 
 def test_points_from_axes_accepts_any_axis_order():
-    rows = _RegularGrid.points_from_axes(
+    rows = points_from_axes(
         [[2.0, 0.0, 1.0], [0.0, 1.0]], [[4.0, 5.0], [0.0, 1.0], [2.0, 3.0]]
     )
-    grid = _RegularGrid.from_points(rows)
+    grid = find_grid(rows)
     assert np.array_equal(grid.values, [[0.0, 1.0], [2.0, 3.0], [4.0, 5.0]])
 
 

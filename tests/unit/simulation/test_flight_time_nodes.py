@@ -2,6 +2,7 @@
 _TimeNode.
 """
 
+from rocketpy.control.controller import _Controller
 from rocketpy.simulation.helpers.flight_phase import _TimeNode, _TimeNodes
 
 
@@ -37,6 +38,22 @@ def test_time_nodes_add_node():
     assert len(time_nodes) == 1
     assert time_nodes[0].t == 2.0
     assert len(time_nodes[0].events) == 0
+
+
+def test_time_nodes_skip_continuous_controllers():
+    """Only a sampled controller creates time nodes; a continuous one is
+    checked at every solver step instead."""
+    discrete = _Controller(lambda context: None, [], sampling_rate=10, name="Discrete")
+    continuous = _Controller(
+        lambda context: None, [], sampling_rate=None, name="Continuous"
+    )
+    time_nodes = _TimeNodes()
+
+    time_nodes.add_event_list([discrete.event, continuous.event], 0, 1)
+
+    assert len(time_nodes) == 11
+    assert all(node.events == [discrete.event] for node in time_nodes.list)
+    assert time_nodes.continuous_events == [continuous.event]
 
 
 def test_time_nodes_sort():

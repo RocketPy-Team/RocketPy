@@ -188,11 +188,18 @@ def udot_rail1(flight, t, u, post_processing=False):
     return [vx, vy, vz, ax, ay, az, 0, 0, 0, 0, 0, 0, 0]
 
 
-def udot_rail2(flight, t, u, post_processing=False):  # pragma: no cover
-    """Compute the rail-flight derivative through the generalized solver.
+def udot_rail2(flight, t, u, post_processing=False):
+    """Compute the derivative of the state while only the lower rail button is
+    on the rail (tip-off).
 
-    This function is a placeholder for a dedicated 3DOF rail model. The current
-    implementation simply delegates to :func:`u_dot_generalized`.
+    The rocket slides along the rail and is free to pitch and yaw about the
+    lower button, while roll is prevented. The accelerations of the free
+    rocket, from :func:`u_dot_generalized`, are corrected by a force at the
+    button, perpendicular to the rail, and a moment about the rocket axis.
+    These are found from three conditions: the acceleration of the button has
+    no component perpendicular to the rail (two conditions) and the roll
+    angular acceleration is zero. The derivation is in the technical
+    documentation, :ref:`Tip-off <tipoff>`.
 
     Parameters
     ----------
@@ -208,13 +215,98 @@ def udot_rail2(flight, t, u, post_processing=False):  # pragma: no cover
 
     Returns
     -------
-    list or dict
-        Whatever :func:`u_dot_generalized` returns for the same arguments.
+    list
+        State derivative ``[vx, vy, vz, ax, ay, az, e0dot, e1dot, e2dot, e3dot,
+        alpha1, alpha2, alpha3]``. With ``post_processing``, this phase's
+        post-process variables in its declared order: those of
+        :func:`u_dot_generalized`, with the accelerations of the rocket on the
+        rail, followed by the force of the lower rail button on the rail along
+        body axes 1 and 2, in N.
     """
-    # Hey! We will finish this function later, now we just can use u_dot
+    u_dot_free = flight.u_dot_generalized
+    u_dot = list(u_dot_free(t, u))
+    a_free = Vector(u_dot[3:6])  # center of dry mass, inertial frame
+    alpha_free = Vector(u_dot[10:13])  # body frame
+    w = Vector(u[10:13])
+    K = Matrix.transformation(u[6:10])
+    Kt = K.transpose
+
+    # Positions along the rocket axis, from the center of dry mass
+    rocket = flight.rocket
+    mass = rocket.total_mass.get_value_opt(t)
+    z_cm = -rocket.com_to_cdm_function.get_value_opt(t)
+    z_button = (
+        rocket.rail_buttons[0].position.z - rocket.center_of_dry_mass_position
+    ) * rocket._csys
+    r_cm = Vector([0, 0, z_cm])
+    r_button = Vector([0, 0, z_button])
+    cm_to_button = Vector([0, 0, z_button - z_cm])
+    # Inertia about the center of mass (parallel axis theorem)
+    shift = mass * z_cm**2
+    inertia_cm_inverse = (
+        rocket.get_inertia_tensor_at_time(t)
+        - Matrix([[shift, 0, 0], [0, shift, 0], [0, 0, 0]])
+    ).inverse
+
+    # Unit vector along the rail, in the inertial frame: the rocket axis when
+    # the upper button left the rail, the rail the rail phase moved it along
+    rail_direction = Matrix.transformation(flight.out_of_rail_state[6:10]) @ Vector(
+        [0, 0, 1]
+    )
+    # Two unit vectors perpendicular to the rail, in the body frame, built
+    # from a body axis that is not parallel to the rail
+    rail = Kt @ rail_direction
+    e1 = rail ^ Vector([1, 0, 0] if abs(rail.x) < 0.9 else [0, 1, 0])
+    e1 = e1 / abs(e1)
+    e2 = rail ^ e1
+    roll_axis = Vector([0, 0, 1])
+
+    # Acceleration of the button if the rocket were free, in the body frame
+    a_button_free = (Kt @ a_free) + (alpha_free ^ r_button) + (w ^ (w ^ r_button))
+
+    # Angular acceleration and button acceleration caused by a unit force
+    # along e1, a unit force along e2 and a unit roll moment
+    alphas = (
+        inertia_cm_inverse @ (cm_to_button ^ e1),
+        inertia_cm_inverse @ (cm_to_button ^ e2),
+        inertia_cm_inverse @ roll_axis,
+    )
+    a_buttons = (
+        e1 / mass + (alphas[0] ^ cm_to_button),
+        e2 / mass + (alphas[1] ^ cm_to_button),
+        alphas[2] ^ cm_to_button,
+    )
+
+    # Force along e1 and e2 and roll moment that meet the three conditions
+    response = Matrix(
+        [
+            [a_button @ e1 for a_button in a_buttons],
+            [a_button @ e2 for a_button in a_buttons],
+            [alpha @ roll_axis for alpha in alphas],
+        ]
+    )
+    force_1, force_2, roll_moment = response.inverse @ Vector(
+        [
+            -(a_button_free @ e1),
+            -(a_button_free @ e2),
+            -(alpha_free @ roll_axis),
+        ]
+    )
+
+    button_force = e1 * force_1 + e2 * force_2  # on the rocket, body frame
+    delta_alpha = alphas[0] * force_1 + alphas[1] * force_2 + alphas[2] * roll_moment
+    alpha = alpha_free + delta_alpha
+    a_cdm = a_free + K @ (button_force / mass - (delta_alpha ^ r_cm))
+
+    u_dot[3:6] = [a_cdm.x, a_cdm.y, a_cdm.z]
+    u_dot[10:13] = [alpha.x, alpha.y, 0.0]  # roll is exactly zero
     if post_processing:
-        return flight.u_dot_generalized.post_process_at(t, u)
-    return flight.u_dot_generalized(t, u)
+        values = list(u_dot_free.post_process_at(t, u))
+        # u_dot_generalized gives the accelerations of the free rocket
+        values[:6] = [*u_dot[3:6], *u_dot[10:13]]
+        # Force of the lower button on the rail, opposite to the one above
+        return [*values, -button_force.x, -button_force.y]
+    return u_dot
 
 
 def u_dot(flight, t, u, post_processing=False):
@@ -467,21 +559,22 @@ def u_dot(flight, t, u, post_processing=False):
     e1dot = 0.5 * (omega1 * e0 + omega3 * e2 - omega2 * e3)
     e2dot = 0.5 * (omega2 * e0 - omega3 * e1 + omega1 * e3)
     e3dot = 0.5 * (omega3 * e0 + omega2 * e1 - omega1 * e2)
-    # Linear acceleration
+    # Linear acceleration. The propellant sits on the rocket axis (body
+    # axis 3), a distance b behind the center of dry mass.
     L = [
         (
             R1
-            - b * propellant_mass_at_t * (omega2**2 + omega3**2)
+            + b * propellant_mass_at_t * (alpha2 + omega1 * omega3)
             - 2 * c * mass_flow_rate_at_t * omega2
         )
         / total_mass_at_t,
         (
             R2
-            + b * propellant_mass_at_t * (alpha3 + omega1 * omega2)
+            + b * propellant_mass_at_t * (-alpha1 + omega2 * omega3)
             + 2 * c * mass_flow_rate_at_t * omega1
         )
         / total_mass_at_t,
-        (R3 - b * propellant_mass_at_t * (alpha2 - omega1 * omega3) + net_thrust)
+        (R3 - b * propellant_mass_at_t * (omega1**2 + omega2**2) + net_thrust)
         / total_mass_at_t,
     ]
     ax, ay, az = K @ Vector(L)

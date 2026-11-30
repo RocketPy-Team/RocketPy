@@ -393,3 +393,135 @@ def test_the_apogee_trigger_is_the_one_an_event_uses():
     assert (
         parachute.triggerfunc is Event(lambda context: None, trigger="apogee").trigger
     )
+
+
+@pytest.mark.parametrize(
+    "trigger, expects_udot",
+    [
+        (lambda p, h, y: p < 900, False),
+        (lambda p, h, y, sensors: p < 900, False),
+        (lambda p, h, y, acceleration: acceleration is not None, True),
+        (lambda p, h, y, sensors, u_dot: p < 900, True),
+        (lambda *args: args[0] < 900, False),
+    ],
+)
+def test_callable_trigger_arities_route_arguments(trigger, expects_udot):
+    """Every supported trigger signature (3-arg, 4-arg sensors, 4-arg
+    acceleration, 5-arg, and variadic ``*args``) builds a wrapper that runs
+    without raising and sets ``_expects_udot`` correctly. Regression for the
+    variadic trigger that raised ``TypeError`` in early v1.13."""
+    parachute = _make_parachute(trigger=trigger)
+    result = parachute.triggerfunc(800.0, 500.0, [0.0] * 6, [], [1.0] * 6)
+    assert result is True
+    assert parachute.triggerfunc._expects_udot is expects_udot
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [800, 800.0, np.int64(800), np.int32(800), np.float64(800), np.float32(800)],
+    ids=str,
+)
+def test_any_real_number_is_read_as_a_height(trigger):
+    """A height is anything ``numbers.Real``, not just ``int`` and ``float``.
+
+    The check used to be ``isinstance(trigger, (int, float))``. ``numpy.float64``
+    subclasses ``float`` and passed, but ``numpy.int64`` and ``numpy.float32``
+    subclass neither, so a height read out of a NumPy array raised even though
+    it compares and arithmetics exactly like the value that worked."""
+    parachute = _make_parachute(trigger=trigger)
+
+    def check(height_agl, vz):
+        state = [0.0] * 5 + [vz] + [0.0] * 7
+        return parachute.event.trigger(
+            {"canonical_state": state, "height_agl": height_agl}
+        )
+
+    # Truthiness rather than `is True`: comparing against a NumPy scalar gives
+    # back a numpy.bool_, which is not the `True` singleton.
+    # falling (vz < 0) and below the trigger height
+    assert check(700.0, -1.0)
+    # falling but still above it
+    assert not check(900.0, -1.0)
+    # below it but still ascending
+    assert not check(700.0, 1.0)
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [True, False, np.bool_(True), complex(800), np.complex64(800), "banana", None, {}],
+    ids=str,
+)
+def test_what_is_not_a_height_is_still_refused(trigger):
+    """Widening to ``numbers.Real`` must not turn the check into "anything".
+
+    ``bool`` is the one that has to be excluded by hand, because it *is* an
+    ``int``: ``True`` would otherwise be accepted and read as a height of one
+    metre, firing the parachute a metre above the ground. ``numpy.bool_`` and
+    the complex types need no special case, since neither is ``Real``."""
+    with pytest.raises(ValueError, match="Unable to set the trigger"):
+        _make_parachute(trigger=trigger)
+
+
+class TestParachuteTimeTrigger:
+    """Fixed-time parachute triggers: ``("time", t_deploy)`` (#437)."""
+
+    @staticmethod
+    def _fires_at(parachute, time, state=None):
+        """Whether the parachute's event fires at ``time``."""
+        return parachute.event.trigger(
+            {"time": time, "canonical_state": state or [0.0] * 13}
+        )
+
+    def test_time_trigger_fires_at_and_after_deploy_time(self):
+        parachute = _make_parachute(trigger=("time", 5.0))
+
+        assert self._fires_at(parachute, 4.999) is False
+        assert self._fires_at(parachute, 5.0) is True
+        assert self._fires_at(parachute, 7.5) is True
+
+    def test_time_trigger_list_form_and_case_insensitive_kind(self):
+        parachute = _make_parachute(trigger=["TIME", 3])
+
+        assert self._fires_at(parachute, 2.9) is False
+        assert self._fires_at(parachute, 3.0) is True
+
+    def test_time_trigger_does_not_require_descent_or_height(self):
+        parachute = _make_parachute(trigger=("time", 1.0))
+
+        # Ascending state at altitude well above any height trigger.
+        ascending = [0.0, 0.0, 2000.0, 0.0, 0.0, 50.0] + [0.0] * 7
+        assert self._fires_at(parachute, 1.0, ascending) is True
+
+    def test_time_trigger_accepts_numpy_scalar_delay(self):
+        parachute = _make_parachute(trigger=("time", np.float64(2.5)))
+        assert self._fires_at(parachute, 2.5) is True
+
+    @pytest.mark.parametrize(
+        "trigger",
+        [
+            ("time", -1.0),
+            ("time", True),
+            ("time", "soon"),
+            # float() would happily eat this one; the numeric boundary must not
+            ("time", "3.0"),
+            ("time",),
+            ("burnout", 3.0),
+            ("launch", 5.0),
+        ],
+        ids=str,
+    )
+    def test_invalid_time_triggers_are_refused(self, trigger):
+        with pytest.raises(ValueError, match="Unable to set the trigger"):
+            _make_parachute(trigger=trigger)
+
+    @pytest.mark.parametrize("t_deploy", [0, 0.0, -0.5, -1.0], ids=str)
+    def test_time_trigger_at_or_before_launch_is_refused(self, t_deploy):
+        """A parachute that deploys at or before ignition cannot be simulated."""
+        with pytest.raises(ValueError, match="must be positive"):
+            _make_parachute(trigger=("time", t_deploy))
+
+    def test_to_dict_round_trip_preserves_time_trigger(self):
+        original = _make_parachute(trigger=("time", 4.0))
+        restored = Parachute.from_dict(original.to_dict())
+        assert restored.trigger == ("time", 4.0)
+        assert self._fires_at(restored, 4.0) is True
