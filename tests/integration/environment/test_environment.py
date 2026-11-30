@@ -329,20 +329,12 @@ def test_hrrr_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=u
     assert example_spaceport_env.all_info() is None
 
 
-@pytest.mark.slow
-@patch("matplotlib.pyplot.show")
-def test_nam_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=unused-argument
-    """Tests the Forecast model with the NAM file.
-
-    Parameters
-    ----------
-    mock_show : mock
-        Mock object to replace matplotlib.pyplot.show() method.
-    example_spaceport_env : rocketpy.Environment
-        Example environment object to be tested.
-    """
-    example_spaceport_env.set_atmospheric_model(type="Forecast", file="NAM")
-    assert example_spaceport_env.all_info() is None
+def test_nam_atmosphere(example_spaceport_env):
+    """The NAM shortcut raises a clear error, since UCAR stopped publishing NAM."""
+    with pytest.raises(
+        ValueError, match="NAM latest-model shortcut is no longer available"
+    ):
+        example_spaceport_env.set_atmospheric_model(type="Forecast", file="NAM")
 
 
 @pytest.mark.slow

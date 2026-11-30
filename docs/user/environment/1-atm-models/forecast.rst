@@ -6,7 +6,7 @@ Forecasts
 Weather forecasts can be used to set the atmospheric model in RocketPy.
 
 Here, we will showcase how to import global forecasts such as GFS, as well as
-local forecasts like NAM, RAP and HRRR for North America, all available through
+local forecasts like RAP and HRRR for North America, all available through
 OPeNDAP on the `UCAR THREDDS <https://thredds.ucar.edu/>`_ server.
 Other generic forecasts can also be imported.
 
@@ -26,7 +26,7 @@ Other generic forecasts can also be imported.
 .. note::
 
     Within one Python session, RocketPy keeps in memory the forecasts it
-    downloaded with the shortcuts on this page (``file="GFS"``, ``"NAM"`` and
+    downloaded with the shortcuts on this page (``file="GFS"``, ``"RAP"`` and
     so on), so that asking again for the same forecast, as when a notebook
     cell is run again, takes a couple of seconds instead of a full download.
     When the same model, place and launch time are asked for again, it asks
@@ -108,32 +108,17 @@ RocketPy supports the latest AIGFS global forecast through THREDDS.
 North American Mesoscale Forecast System (NAM)
 ----------------------------------------------
 
-NAM is a regional forecast model focused on North America. It is best suited
-for launches inside its coverage area when you want finer regional detail than
-global models typically provide.
+NAM is a regional forecast model focused on North America.
 
-You can also request the latest forecasts from NAM.
-Since this is a regional model for North America, you need to specify latitude
-and longitude points within North America.
-We will use **SpacePort America** for this, represented by coordinates
-32.988528, -106.975056 (32°59'18.7"N 106°58'30.2"W).
+.. danger::
 
-.. jupyter-execute::
+    **NAM shortcut unavailable**: UCAR THREDDS stopped publishing NAM on
+    2026-11-03, so ``file="NAM"`` now raises a ``ValueError``. Use RAP or HRRR
+    for North America, or GFS anywhere.
 
-    env_nam = Environment(
-        date=tomorrow,
-        latitude=32.988528,
-        longitude=-106.975056,
-    )
-    env_nam.set_atmospheric_model(type="forecast", file="NAM")
-    env_nam.plots.atmospheric_model()
-
-.. note::
-
-    The NAM model is updated every 6 hours, it has a resolution of 5 km (Regional CONUS Nest) \
-    and can forecast up to 21 points spaced by 3 hours, which means it can predict \
-    the weather for the next 63 hours (3 days). For more information, visit the \
-    `NAM overview page <https://www.emc.ncep.noaa.gov/emc/pages/numerical_forecast_systems/nam.php>`_.
+If you have a NAM dataset from another provider (or a local copy), you can
+still load it explicitly by passing the path/URL in ``file`` and ``"NAM"`` or
+``"NAM_LEGACY"`` in ``dictionary``.
 
 
 Rapid Refresh (RAP)
@@ -143,9 +128,10 @@ RAP is a short-range, high-frequency regional model for North America. It is
 especially useful for near-term operations, where fast update cycles are more
 important than long forecast horizon.
 
-The Rapid Refresh (RAP) model is another regional model for North America.
-It is similar to NAM, but with a higher resolution and a shorter forecast range.
-The same coordinates for SpacePort America will be used.
+Since this is a regional model for North America, you need to specify latitude
+and longitude points within North America.
+We will use **SpacePort America** for this, represented by coordinates
+32.988528, -106.975056 (32°59'18.7"N 106°58'30.2"W).
 
 .. jupyter-execute::
 
@@ -205,7 +191,7 @@ hourly updates. It is generally best for day-of-launch weather assessment and
 rapidly changing local conditions.
 
 RocketPy supports HRRR through a dedicated THREDDS shortcut.
-Like NAM and RAP, HRRR is a regional model over North America, so you need to
+Like RAP, HRRR is a regional model over North America, so you need to
 specify latitude and longitude points within its coverage area. The same
 SpacePort America coordinates used above will be reused here.
 
