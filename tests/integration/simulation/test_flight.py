@@ -5,7 +5,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from rocketpy import Flight, Rocket, SolidMotor
+from rocketpy import Flight, Function, Rocket, SolidMotor
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -1090,3 +1090,44 @@ def test_flight_with_fixed_time_parachute_trigger(calisto_robust, example_plain_
     assert deployed.name == "timer_chute"
     # Sampling at 100 Hz; allow one sample interval of slack.
     assert abs(deploy_time - t_deploy) <= 0.02
+
+
+def test_post_construction_drag_assignment_affects_flight(
+    example_plain_env, cesaroni_m1670
+):
+    """Flight must use drag curves assigned after Rocket construction (#1240)."""
+
+    def build_rocket(cd):
+        rocket = Rocket(
+            radius=0.0635,
+            mass=14.4,
+            inertia=(6.32, 6.32, 0.034),
+            power_off_drag=cd,
+            power_on_drag=cd,
+            center_of_mass_without_motor=0,
+            coordinate_system_orientation="tail_to_nose",
+        )
+        rocket.add_motor(cesaroni_m1670, position=-1.255)
+        rocket.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+        rocket.add_trapezoidal_fins(
+            n=4, root_chord=0.120, tip_chord=0.060, span=0.110, position=-1.04956
+        )
+        return rocket
+
+    rocket_assigned = build_rocket(0.5)
+    rocket_assigned.power_off_drag = Function(lambda mach: 0.9)
+    rocket_assigned.power_on_drag = Function(lambda mach: 0.9)
+    rocket_built = build_rocket(0.9)
+
+    flight_kwargs = {
+        "environment": example_plain_env,
+        "rail_length": 5.2,
+        "inclination": 85,
+        "heading": 0,
+        "terminate_on_apogee": True,
+    }
+    apogee_assigned = Flight(rocket=rocket_assigned, **flight_kwargs).apogee
+    apogee_built = Flight(rocket=rocket_built, **flight_kwargs).apogee
+
+    assert apogee_assigned == pytest.approx(apogee_built, rel=1e-3)
+    assert apogee_assigned < Flight(rocket=build_rocket(0.5), **flight_kwargs).apogee
