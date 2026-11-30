@@ -161,10 +161,14 @@ class Rocket:
         loaded with propellant in units of rocket diameter or calibers.
     Rocket.power_off_drag : Function
         Rocket's drag coefficient as a function of Mach number when the
-        motor is off. Alias for ``power_off_drag_by_mach``.
+        motor is off. Alias for ``power_off_drag_by_mach``. Assigning a new
+        value (number, callable, CSV path, list, or Function) rebuilds both
+        this Mach-only alias and the 7-D drag used by ``Flight``.
     Rocket.power_on_drag : Function
         Rocket's drag coefficient as a function of Mach number when the
-        motor is on. Alias for ``power_on_drag_by_mach``.
+        motor is on. Alias for ``power_on_drag_by_mach``. Assigning a new
+        value (number, callable, CSV path, list, or Function) rebuilds both
+        this Mach-only alias and the 7-D drag used by ``Flight``.
     Rocket.power_off_drag_input : int, float, callable, string, array, Function
         Original user input for rocket's drag coefficient when the motor is
         off. Preserved for reconstruction and Monte Carlo workflows.
@@ -473,7 +477,12 @@ class Rocket:
 
     @property
     def power_off_drag(self):
-        """Mach-only drag coefficient with motor off (plotting alias)."""
+        """Mach-only drag coefficient with motor off.
+
+        Assigning a new value (number, callable, CSV path, list, or
+        Function) rebuilds both this alias and the 7-D drag used by
+        ``Flight``.
+        """
         return self.power_off_drag_by_mach
 
     @power_off_drag.setter
@@ -482,40 +491,90 @@ class Rocket:
 
     @property
     def power_on_drag(self):
-        """Mach-only drag coefficient with motor on (plotting alias)."""
+        """Mach-only drag coefficient with motor on.
+
+        Assigning a new value (number, callable, CSV path, list, or
+        Function) rebuilds both this alias and the 7-D drag used by
+        ``Flight``.
+        """
         return self.power_on_drag_by_mach
 
     @power_on_drag.setter
     def power_on_drag(self, input_data):
         self._set_power_on_drag_from_input(input_data)
 
-    def _set_power_off_drag_from_input(self, input_data):
-        """Rebuild power-off drag used in simulation and Mach-only alias."""
-        self._power_off_drag_input = input_data
-        self.power_off_drag_7d = self.__process_drag_input(
-            input_data, "Drag Coefficient with Power Off"
-        )
-        self.power_off_drag_by_mach = Function(
-            lambda mach: self.power_off_drag_7d(0, 0, mach, 0, 0, 0, 0),
+    @property
+    def power_off_drag_7d(self):
+        return self._power_off_drag_7d
+
+    @power_off_drag_7d.setter
+    def power_off_drag_7d(self, drag_7d):
+        self._set_drag_7d_and_mach_alias("off", drag_7d)
+
+    @property
+    def power_on_drag_7d(self):
+        return self._power_on_drag_7d
+
+    @power_on_drag_7d.setter
+    def power_on_drag_7d(self, drag_7d):
+        self._set_drag_7d_and_mach_alias("on", drag_7d)
+
+    @property
+    def power_off_drag_by_mach(self):
+        return self._power_off_drag_by_mach
+
+    @power_off_drag_by_mach.setter
+    def power_off_drag_by_mach(self, input_data):
+        self._set_power_off_drag_from_input(input_data)
+
+    @property
+    def power_on_drag_by_mach(self):
+        return self._power_on_drag_by_mach
+
+    @power_on_drag_by_mach.setter
+    def power_on_drag_by_mach(self, input_data):
+        self._set_power_on_drag_from_input(input_data)
+
+    def _set_drag_7d_and_mach_alias(self, which, drag_7d):
+        """Store a 7-D drag function and rebuild the Mach-only alias from it.
+
+        The alias captures ``drag_7d`` at build time so later assignment
+        (including ``power_off_drag *= k``) cannot form a cycle through
+        ``self.power_off_drag_7d``.
+        """
+        if which == "off":
+            label = "Drag Coefficient with Power Off"
+        else:
+            label = "Drag Coefficient with Power On"
+        alias = Function(
+            lambda mach: drag_7d(0, 0, mach, 0, 0, 0, 0),
             inputs="Mach Number",
-            outputs="Drag Coefficient with Power Off",
+            outputs=label,
             interpolation="linear",
             extrapolation="constant",
         )
+        if which == "off":
+            self._power_off_drag_7d = drag_7d
+            self._power_off_drag_by_mach = alias
+        else:
+            self._power_on_drag_7d = drag_7d
+            self._power_on_drag_by_mach = alias
+
+    def _set_power_off_drag_from_input(self, input_data):
+        """Rebuild power-off drag used in simulation and Mach-only alias."""
+        drag_7d = self.__process_drag_input(
+            input_data, "Drag Coefficient with Power Off"
+        )
+        self._power_off_drag_input = input_data
+        self._set_drag_7d_and_mach_alias("off", drag_7d)
 
     def _set_power_on_drag_from_input(self, input_data):
         """Rebuild power-on drag used in simulation and Mach-only alias."""
-        self._power_on_drag_input = input_data
-        self.power_on_drag_7d = self.__process_drag_input(
+        drag_7d = self.__process_drag_input(
             input_data, "Drag Coefficient with Power On"
         )
-        self.power_on_drag_by_mach = Function(
-            lambda mach: self.power_on_drag_7d(0, 0, mach, 0, 0, 0, 0),
-            inputs="Mach Number",
-            outputs="Drag Coefficient with Power On",
-            interpolation="linear",
-            extrapolation="constant",
-        )
+        self._power_on_drag_input = input_data
+        self._set_drag_7d_and_mach_alias("on", drag_7d)
 
     def evaluate_total_mass(self):
         """Calculates and returns the rocket's total mass. The total
@@ -2638,7 +2697,7 @@ class Rocket:
                 "grid; using scattered interpolation. Drag coefficient values "
                 "may differ both between and outside the tabulated points.",
                 UserWarning,
-                stacklevel=4,
+                stacklevel=5,
             )
             csv_func = Function(
                 file_path,
