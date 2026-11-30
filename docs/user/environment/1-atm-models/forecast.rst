@@ -118,7 +118,13 @@ and longitude points within North America.
 We will use **SpacePort America** for this, represented by coordinates
 32.988528, -106.975056 (32°59'18.7"N 106°58'30.2"W).
 
-.. jupyter-execute::
+.. warning::
+
+    NOAA retired the NAM model on November 3, 2026, and the server no longer
+    receives new NAM forecasts. The example below is shown without its output,
+    and it fails for any launch date after November 6, 2026.
+
+.. code-block:: python
 
     env_nam = Environment(
         date=tomorrow,
