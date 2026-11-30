@@ -359,7 +359,8 @@ class PolationEvaluatorND(PolationBase):
 
 
 class RegularGridEvaluator(PolationBase):
-    """Route regular grid evaluation based on axes bounds."""
+    """Route regular grid evaluation to interpolation or extrapolation, based
+    on the bounds of the grid axes."""
 
     __slots__ = (
         "_interpolator",
@@ -405,33 +406,24 @@ class RegularGridEvaluator(PolationBase):
         if hasattr(self, "_scalar_fn"):
             return self._scalar_fn
 
-        min_domain = self._min_domain
-        max_domain = self._max_domain
-        interp_eval = self._interpolator.evaluate
-        extrap_eval = self._extrapolator.evaluate
-        np_local = np
-
-        if self._interpolator is self._extrapolator:
-
-            def _scalar_same(*args):
-                points = np_local.array([args])
-                if np_local.iscomplexobj(points):
-                    raise TypeError(_COMPLEX_ND_ERROR)
-                points = points.astype(float, copy=False)
-                res = interp_eval(points)
-                return float(res[0])
-
-            return _scalar_same
+        lower = self._min_domain.tolist()
+        upper = self._max_domain.tolist()
+        interp_point = self._interpolator.evaluate_point
+        extrap_point = self._extrapolator.evaluate_point
+        same = self._interpolator is self._extrapolator
 
         def _scalar(*args):
-            points = np_local.array([args])
-            if np_local.iscomplexobj(points):
-                raise TypeError(_COMPLEX_ND_ERROR)
-            points = points.astype(float, copy=False)
-            point = points[0]
-            if ((point < min_domain) | (point > max_domain)).any():
-                return float(extrap_eval(points)[0])
-            return float(interp_eval(points)[0])
+            # Comparing a complex number raises, which is caught only then
+            try:
+                if not same:
+                    for x, lo, hi in zip(args, lower, upper):
+                        if x < lo or x > hi:
+                            return extrap_point(*args)
+                return interp_point(*args)
+            except TypeError as error:
+                if any(np.iscomplexobj(arg) for arg in args):
+                    raise TypeError(_COMPLEX_ND_ERROR) from error
+                raise
 
         return _scalar
 
@@ -451,7 +443,7 @@ class RegularGridEvaluator(PolationBase):
                 points = np_local.column_stack(np_local.broadcast_arrays(*args))
                 if np_local.iscomplexobj(points):
                     raise TypeError(_COMPLEX_ND_ERROR)
-                return interp_eval(points)
+                return interp_eval(points.astype(float, copy=False))
 
             return _vector_same
 
@@ -459,10 +451,9 @@ class RegularGridEvaluator(PolationBase):
             points = np_local.column_stack(np_local.broadcast_arrays(*args))
             if np_local.iscomplexobj(points):
                 raise TypeError(_COMPLEX_ND_ERROR)
+            points = points.astype(float, copy=False)
             result = np_local.empty(len(points), dtype=float)
-            lower = points < min_domain
-            upper = points > max_domain
-            extrap_mask = lower.any(axis=1) | upper.any(axis=1)
+            extrap_mask = ((points < min_domain) | (points > max_domain)).any(axis=1)
             interp_mask = ~extrap_mask
             if interp_mask.any():
                 result[interp_mask] = interp_eval(points[interp_mask])

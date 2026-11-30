@@ -72,14 +72,33 @@ gases, the drag coefficient is lower than when the motor is off.
     If you do not have a drag curve for when the motor is on, you can use the
     same drag curve for both cases.
 
-These curves are used to calculate the drag coefficient of the rocket at any
-given time.
+These curves give the rocket's drag coefficient when it flies straight into
+the air, with zero angle of attack. When the rocket flies at an angle to the
+air, the simulation applies this drag along the rocket's centerline and scales
+it by the cosine of the angle of attack. The force therefore fades to zero when
+the rocket is sideways to the air and brakes the rocket when it moves tail
+first. The extra drag at an angle comes from the forces on the nose cone, fins
+and tail, which push the rocket sideways and partly against the air. In a 3-DOF
+simulation, which does not model the rocket's attitude, the drag acts against
+the velocity instead.
 
-Drag coefficients can be supplied as a constant, a Mach-only curve, or a
-multivariable model. A Mach-only model can be a callable, a
-:class:`rocketpy.Function`, a sequence of ``[mach, coefficient]`` pairs, or the
-path to a two-column CSV file. The first CSV column is the Mach number and the
-second is the drag coefficient. For example:
+.. note::
+    The same scaling applies to a drag coefficient that changes with the angle
+    of attack: the value you give at each angle is multiplied by the cosine of
+    that angle and applied along the centerline.
+
+A drag curve can be given as:
+
+1. a number, for a constant drag coefficient;
+2. the path to a CSV file as a string;
+3. a list of points, ``[[mach, cd], ...]``;
+4. a function that returns the drag coefficient given the Mach number, such
+   as ``lambda mach: ...``;
+5. a :class:`rocketpy.Function`.
+
+CSV files and lists of points must have the Mach number in the first column
+and the drag coefficient in the second. Here is an example of a drag curve
+file:
 
 .. code-block::
 
@@ -95,86 +114,32 @@ second is the drag coefficient. For example:
     0.9, 0.45696342
     1.0, 0.62744566
 
-For a model that depends on the flight state, pass a callable with these seven
-positional arguments, in order:
-
-``alpha, beta, mach, reynolds, pitch_rate, yaw_rate, roll_rate``
-
-``alpha`` and ``beta`` are the partial angle of attack and the sideslip angle in
-radians, as defined in :ref:`genericsurfaces`. They are the same angles as
-:meth:`rocketpy.Flight.partial_angle_of_attack` and
-:meth:`rocketpy.Flight.angle_of_sideslip`, but the drag model receives them in
-radians, while those Flight attributes are in degrees. The total angle is
-:meth:`rocketpy.Flight.angle_of_attack`. The angular rates are expressed in
-radians per second in the rocket body frame.
-
 .. note::
+    A drag curve may also depend on more than the Mach number. A function can
+    take any of ``alpha``, ``beta``, ``mach``, ``reynolds``, ``pitch_rate``,
+    ``yaw_rate`` and ``roll_rate`` as arguments (for example
+    ``lambda alpha, mach: ...``), and a CSV file can have a header naming its
+    columns after them, with the drag coefficient in the last column. The angles
+    are in radians, the Reynolds number is based on the rocket's diameter, and
+    the three rates are non-dimensional: the rotation rate in rad/s times the
+    rocket's diameter, divided by twice the airspeed. These are the same
+    variables used by :ref:`generic surfaces <genericsurfaces>`.
 
-    - ``alpha`` and ``beta`` are two separate signed angles, and neither is
-      the total angle of attack. ``alpha`` is measured in the pitch plane (the
-      rocket axis and the body y axis) and ``beta`` in the yaw plane (the
-      rocket axis and the body x axis). Each goes from -pi to pi, and reaches
-      pi when the rocket flies tail first. Drag that depends on the total
-      angle of attack has to combine both, for example through
-      ``alpha**2 + beta**2``, which is the square of the total angle for the
-      small angles of a normal flight. Both can be negative, and a table that
-      stops at zero returns its edge value for them, so tabulate the negative
-      angles too (a callable can use ``abs``).
-    - ``reynolds`` uses the rocket **diameter** (twice the ``radius`` given to
-      ``Rocket``) as the reference length. Some tools use the rocket length
-      instead, so check which one your drag data was built with.
+    For a drag that grows with the angle between the rocket and the air, whatever
+    side the wind comes from, use the total angle of attack ``alpha_total`` (or
+    ``alpha_total_deg``), for example ``lambda alpha_total, mach: ...``. ``alpha``
+    alone is the angle in one plane only and misses a sideslip.
 
-For example, a model based on the total angle of attack and Mach number can
-ignore the other inputs. Its angle term is only meant for small angles: at
-``alpha = pi`` it adds about 5.9 to the drag coefficient.
+    Fill in every combination of the values in a table of two or more
+    variables, and write each value the same way in every row. If a
+    combination is missing, a row is repeated or a value differs in any digit
+    (0.3 and 0.30000000000000004), the file still loads, but RocketPy warns
+    and interpolates between scattered points instead of along the grid, and
+    the drag coefficient changes both between and outside the points.
 
-.. code-block:: python
-
-    def drag_coefficient(
-        alpha, beta, mach, _reynolds, _pitch_rate, _yaw_rate, _roll_rate
-    ):
-        return 0.38 + 0.08 * mach**2 + 0.6 * (alpha**2 + beta**2)
-
-    rocket = Rocket(
-        radius=0.0635,
-        mass=14.426,
-        inertia=(6.321, 6.321, 0.034),
-        power_off_drag=drag_coefficient,
-        power_on_drag=drag_coefficient,
-        center_of_mass_without_motor=0,
-    )
-
-Header-based CSV files can model any subset of the seven variables. The final
-column contains the drag coefficient, and the preceding headers must use the
-variable names shown above. Providing every combination of input coordinates
-forms a regular grid and enables regular-grid interpolation. This example
-defines drag as a function of angle of attack and Mach number:
-
-.. code-block:: text
-
-    alpha,mach,cd
-    -0.1,0.5,0.32
-    -0.1,1.0,0.48
-    0.0,0.5,0.30
-    0.0,1.0,0.45
-    0.1,0.5,0.32
-    0.1,1.0,0.48
-
-.. note::
-
-    Fill in every combination of the values in the table, and write each value
-    the same way in every row. If a combination is missing, a row is repeated
-    or a value differs in any digit (0.3 and 0.30000000000000004), the file
-    still loads, but RocketPy warns and interpolates between scattered points
-    instead of along the grid, and the drag coefficient changes both between
-    and outside the points.
-
-For backward compatibility, ``rocket.power_off_drag`` and
-``rocket.power_on_drag`` expose the Mach-only slice of each model, with the
-other six inputs set to zero. Use ``rocket.power_off_drag_7d`` and
-``rocket.power_on_drag_7d`` to evaluate the full model directly. During a
-:class:`rocketpy.Flight`, RocketPy evaluates the full model using the current
-flight state.
+    If what you have are the coefficients of the whole rocket (such as lift,
+    drag and pitch moment against angle of attack), use
+    :meth:`rocketpy.Rocket.add_full_body_aerodynamics` instead.
 
 .. tip::
     Getting a drag curve can be a challenging task. To get really accurate
@@ -258,9 +223,15 @@ With the motor defined, you can add it to the rocket:
 3. Adding Aerodynamic Surfaces
 ------------------------------
 
-The third step is to add aerodynamic surfaces (i.e. nose cone, fins and tail)
-to the rocket. These surfaces are used to calculate the rocket's aerodynamic
-forces and moments.
+The third step is to add aerodynamic surfaces to the rocket. These surfaces are
+used to calculate the rocket's aerodynamic forces and moments. They can be the
+rocket's parts, described by their geometry (nose cone, fins and tail, whose
+coefficients RocketPy computes), or surfaces described directly by their
+aerodynamic coefficients: a :class:`rocketpy.GenericSurface` (coefficient
+tables or functions) or a :class:`rocketpy.LinearGenericSurface` (coefficient
+slopes). Coefficients for the whole rocket, for example from a wind tunnel or
+another program, go in through :meth:`rocketpy.Rocket.add_full_body_aerodynamics`;
+see :ref:`genericsurfaces` for the details.
 
 Differently from the motor, the aerodynamic surfaces do not need to be
 defined before being added to the rocket. They can be defined and added
@@ -295,10 +266,13 @@ to the rocket in one step:
 
     For more information on adding aerodynamic surfaces, see:
 
-    - :class:`rocketpy.Rocket.add_nose`
-    - :class:`rocketpy.Rocket.add_trapezoidal_fins`
-    - :class:`rocketpy.Rocket.add_elliptical_fins`
-    - :class:`rocketpy.Rocket.add_tail`
+    - :meth:`rocketpy.Rocket.add_nose`
+    - :meth:`rocketpy.Rocket.add_trapezoidal_fins`
+    - :meth:`rocketpy.Rocket.add_elliptical_fins`
+    - :meth:`rocketpy.Rocket.add_free_form_fins`
+    - :meth:`rocketpy.Rocket.add_tail`
+    - :meth:`rocketpy.Rocket.add_surfaces` (any surface, including generic ones)
+    - :meth:`rocketpy.Rocket.add_full_body_aerodynamics`
 
 Now we can see a representation of the rocket, this will guarantee that the
 rocket has been constructed correctly:
@@ -572,15 +546,16 @@ First, lets guarantee that the rocket is stable, by plotting the static margin:
     If it is unreasonably **high**, your rocket is **super stable** and the
     simulation will most likely **fail**.
 
+The stability margin at a given Mach number and time is read from
+``calisto.stability_margin(mach, time)``. It is the margin with the rocket
+flying straight into the air, at zero angle of attack.
+
 .. note::
 
     RocketPy helps you catch this automatically: if the static margin is
     **negative at motor ignition**, an
     :class:`~rocketpy.exceptions.UnstableRocketWarning` is issued when the
-    rocket is used in a simulation. The check is skipped when the rocket has
-    any ``GenericSurface`` aerodynamic surfaces, since their lift coefficient
-    derivative is not accounted for in the center of pressure calculation,
-    which makes the static margin unreliable in that case. See
+    rocket is used in a simulation. See
     :doc:`/reference/classes/exceptions` for the full list of RocketPy
     exceptions and warnings.
 

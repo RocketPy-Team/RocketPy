@@ -19,6 +19,7 @@ import numpy as np
 from scipy import integrate, optimize
 
 from rocketpy.mathutils._calc import build_interpolation_evaluator
+from rocketpy.mathutils import _regular_grid
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.tools import deprecated, from_hex_decode, to_hex_encode
 
@@ -121,19 +122,21 @@ class Function:  # pylint: disable=too-many-public-methods
         interpolation : string, optional
             Interpolation method to be used if source type is ndarray.
             For 1-D functions, linear, polynomial, akima, pchip and spline are
-            supported. For N-D functions, linear, shepard, rbf and
-            regular_grid are supported.
-            Default for 1-D functions is spline and for N-D functions is
-            shepard.
+            supported. For N-D functions, linear, shepard and rbf are
+            supported. N-D data on a regular grid is interpolated on the
+            grid, where linear, nearest, slinear, cubic, quintic and pchip
+            are supported, unless shepard or rbf is asked for.
+            Default for 1-D functions is spline, for N-D functions is
+            shepard and for N-D data on a regular grid is linear.
         extrapolation : string, optional
             Extrapolation method to be used if source type is ndarray.
             Options are 'natural', 'constant' and 'zero'. For 1-D functions,
             'natural' extends the selected interpolation method outside the
             data range. For scattered N-D functions, 'natural' usually keeps
             the interpolation method; the documented exception is scattered
-            N-D 'linear', which falls back to an RBF extrapolator. For 
-            regular-grid functions, 'natural' uses SciPy's regular grid 
-            extrapolation behavior. 'constant' returns the value of the 
+            N-D 'linear', which falls back to an RBF extrapolator. For
+            regular-grid functions, 'natural' continues the interpolation of
+            the grid. 'constant' returns the value of the 
             function at the nearest edge of the domain, and 'zero' returns 
             zero for all points outside the source range.
             Default for 1-D functions is constant and for N-D functions
@@ -189,72 +192,38 @@ class Function:  # pylint: disable=too-many-public-methods
         self.set_title(self.title)
 
     @classmethod
+    @deprecated(
+        reason="The `Function.from_regular_grid_csv` method is deprecated. A "
+        "Function now checks on its own whether the points of a table cover a "
+        "regular grid and, if so, interpolates on it, so a separate method for "
+        "CSV files is no longer needed",
+        version="v1.16.0",
+        alternative="Function(csv_source, inputs=variable_names, "
+        "outputs=coeff_name, interpolation='linear', "
+        "extrapolation=extrapolation)` and check `Function.is_regular_grid",
+    )
     def from_regular_grid_csv(
         cls, csv_source, variable_names, coeff_name, extrapolation
     ):
-        """Create a regular-grid Function from CSV samples when possible.
-
-        Parameters
-        ----------
-        csv_source : str
-            Path to the CSV file.
-        variable_names : list[str]
-            Ordered independent variable names present in the CSV.
-        coeff_name : str
-            Name of the output coefficient.
-        extrapolation : str
-            Extrapolation method passed to the Function constructor.
+        """Create a Function from a CSV file if its points cover a regular
+        grid. Deprecated: ``Function(csv_source)`` now finds the grid itself.
 
         Returns
         -------
         Function or None
-            A ``Function`` configured with ``regular_grid`` interpolation when
-            the CSV forms a strict Cartesian grid, otherwise ``None``.
+            The Function, or ``None`` when the points do not cover a grid.
         """
         try:
-            data = np.loadtxt(csv_source, delimiter=",", skiprows=1, dtype=np.float64)
+            function = cls(
+                csv_source,
+                inputs=list(variable_names),
+                outputs=[coeff_name],
+                interpolation="linear",
+                extrapolation=extrapolation,
+            )
         except (OSError, ValueError):
             return None
-
-        data = np.atleast_2d(data)
-        expected_columns = len(variable_names) + 1
-        if data.shape[1] != expected_columns:
-            return None
-
-        coordinates = data[:, :-1]
-        values = data[:, -1]
-
-        if np.unique(coordinates, axis=0).shape[0] != coordinates.shape[0]:
-            return None
-
-        axes = [np.unique(coordinates[:, i]) for i in range(len(variable_names))]
-        expected_size = int(np.prod([axis.size for axis in axes]))
-        if expected_size != coordinates.shape[0]:
-            return None
-
-        sorting_keys = [
-            coordinates[:, i] for i in range(len(variable_names) - 1, -1, -1)
-        ]
-        sorted_indices = np.lexsort(tuple(sorting_keys))
-        sorted_coordinates = coordinates[sorted_indices]
-        sorted_values = values[sorted_indices]
-
-        expected_coordinates = np.column_stack(
-            [axis_values.ravel() for axis_values in np.meshgrid(*axes, indexing="ij")]
-        )
-        if not np.allclose(
-            sorted_coordinates, expected_coordinates, rtol=0, atol=1e-12
-        ):
-            return None
-
-        grid_data = sorted_values.reshape(tuple(axis.size for axis in axes))
-        return cls(
-            (axes, grid_data),
-            inputs=variable_names,
-            outputs=[coeff_name],
-            interpolation="regular_grid",
-            extrapolation=extrapolation,
-        )
+        return function if function.is_regular_grid else None
 
     # Define all set methods
     def set_inputs(self, inputs):
@@ -334,16 +303,19 @@ class Function:  # pylint: disable=too-many-public-methods
             Returns the Function instance with the new source set.
         """
         if validate:
-            validated = self.__validate_source(
+            if (
+                isinstance(source, Function)
+                and source.is_regular_grid
+                and self.__interpolation__ is None
+            ):
+                # Keep the method of a copied grid, not only its points
+                self.__interpolation__ = source.get_interpolation_method()
+            source, self.__inputs__, self.__outputs__ = self.__validate_source(
                 source,
                 inputs=self.__inputs__,
                 outputs=self.__outputs__,
                 interpolation=self.__interpolation__,
             )
-            source, self.__inputs__, self.__outputs__, grid_axes, grid_data = validated
-            if grid_axes is not None:
-                self._grid_axes = grid_axes
-                self._grid_data = grid_data
 
         # Handle scalar (constant) source
         if isinstance(source, NUMERICAL_TYPES):
@@ -400,14 +372,9 @@ class Function:  # pylint: disable=too-many-public-methods
 
         self.source = source
         if self._source_type is SourceType.ARRAY:
-            self.__interpolation__ = self.__validate_interpolation(
-                self.__interpolation__
-            )
-            self.__extrapolation__ = self.__validate_extrapolation(
-                self.__extrapolation__
-            )
-            self._build_interp_extrap()
+            self.__set_polation(self.__interpolation__, self.__extrapolation__)
         else:
+            self._grid = None
             self.set_get_value_opt()
         return self
 
@@ -461,9 +428,7 @@ class Function:  # pylint: disable=too-many-public-methods
         func.set_inputs(inputs)
         func.set_outputs(outputs)
         func.set_title(title)
-        func.__interpolation__ = func.__validate_interpolation(interpolation)
-        func.__extrapolation__ = func.__validate_extrapolation(extrapolation)
-        func._build_interp_extrap()
+        func.__set_polation(interpolation, extrapolation)
         return func
 
     @property
@@ -495,20 +460,29 @@ class Function:  # pylint: disable=too-many-public-methods
         ----------
         method : string, optional
             Interpolation method to be used if source type is ndarray.
-            For 1-D functions, linear, polynomial, akima and spline is
-            supported. For N-D functions, linear, shepard, rbf and
-            regular_grid are supported.
-            Default for 1-D functions is spline and for N-D functions is
-            shepard.
+            For 1-D functions, linear, polynomial, akima, pchip and spline are
+            supported. For N-D functions, linear, shepard and rbf are
+            supported. N-D data on a regular grid is interpolated on the
+            grid, where linear, nearest, slinear, cubic, quintic and pchip
+            are supported, unless shepard or rbf is asked for.
+            Default for 1-D functions is spline, for N-D functions is
+            shepard and for N-D data on a regular grid is linear.
 
         Returns
         -------
         self : Function
         """
         if self._source_type is SourceType.ARRAY:
-            self.__interpolation__ = self.__validate_interpolation(method)
-            self._build_interp_extrap()
+            self.__set_polation(method, self.__extrapolation__)
         return self
+
+    @property
+    def is_regular_grid(self):
+        """bool: Whether the data of the Function covers a regular grid and is
+        interpolated on it. That is the case for a table of two or more inputs
+        holding every combination of the values of each input exactly once,
+        unless the 'shepard' or 'rbf' interpolation was asked for."""
+        return getattr(self, "_grid", None) is not None
 
     def set_extrapolation(self, method="constant"):
         """Set extrapolation behavior of data set.
@@ -535,75 +509,42 @@ class Function:  # pylint: disable=too-many-public-methods
             The Function object.
         """
         if self._source_type is SourceType.ARRAY:
-            self.__extrapolation__ = self.__validate_extrapolation(method)
-            self._build_interp_extrap()
+            self.__set_polation(self.__interpolation__, method)
         return self
 
-    @staticmethod
-    def __process_grid_source(source):
-        """Validate and process a ``(axes, grid_data)`` tuple into a flat
-        scatter :class:`numpy.ndarray` ready for :meth:`set_source`.
-
-        Parameters
-        ----------
-        source : tuple
-            A 2-element tuple ``(axes, grid_data)`` where *axes* is a list of
-            1-D arrays sorted in ascending order (one per input dimension) and
-            *grid_data* is a matching N-dimensional :class:`numpy.ndarray` of
-            values.
-
-        Returns
-        -------
-        tuple
-            ``(flat_source, axes, grid_data)``. ``flat_source`` has shape
-            ``(n_points, n_dims + 1)`` with all grid points unrolled in
-            row-major (C) order.
-
-        Raises
-        ------
-        ValueError
-            If *source* is not a 2-element tuple, if the number of axes
-            mismatches the grid dimensionality, or if an axis length mismatches
-            the corresponding grid dimension.
-        """
-        if not (isinstance(source, Iterable) and len(source) == 2):
-            raise ValueError(
-                "For 'regular_grid' interpolation, source must be a "
-                "(axes, grid_data) tuple where axes is a list of 1-D arrays "
-                "and grid_data is a matching N-dimensional ndarray."
+    def __set_polation(self, interpolation, extrapolation):
+        """Choose how the data is interpolated and extrapolated, then build the
+        evaluation. N-D data that covers a regular grid is interpolated on the
+        grid, unless 'shepard' or 'rbf' is asked for."""
+        if isinstance(interpolation, str):
+            interpolation = interpolation.lower()
+        if interpolation == "regular_grid":
+            warnings.warn(
+                "interpolation='regular_grid' is deprecated and will be "
+                "removed in v1.16.0. A Function now detects a regular grid "
+                "in its data automatically. Use interpolation='linear' (or "
+                "'cubic', 'pchip', ...) instead.",
+                DeprecationWarning,
+                stacklevel=4,
             )
-
-        raw_axes, raw_data = source
-        if not isinstance(raw_axes, Iterable):
-            raise ValueError(
-                "The first element of the source tuple must be a list or tuple "
-                "of 1-D arrays representing the grid axes."
+            interpolation = None
+        self.__extrapolation__ = self.__validate_extrapolation(extrapolation)
+        self._grid = None
+        if (
+            self.__dom_dim__ > 1
+            and interpolation not in _regular_grid.SCATTERED_METHODS
+        ):
+            self._grid = _regular_grid.find_grid(self.source)
+        if self._grid is not None:
+            name = self.__outputs__
+            if isinstance(name, (list, tuple)):
+                name = name[0] if name else None
+            self.__interpolation__ = _regular_grid.grid_method(
+                interpolation, self._grid.axes, name
             )
-
-        axes = [np.asarray(ax) for ax in raw_axes]
-        grid_data = np.asarray(raw_data, dtype=np.float64)
-
-        if len(axes) != grid_data.ndim:
-            raise ValueError(
-                f"Number of axes ({len(axes)}) must match grid_data dimensions "
-                f"({grid_data.ndim})."
-            )
-        for i, ax in enumerate(axes):
-            if len(ax) != grid_data.shape[i]:
-                raise ValueError(
-                    f"Axis {i} has {len(ax)} points but grid dimension {i} has "
-                    f"{grid_data.shape[i]} points."
-                )
-            if not np.all(np.diff(ax) > 0):
-                warnings.warn(
-                    f"Axis {i} is not strictly sorted in ascending order. "
-                    "RegularGridInterpolator requires sorted axes.",
-                    UserWarning,
-                )
-
-        mesh = np.meshgrid(*axes, indexing="ij")
-        domain_points = np.column_stack([m.ravel() for m in mesh])
-        return np.column_stack([domain_points, grid_data.ravel()]), axes, grid_data
+        else:
+            self.__interpolation__ = self.__validate_interpolation(interpolation)
+        self._build_interp_extrap()
 
     def _build_interp_extrap(self):
         """Build interpolation and extrapolation callables from the
@@ -620,12 +561,17 @@ class Function:  # pylint: disable=too-many-public-methods
         method = self.__interpolation__
         extrap = self.__extrapolation__
 
-        if method == "regular_grid":
-            self._build_regular_grid_polation(extrap)
-            self.set_get_value_opt()
-            return
+        if getattr(self, "_grid", None) is not None:
+            self._evaluator = build_interpolation_evaluator(
+                method,
+                extrap,
+                dom_dim=self.__dom_dim__,
+                grid_axes=self._grid.axes,
+                grid_data=self._grid.values,
+            )
+            self._coeffs = []
 
-        if self.__dom_dim__ == 1:
+        elif self.__dom_dim__ == 1:
             self._evaluator = build_interpolation_evaluator(
                 method,
                 extrap,
@@ -655,33 +601,6 @@ class Function:  # pylint: disable=too-many-public-methods
             self._coeffs = []
 
         self.set_get_value_opt()
-
-    def _build_regular_grid_polation(self, extrap):
-        """Set up interpolation/extrapolation for regular_grid data.
-
-        Expects ``_grid_axes`` and ``_grid_data`` to already be set on
-        the instance (done by ``set_source`` when it receives a tuple).
-        Falls back to shepard interpolation if grid data is not available.
-        """
-        if not hasattr(self, "_grid_axes") or not hasattr(self, "_grid_data"):
-            warnings.warn(
-                "The 'regular_grid' interpolation requires '_grid_axes' and "
-                "'_grid_data' attributes. Since they are not set, "
-                "falling back to shepard interpolation.",
-                stacklevel=3,
-            )
-            self.__interpolation__ = "shepard"
-            self._build_interp_extrap()
-            return
-
-        self._evaluator = build_interpolation_evaluator(
-            "regular_grid",
-            extrap,
-            dom_dim=self.__dom_dim__,
-            grid_axes=self._grid_axes,
-            grid_data=self._grid_data,
-        )
-        self._coeffs = []
 
     def set_get_value_opt(self):
         """Defines a method that evaluates interpolations.
@@ -936,11 +855,13 @@ class Function:  # pylint: disable=too-many-public-methods
             Number of samples to be taken from inside range. Default is 200.
         interpolation : string
             Interpolation method to be used if source type is ndarray.
-            For 1-D functions, linear, polynomial, akima and spline are
-            supported. For N-D functions, linear, shepard, rbf and
-            regular_grid are supported.
-            Default for 1-D functions is spline and for N-D functions is
-            shepard.
+            For 1-D functions, linear, polynomial, akima, pchip and spline are
+            supported. For N-D functions, linear, shepard and rbf are
+            supported. N-D data on a regular grid is interpolated on the
+            grid, where linear, nearest, slinear, cubic, quintic and pchip
+            are supported, unless shepard or rbf is asked for.
+            Default for 1-D functions is spline, for N-D functions is
+            shepard and for N-D data on a regular grid is linear.
         extrapolation : string, optional
             Extrapolation method to be used if source type is ndarray.
             Options are 'natural', which keeps interpolation, 'constant',
@@ -966,9 +887,9 @@ class Function:  # pylint: disable=too-many-public-methods
         1. This method performs by default in place replacement of the original
         Function object source. This can be changed by the attribute `mutate_self`.
 
-        2. For N-D functions (dim > 1) the interpolation is forced to
-        ``shepard`` and extrapolation to ``natural``, regardless of the
-        arguments passed.
+        2. For N-D functions (dim > 1) the samples form a regular grid, which
+        is interpolated linearly on the grid with ``natural`` extrapolation,
+        regardless of the arguments passed.
         """
         func = deepcopy(self) if not mutate_self else self
 
@@ -979,7 +900,8 @@ class Function:  # pylint: disable=too-many-public-methods
             func.__interpolation__ = interpolation
             func.__extrapolation__ = extrapolation
         else:
-            func.__interpolation__ = "shepard"
+            # The samples are a regular mesh, which is interpolated as such
+            func.__interpolation__ = None
             func.__extrapolation__ = "natural"
 
         zs = np.array(func.get_value(*columns))
@@ -3711,13 +3633,13 @@ class Function:  # pylint: disable=too-many-public-methods
         outputs : list of str, None
             Existing output labels. CSV headers may populate this if None.
         interpolation : str, None
-            Interpolation method. ``regular_grid`` enables tuple processing.
+            Interpolation method. With the deprecated ``"regular_grid"``, an
+            ``(axes, values)`` source is read as the table of its points.
 
         Returns
         -------
         tuple
-            ``(source, inputs, outputs, grid_axes, grid_data)`` where grid
-            values are only populated for regular-grid sources.
+            ``(source, inputs, outputs)``.
 
         Raises
         ------
@@ -3726,7 +3648,7 @@ class Function:  # pylint: disable=too-many-public-methods
             or a callable function.
         """
         if isinstance(source, Function):
-            return source.get_source(), inputs, outputs, None, None
+            return source.get_source(), inputs, outputs
 
         if isinstance(source, (str, Path)):
             # Read csv or txt files and create a numpy array
@@ -3750,14 +3672,16 @@ class Function:  # pylint: disable=too-many-public-methods
                 ) from e
 
         if isinstance(source, Iterable):
-            # Triggers an error if source is not a list of numbers
             if (
                 isinstance(interpolation, str)
                 and interpolation.lower() == "regular_grid"
+                and _regular_grid.is_axes_and_values(source)
             ):
-                source, grid_axes, grid_data = Function.__process_grid_source(source)
-                return source, inputs, outputs, grid_axes, grid_data
+                # Deprecated way of giving a grid, read as a table of points
+                # To be removed on v1.16
+                source = _regular_grid.points_from_axes(*source)
 
+            # Triggers an error if source is not a list of numbers
             source = np.array(source, dtype=np.float64)
 
             # Checks if 2D array
@@ -3774,15 +3698,15 @@ class Function:  # pylint: disable=too-many-public-methods
                         "must be greater than or equal to the number of columns."
                     )
 
-            return source, inputs, outputs, None, None
+            return source, inputs, outputs
 
         if isinstance(source, NUMERICAL_TYPES):
             # Return scalar directly — set_source will handle it as SCALAR
             scalar = complex(source) if np.iscomplexobj(source) else float(source)
-            return scalar, inputs, outputs, None, None
+            return scalar, inputs, outputs
 
         # If source is a callable function
-        return source, inputs, outputs, None, None
+        return source, inputs, outputs
 
     def __validate_inputs(self, inputs):
         """Used to validate the inputs parameter for creating a Function object.
@@ -3878,13 +3802,12 @@ class Function:  # pylint: disable=too-many-public-methods
                 "shepard",
                 "linear",
                 "rbf",
-                "regular_grid",
             ]:
                 warnings.warn(
                     (
                         "Interpolation method set to 'shepard'. The methods "
-                        "'linear', 'shepard', 'rbf' and 'regular_grid' are supported for "
-                        "multiple dimensions."
+                        "'linear', 'shepard' and 'rbf' are supported for "
+                        "scattered points over multiple dimensions."
                     ),
                 )
                 interpolation = "shepard"
@@ -3948,16 +3871,17 @@ class Function:  # pylint: disable=too-many-public-methods
         axes,
         inputs=None,
         outputs=None,
-        interpolation="regular_grid",
+        interpolation="linear",
         extrapolation="constant",
         flatten_for_compatibility=True,
         **kwargs,
-    ):  # pylint: disable=too-many-statements #TODO: Refactor this method into smaller methods
+    ):
         """Creates a Function from N-dimensional grid data.
 
         This method is designed for structured grid data, such as CFD simulation
-        results where values are computed on a regular grid. It uses
-        scipy.interpolate.RegularGridInterpolator for efficient interpolation.
+        results where values are computed on a regular grid. The grid is
+        read as the table of its points, which a Function interpolates on the
+        grid, as it does for any table that covers one.
 
         Parameters
         ----------
@@ -3975,8 +3899,9 @@ class Function:  # pylint: disable=too-many-public-methods
         outputs : str, optional
             Name of the output variable. For example: 'Cd'.
         interpolation : str, optional
-            Interpolation method. Default is 'regular_grid'.
-            Currently only 'regular_grid' is supported for grid data.
+            Interpolation method on the grid: 'linear', 'nearest', 'slinear',
+            'cubic', 'quintic' or 'pchip'. Default is 'linear'. The former
+            'regular_grid' is deprecated and read as 'linear'.
         extrapolation : str, optional
             Extrapolation behavior. Default is ``'constant'`` which clamps to
             edge values. Supported options are::
@@ -3986,28 +3911,21 @@ class Function:  # pylint: disable=too-many-public-methods
                 'zero'
                     Return zero for out-of-bounds points.
                 'natural'
-                    Use the interpolator's natural behavior: when the
-                    underlying ``RegularGridInterpolator`` is created with
-                    ``fill_value=None`` and ``method='linear'``, this results
-                    in linear extrapolation based on the edge gradients.
+                    Continue the interpolation of the grid, which for
+                    'linear' extends the edge gradients.
 
             If an unsupported extrapolation value is supplied a ``ValueError``
             is raised.
         flatten_for_compatibility : bool, optional
-            If True (default), creates flattened ``_domain``, ``_image``, and
-            ``source`` arrays for backward compatibility with existing Function
-            methods and serialization. For large N-dimensional grids (e.g.,
-            100x100x100 points), this requires O(n^d) additional memory where n
-            is the typical axis length and d is the number of dimensions.
-            Set to False to skip this flattening and reduce memory usage if
-            compatibility with legacy code paths is not required.
+            Deprecated and has no effect: the Function always keeps the table
+            of the points of the grid. Default is True.
         **kwargs : dict, optional
             Additional arguments passed to the Function constructor.
 
         Returns
         -------
         Function
-            A Function object using RegularGridInterpolator for evaluation.
+            A Function interpolated on the grid.
 
         Notes
         -----
@@ -4040,48 +3958,39 @@ class Function:  # pylint: disable=too-many-public-methods
         0.48000000000000004
 
         """
-        if isinstance(interpolation, str):
-            interpolation = interpolation.lower()
+        if isinstance(interpolation, str) and interpolation.lower() == "regular_grid":
+            interpolation = None
         if isinstance(extrapolation, str):
             extrapolation = extrapolation.lower()
+        allowed_extrap = ("constant", "zero", "natural")
+        if extrapolation not in allowed_extrap:
+            raise ValueError(
+                "Unsupported extrapolation for grid interpolation. "
+                f"Supported values: {allowed_extrap}"
+            )
+        if not flatten_for_compatibility:
+            warnings.warn(
+                "flatten_for_compatibility is deprecated and has no effect: the "
+                "Function always keeps the table of the points of the grid.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
-        # Validate inputs
-        if not isinstance(grid_data, np.ndarray):
-            grid_data = np.array(grid_data)
-
+        grid_data = np.asarray(grid_data, dtype=np.float64)
         if not isinstance(axes, (list, tuple)):
             raise ValueError("axes must be a list or tuple of 1D arrays")
-
-        # Ensure all axes are numpy arrays
-        axes = [
-            np.array(axis) if not isinstance(axis, np.ndarray) else axis
-            for axis in axes
-        ]
-
-        # Check dimensions match
+        axes = [np.asarray(axis, dtype=np.float64) for axis in axes]
         if len(axes) != grid_data.ndim:
             raise ValueError(
                 f"Number of axes ({len(axes)}) must match grid_data dimensions "
                 f"({grid_data.ndim})"
             )
-
-        # Check each axis matches corresponding grid dimension and is sorted
         for i, axis in enumerate(axes):
             if len(axis) != grid_data.shape[i]:
                 raise ValueError(
                     f"Axis {i} has {len(axis)} points but grid dimension {i} "
                     f"has {grid_data.shape[i]} points"
                 )
-            # Check if axis is sorted in ascending order
-            if not np.all(np.diff(axis) > 0):
-                warnings.warn(
-                    f"Axis {i} is not strictly sorted in ascending order. "
-                    "RegularGridInterpolator requires sorted axes. "
-                    "This may cause unexpected interpolation results.",
-                    UserWarning,
-                )
-
-        # Set default inputs if not provided
         if inputs is None:
             inputs = [f"x{i}" for i in range(len(axes))]
         elif len(inputs) != len(axes):
@@ -4089,71 +3998,14 @@ class Function:  # pylint: disable=too-many-public-methods
                 f"Number of inputs ({len(inputs)}) must match number of axes ({len(axes)})"
             )
 
-        func = cls.__new__(cls)
-
-        allowed_extrap = ("constant", "zero", "natural")
-        if extrapolation not in allowed_extrap:
-            raise ValueError(
-                "Unsupported extrapolation for grid interpolation. "
-                f"Supported values: {allowed_extrap}"
-            )
-
-        func._grid_axes = axes
-        func._grid_data = grid_data
-
-        func._evaluator = build_interpolation_evaluator(
-            method="regular_grid",
-            extrap_method=extrapolation,
-            dom_dim=len(axes),
-            grid_axes=axes,
-            grid_data=grid_data,
+        return cls(
+            _regular_grid.points_from_axes(axes, grid_data),
+            inputs=list(inputs),
+            outputs=outputs if outputs is not None else "f",
+            interpolation=interpolation,
+            extrapolation=extrapolation,
+            title=kwargs.get("title", None),
         )
-
-        if flatten_for_compatibility:
-            mesh = np.meshgrid(*axes, indexing="ij")
-            domain_points = np.column_stack([m.ravel() for m in mesh])
-            func._domain = domain_points
-            func._image = grid_data.ravel()
-            func.source = np.column_stack([domain_points, func._image])
-        else:
-            func._domain = None
-            func._image = None
-            func.source = None
-
-        func.__inputs__ = inputs
-        func.__outputs__ = outputs if outputs is not None else "f"
-        func.__interpolation__ = interpolation
-        func.__extrapolation__ = extrapolation
-        func.__vectorized_callable__ = False
-        func.title = kwargs.get("title", None)
-        func.__img_dim__ = 1
-        func.__cropped_domain__ = None
-        func._source_type = SourceType.ARRAY
-        func.__dom_dim__ = len(axes)
-
-        func.x_array = axes[0]
-        func.x_initial, func.x_final = float(axes[0][0]), float(axes[0][-1])
-
-        if flatten_for_compatibility:
-            func.y_array = func._image
-            func.y_initial = float(func._image.min())
-            func.y_final = float(func._image.max())
-        else:
-            func.y_array = None
-            func.y_initial = float(grid_data.min())
-            func.y_final = float(grid_data.max())
-
-        if len(axes) > 2:
-            func.z_array = axes[2]
-            func.z_initial, func.z_final = axes[2][0], axes[2][-1]
-
-        func.set_inputs(inputs)
-        func.set_outputs(outputs)
-        func.set_title(func.title)
-
-        func.set_get_value_opt()
-
-        return func
 
     @classmethod
     def from_dict(cls, func_dict):
@@ -4167,11 +4019,30 @@ class Function:  # pylint: disable=too-many-public-methods
         source = func_dict["source"]
         if func_dict["interpolation"] is None and func_dict["extrapolation"] is None:
             if isinstance(source, str):
-                source = from_hex_decode(source)
+                try:
+                    source = from_hex_decode(source)
+                except ValueError as error:
+                    # Saved with allow_pickle=False: only the function's name
+                    # is kept
+                    raise ValueError(
+                        f"The Function '{func_dict.get('title')}' cannot be "
+                        f"loaded: it was saved as the name of a Python function "
+                        f"({source!r}) rather than the function itself, which "
+                        "happens when saving with allow_pickle=False. Save it "
+                        "with allow_pickle=True, or give the data as a table "
+                        "instead of a function."
+                    ) from error
+
+        interpolation = func_dict["interpolation"]
+        if interpolation == "regular_grid":
+            # Older files name the layout here and may hold (axes, values)
+            interpolation = func_dict.get("grid_method", "linear")
+            if _regular_grid.is_axes_and_values(source):
+                source = _regular_grid.points_from_axes(*source)
 
         return cls(
             source=source,
-            interpolation=func_dict["interpolation"],
+            interpolation=interpolation,
             extrapolation=func_dict["extrapolation"],
             inputs=func_dict["inputs"],
             outputs=func_dict["outputs"],

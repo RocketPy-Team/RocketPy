@@ -47,6 +47,9 @@ class _Surface:
     def compute_forces_and_moments(self, *_args, **_kwargs):
         return self.forces_and_moments
 
+    def is_active(self, *_args):
+        return True
+
 
 class _Motor:
     burn_start_time = 0.0
