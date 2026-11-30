@@ -162,13 +162,12 @@ class Flight:
     Flight.y : list
         Current integration state vector u.
     Flight.out_of_rail_time : int, float
-        Time, in seconds, in which the rocket completely leaves the
-        rail.
+        Time, in seconds, at which the upper rail button leaves the rail. The
+        rocket is fully off the rail at ``tip_off_end_time``.
     Flight.out_of_rail_state : list
-        State vector u corresponding to state when the rocket
-        completely leaves the rail.
+        State vector u when the upper rail button leaves the rail.
     Flight.out_of_rail_velocity : int, float
-        Velocity, in m/s, with which the rocket completely leaves the
+        Velocity, in m/s, of the rocket when the upper rail button leaves the
         rail.
     Flight.apogee_state : array
         State vector u corresponding to state when the rocket's
@@ -425,7 +424,8 @@ class Flight:
     Flight.initial_stability_margin : float
         Rocket's initial stability margin in calibers.
     Flight.out_of_rail_stability_margin : float
-        Rocket's stability margin in calibers when it leaves the rail.
+        Rocket's stability margin in calibers when the upper rail button
+        leaves the rail.
     Flight.stream_velocity_x : Function
         Freestream velocity x (East) component, in m/s, as a function of
         time.
@@ -932,6 +932,9 @@ class Flight:
             else:
                 continue  # Parachute already triggered, skip to next
 
+            if self.__defer_trigger_on_rail(parachute, node.t):
+                continue
+
             # Create phase for time after detection and before inflation
             # Must only be created if parachute has any lag
             i = 1
@@ -982,6 +985,30 @@ class Flight:
             return True
 
         return False
+
+    def __defer_trigger_on_rail(self, parachute, t):
+        """Cancel a parachute trigger that fires before the rocket leaves the
+        rail and remember it, returning whether it was cancelled.
+
+        Deploying there would swap the rail dynamics for free flight, so the
+        rocket would sink into the ground or lose the parachute at rail exit.
+        The error is raised at rail exit, once that time is known.
+        """
+        if len(self.out_of_rail_state) > 1:
+            return False
+        self._triggered_on_rail.append((parachute, t))
+        return True
+
+    def __raise_if_triggered_on_rail(self):
+        """Raise if a parachute trigger fired before the rail exit."""
+        if not self._triggered_on_rail:
+            return
+        parachute, t = self._triggered_on_rail[0]
+        raise ValueError(
+            f"Parachute '{parachute.name}' is set to deploy at {round(t, 3):g} s, "
+            f"before the rocket leaves the rail at "
+            f"{round(self.out_of_rail_time, 3):g} s."
+        )
 
     def __check_simulation_events(self, phase, phase_index, node_index):
         """Check for simulation events like out of rail, apogee, and impact.
@@ -1094,6 +1121,7 @@ class Flight:
         self.out_of_rail_time = self.t
         self.out_of_rail_time_index = len(self.solution) - 1
         self.out_of_rail_state = self.y_sol
+        self.__raise_if_triggered_on_rail()
         # Tip-off runs only with two buttons on the rail and the standard
         # 6 DOF equations. Otherwise the rocket goes straight to free flight.
         if (
@@ -1423,6 +1451,9 @@ class Flight:
             # Remove parachute from flight parachutes
             self.parachutes.remove(parachute)
 
+            if self.__defer_trigger_on_rail(parachute, overshootable_node.t):
+                continue
+
             # Create phase for time after detection and before inflation
             # Must only be created if parachute has any lag
             i = 1
@@ -1585,21 +1616,12 @@ class Flight:
         self.impact_velocity = 0
         self.impact_state = np.array([0])
         self.parachute_events = []
+        self._triggered_on_rail = []
         self.__post_processed_variables = []
         self._tip_off_button_forces = []
 
     def __init_flight_state(self):
         """Initialize flight state variables."""
-        # The rail is a fixed inertial line set by the launch inclination and
-        # heading, so its unit vector is known regardless of how the flight
-        # state is initialized. udot_rail2 constrains the lower button to it.
-        self.attitude_unit = Vector(
-            [
-                np.cos(np.radians(self.inclination)) * np.sin(np.radians(self.heading)),
-                np.cos(np.radians(self.inclination)) * np.cos(np.radians(self.heading)),
-                np.sin(np.radians(self.inclination)),
-            ]
-        )
         if self.initial_solution is None:
             # Initialize time and state variables
             self.t_initial = 0
@@ -1986,9 +2008,19 @@ class Flight:
             - Matrix([[shift, 0, 0], [0, shift, 0], [0, 0, 0]])
         ).inverse
 
+        # Unit vector along the rail, in the inertial frame
+        inclination = np.radians(self.inclination)
+        heading = np.radians(self.heading)
+        rail_direction = Vector(
+            [
+                np.cos(inclination) * np.sin(heading),
+                np.cos(inclination) * np.cos(heading),
+                np.sin(inclination),
+            ]
+        )
         # Two unit vectors perpendicular to the rail, in the body frame, built
         # from a body axis that is not parallel to the rail
-        rail = Kt @ self.attitude_unit
+        rail = Kt @ rail_direction
         e1 = rail ^ Vector([1, 0, 0] if abs(rail.x) < 0.9 else [0, 1, 0])
         e1 = e1 / abs(e1)
         e2 = rail ^ e1
@@ -3279,7 +3311,9 @@ class Flight:
 
     @property
     def out_of_rail_velocity(self):
-        """Velocity at which the rocket leaves the launch rail."""
+        """Velocity of the rocket when the upper rail button leaves the rail,
+        in m/s. The rocket is fully off the rail at :attr:`tip_off_end_time`.
+        """
         return self.speed.get_value_opt(self.out_of_rail_time)
 
     @property
@@ -3565,7 +3599,7 @@ class Flight:
 
     @property
     def out_of_rail_stability_margin(self):
-        """Stability margin at the time the rocket leaves the rail.
+        """Stability margin when the upper rail button leaves the rail.
 
         Returns
         -------
@@ -3682,20 +3716,25 @@ class Flight:
     # Potential Energy
     @funcify_method("Time (s)", "Potential Energy (J)", "spline", "constant")
     def potential_energy(self):
-        """Gravitational potential energy as a Function of time, given by
-        ``mu * m * (1 / R - 1 / (R + z))``. It is zero at sea level and
-        positive above it, increasing with altitude."""
-        # Constants
-        # TODO: this constant should come from Environment.
-        standard_gravitational_parameter = 3.986004418e14
-        # Redefine total_mass time grid to allow for efficient Function algebra
+        """Gravitational potential energy as a Function of time.
+
+        Computed as ``m * ∫_0^z g(h) dh``, where ``g`` is
+        ``Environment.gravity``, the same model used to integrate the
+        trajectory. The potential is zero at sea level and positive above
+        it, increasing with altitude.
+        """
         total_mass = deepcopy(self.rocket.total_mass)
         total_mass.set_discrete_based_on_model(self.z)
-        return (
-            standard_gravitational_parameter
-            * total_mass
-            * (1 / self.env.earth_radius - 1 / (self.z + self.env.earth_radius))
+        gravity = self.env.gravity
+        potential_per_mass = [gravity.integral(0, z) for z in self.z.y_array]
+        gravitational_potential = Function(
+            np.column_stack((self.z.x_array, potential_per_mass)),
+            "Time (s)",
+            "Gravitational Potential (J/kg)",
+            interpolation=self.z.__interpolation__,
+            extrapolation="constant",
         )
+        return total_mass * gravitational_potential
 
     # Total Mechanical Energy
     @funcify_method("Time (s)", "Mechanical Energy (J)", "spline", "constant")

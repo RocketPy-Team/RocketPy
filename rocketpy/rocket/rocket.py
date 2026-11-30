@@ -763,6 +763,19 @@ class Rocket:
             self.evaluate_static_margin()
         return self._static_margin
 
+    @static_margin.setter
+    @deprecated(
+        reason=(
+            "Assigning `static_margin` is deprecated and will be removed in a "
+            "future version, because the static margin is computed from the "
+            "rocket's geometry"
+        )
+    )
+    def static_margin(self, value):
+        # Kept until the next geometry/mass/surface change marks it dirty.
+        self._static_margin = value
+        self._static_margin_dirty = False
+
     def evaluate_static_margin(self):
         """Calculates the static margin of the rocket as a function of time.
 
@@ -773,6 +786,11 @@ class Rocket:
             Static margin is defined as the distance between the center of
             pressure and the center of mass, divided by the rocket's diameter.
         """
+        # An assigned non-Function value (e.g. a float) cannot be updated in place.
+        if not isinstance(self._static_margin, Function):
+            self._static_margin = Function(
+                lambda time: 0, inputs="Time (s)", outputs="Static Margin (c)"
+            )
         # Calculate static margin; fold _csys into the source so we do not
         # rebind a property when multiplying.
         self._static_margin.set_source(
@@ -1716,8 +1734,9 @@ class Rocket:
             - The string "apogee" which triggers the parachute at apogee, i.e., \
                 when the rocket reaches its highest point and starts descending.
             - A tuple ``("time", t_deploy)`` that triggers when flight time \
-                ``t >= t_deploy`` (seconds from flight start). For a delay \
-                charge referenced to motor burnout, use \
+                ``t >= t_deploy`` (seconds from flight start). It must be \
+                positive and after the rail exit, or ``Flight`` raises. For a \
+                delay charge referenced to motor burnout, use \
                 ``("time", motor.burn_out_time + delay)``.
 
             .. note::
@@ -2280,8 +2299,11 @@ class Rocket:
         return rocket_dict
 
     @classmethod
-    def from_dict(cls, data):
-        rocket = cls(
+    def _new_from_dict(cls, data):
+        """Build the rocket itself from a saved dictionary, before its motor,
+        surfaces and other parts are added. A subclass whose constructor takes
+        other arguments overrides this."""
+        return cls(
             radius=data["radius"],
             mass=data["mass"],
             inertia=(
@@ -2297,6 +2319,10 @@ class Rocket:
             center_of_mass_without_motor=data["center_of_mass_without_motor"],
             coordinate_system_orientation=data["coordinate_system_orientation"],
         )
+
+    @classmethod
+    def from_dict(cls, data):
+        rocket = cls._new_from_dict(data)
 
         if (motor := data["motor"]) is not None:
             rocket.add_motor(
@@ -2586,6 +2612,13 @@ class Rocket:
             extrapolation="constant",
         )
         if csv_func is None:
+            warnings.warn(
+                f"{coeff_name} CSV {file_path!r} does not form a full regular "
+                "grid; using scattered interpolation. Drag coefficient values "
+                "may differ both between and outside the tabulated points.",
+                UserWarning,
+                stacklevel=4,
+            )
             csv_func = Function(
                 file_path,
                 interpolation="linear",
