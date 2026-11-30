@@ -542,7 +542,6 @@ class ConvergenceMockMonteCarlo(MonteCarlo):
         self.filename = pathlib.Path("dummy_mc")
         self._width_model = width_model
         self.simulate_calls = 0
-        self.inputs_log, self.outputs_log = [], []
 
     def import_outputs(self, *args, **kwargs):  # no-op, avoids file I/O
         pass
@@ -551,8 +550,6 @@ class ConvergenceMockMonteCarlo(MonteCarlo):
         # pylint: disable=arguments-differ
         self.simulate_calls += 1
         self.num_of_loaded_sims = number_of_simulations
-        # The real simulate settles the study seed; the bootstrap is seeded from it.
-        setattr(self, "_MonteCarlo__study_seed", kwargs.get("random_seed") or 0)
 
     def estimate_confidence_interval(self, attribute, confidence_level=0.95, **kwargs):
         # pylint: disable=arguments-differ,unused-argument
@@ -601,15 +598,38 @@ def test_simulate_convergence_refuses_a_bad_seed_with_nothing_to_run(
     assert mc.simulate_calls == 0
 
 
-def test_simulate_convergence_runs_nothing_when_the_study_is_complete():
-    """A finished study returns no widths, whatever valid seed it is given."""
+@pytest.mark.parametrize("loaded", [50, 60])
+def test_simulate_convergence_runs_nothing_when_the_study_is_complete(loaded):
+    """A finished study warns and returns no widths, whatever valid seed it is given."""
     mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
-    mc.num_of_loaded_sims = 50
+    mc.num_of_loaded_sims = loaded
 
-    history = mc.simulate_convergence(max_simulations=50, random_seed=7)
+    with pytest.warns(UserWarning, match="nothing was run") as caught:
+        history = mc.simulate_convergence(max_simulations=50, random_seed=7)
+    assert caught[0].filename == __file__  # names the caller
 
     assert isinstance(history, list) and not history
     assert mc.simulate_calls == 0
+
+
+@pytest.mark.parametrize(
+    "rows, ordered",
+    [
+        ([{"index": 2}, {"index": 0}, {"index": 1}], True),
+        ([{"index": 2}, {"x": 0}, {"index": 1}], False),
+        ([{"index": 2}, {"index": True}, {"index": 1}], False),
+        ([{"index": 2}, {"index": 1.0}, {"index": 1}], False),
+        ({}, False),
+    ],
+)
+def test_logs_are_ordered_only_when_every_row_records_an_index(rows, ordered):
+    """Rows are sorted by index if all of them carry an integer one."""
+    result = mc_module._in_simulation_order(rows)
+
+    if ordered:
+        assert [row["index"] for row in result] == [0, 1, 2]
+    else:
+        assert result is rows
 
 
 def test_simulate_convergence_runs_until_max_when_not_converging():

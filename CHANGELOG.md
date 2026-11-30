@@ -36,6 +36,8 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: Seed the `MonteCarlo.simulate_convergence` bootstrap from the study seed and read Monte Carlo logs back in simulation order, so the same seed stops after the same batch, in parallel too. A finished study now warns that nothing was run. [#1198](https://github.com/RocketPy-Team/RocketPy/pull/1198)
+
 ## [v1.14.0] - 2026-11-29
 
 ### Breaking changes
