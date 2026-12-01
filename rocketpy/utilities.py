@@ -305,7 +305,11 @@ def fin_flutter_analysis(
 ):
     """Calculate and plot the Fin Flutter velocity using the pressure profile
     provided by the selected atmospheric model. It uses the flutter boundary
-    equation of Martin, published in NACA Technical Note 4197 (1958).
+    equation of Martin, published in NACA Technical Note 4197 (1958), with the
+    fin centroid at mid-root-chord (epsilon = 0.25 in Bennett's notation, Peak of
+    Flight issue 615). For fins whose centroid is farther aft, as in most swept
+    fins, this function returns a higher flutter Mach number than Bennett's
+    method, so it is not conservative.
     These results are only estimates of a real problem and may not be useful for
     fins made from non-isotropic materials.
     Currently, this function works if only a single set of fins is added,
@@ -391,11 +395,12 @@ def _flutter_mach_number(
     fin_thickness, shear_modulus, flight, root_chord, aspect_ratio, lambda_
 ):
     # Martin: (Vf / a)^2 = G / (39.3 A^3 / ((t/c)^3 (A + 2)) * (lambda + 1) / 2
-    # * p / p0), with 39.3 in psi and p0 = 14.696 psi. 1.337 is 39.3 / p0 / 2,
-    # so Martin's factor of 1/2 is already included in it.
+    # * p / p0), with 39.3 in psi and p0 = 14.696 psi. 39.3 is the rounded value
+    # of 24 * epsilon * 1.4 * p0 / pi with epsilon = 0.25, so 39.3 / p0 / 2 is
+    # 4.2 / pi, which already includes Martin's factor of 1/2.
     flutter_mach = (
         (shear_modulus * (aspect_ratio + 2) * (fin_thickness / root_chord) ** 3)
-        / (1.337 * (aspect_ratio**3) * (lambda_ + 1) * flight.pressure)
+        / (4.2 / np.pi * (aspect_ratio**3) * (lambda_ + 1) * flight.pressure)
     ) ** 0.5
     flutter_mach.set_title("Fin Flutter Mach Number")
     flutter_mach.set_outputs("Mach")
