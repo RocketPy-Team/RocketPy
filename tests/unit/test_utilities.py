@@ -157,8 +157,8 @@ def test_fin_flutter_analysis_matches_martin(
     )
     flight = SimpleNamespace(
         rocket=SimpleNamespace(fins=[fins]),
-        pressure=Function(pressure * psi),
-        mach_number=Function(0.8),
+        pressure=Function([(0, pressure * psi), (1, pressure * psi)]),
+        mach_number=Function([(0, 0.8), (1, 0.8)]),
     )
 
     flutter_mach, safety_factor = utilities.fin_flutter_analysis(
