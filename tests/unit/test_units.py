@@ -202,6 +202,21 @@ class TestConvertUnits:
         assert function.__inputs__ == [f"x ({unit})"]
         assert function.__outputs__ == [f"y ({unit})"]
 
+    @pytest.mark.parametrize("axis", [0, 1])
+    def test_convert_units_function_renames_only_the_unit(self, axis):
+        """Letters of the label that match the unit should be kept."""
+        function = Function(
+            np.array([[0.0, 0.0], [1.0, 1.0]]),
+            inputs="Maximum Height (m)",
+            outputs="Maximum Height (m)",
+        )
+
+        converted = convert_units(function, "m", "ft", axis=axis)
+
+        labels = [converted.__inputs__[0], converted.__outputs__[0]]
+        assert labels[axis] == "Maximum Height (ft)"
+        assert labels[1 - axis] == "Maximum Height (m)"
+
 
 class TestConvertToBaseUnit:
     """Tests for the convert_to_base_unit function."""

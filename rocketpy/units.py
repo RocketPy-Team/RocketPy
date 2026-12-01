@@ -70,8 +70,26 @@ def conversion_factor(from_unit, to_unit):
 
 
 def convert_to_base_unit(variable, from_unit):
-    """Returns ``variable`` converted from ``from_unit`` to its base unit, or to
-    "K" for temperatures. ``variable`` itself is not modified."""
+    """Convert a variable to the base unit of its quantity, which is the SI unit.
+
+    Parameters
+    ----------
+    variable : int, float, numpy.array
+        Variable to be converted. It is not modified.
+    from_unit : string
+        Unit of incoming data. Any unit in ``UNITS_CONVERSION_DICT``, or one of
+        the temperature units "K", "degC" and "degF".
+
+    Returns
+    -------
+    variable : int, float, numpy.array
+        Variable converted to its base unit, or to "K" for temperatures.
+
+    Raises
+    ------
+    ValueError
+        If ``from_unit`` is not supported.
+    """
     if from_unit in ["K", "degC", "degF"]:
         return convert_temperature(variable, from_unit, "K")
     try:
@@ -93,12 +111,13 @@ def convert_units_Functions(variable, from_unit, to_unit, axis=1):
         )
     else:
         variable_source[:, axis] *= conversion_factor(from_unit, to_unit)
-    # Rename axis labels
+    # Rename the unit in the axis label, which is given in parentheses
+    old_label, new_label = f"({from_unit})", f"({to_unit})"
     match axis:
         case 0:
-            inputs[0] = inputs[0].replace(from_unit, to_unit)
+            inputs[0] = inputs[0].replace(old_label, new_label)
         case 1:
-            outputs[0] = outputs[0].replace(from_unit, to_unit)
+            outputs[0] = outputs[0].replace(old_label, new_label)
     # Create new Function instance with converted data
     return Function(
         source=variable_source,
