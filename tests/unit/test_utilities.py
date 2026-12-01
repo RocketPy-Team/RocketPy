@@ -118,6 +118,64 @@ def test_fin_flutter_analysis(flight_calisto_custom_wind):
     assert np.isclose(safety_factor(np.inf), 61.669562809629035, atol=5e-3)
 
 
+def test_fin_flutter_analysis_without_wind(flight_calisto_robust):
+    """Without wind the Mach number is zero on the pad, where the safety factor
+    is undefined. Those points are left out, and the rest is the ratio of the
+    flutter and the freestream Mach numbers.
+
+    Parameters
+    ----------
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, in an atmosphere without wind.
+    """
+    mach = flight_calisto_robust.mach_number
+    assert mach[0, 1] == 0
+
+    flutter_mach, safety_factor = utilities.fin_flutter_analysis(
+        fin_thickness=2 / 1000,
+        shear_modulus=10e9,
+        flight=flight_calisto_robust,
+        see_prints=False,
+        see_graphs=False,
+    )
+
+    time = safety_factor[:, 0]
+    assert len(time) == np.count_nonzero(mach[:, 1])
+    assert safety_factor[:, 1] == pytest.approx(
+        np.array(flutter_mach(time)) / np.array(mach(time)), rel=1e-9
+    )
+    assert safety_factor(10) == pytest.approx(flutter_mach(10) / mach(10), rel=5e-3)
+    # The interpolation should not take the curve below its lowest sample
+    dense_time = np.linspace(0, time[-1], 20001)
+    assert min(safety_factor(dense_time)) >= safety_factor[:, 1].min() * (1 - 1e-9)
+
+
+@patch("matplotlib.pyplot.show")
+def test_fin_flutter_analysis_without_wind_output(
+    mock_show, flight_calisto_robust, capsys
+):
+    """Tests the prints and graphs for a flight without wind.
+
+    Parameters
+    ----------
+    mock_show : mock
+        Mock of matplotlib.pyplot.show function.
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, in an atmosphere without wind.
+    """
+    _, safety_factor = utilities.fin_flutter_analysis(
+        fin_thickness=2 / 1000,
+        shear_modulus=10e9,
+        flight=flight_calisto_robust,
+        see_prints=True,
+        see_graphs=True,
+    )
+
+    min_safety_factor = safety_factor[:, 1].min()
+    assert f"Min safety factor={min_safety_factor:.3f}" in capsys.readouterr().out
+    mock_show.assert_called()
+
+
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):
     """Regression: the stall wind velocity must be returned (it was previously
     only logged at INFO level and the method returned None, losing the value).
