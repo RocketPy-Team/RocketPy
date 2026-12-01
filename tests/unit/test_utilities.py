@@ -111,19 +111,20 @@ def test_fin_flutter_analysis(flight_calisto_custom_wind):
         see_prints=False,
         see_graphs=False,
     )
-    assert np.isclose(flutter_mach(0), 0.7105140845699177, atol=5e-3)
-    assert np.isclose(flutter_mach(10), 0.8070387292674097, atol=5e-3)
-    assert np.isclose(flutter_mach(np.inf), 0.7105140859542808, atol=5e-3)
-    assert np.isclose(safety_factor(0), 45.81200340574091, atol=5e-3)
-    assert np.isclose(safety_factor(10), 1.551202495333104, atol=5e-3)
-    assert np.isclose(safety_factor(np.inf), 43.610793287739654, atol=5e-3)
+    assert np.isclose(flutter_mach(0), 0.7105402528165485, atol=5e-3)
+    assert np.isclose(flutter_mach(10), 0.8070684525184567, atol=5e-3)
+    assert np.isclose(flutter_mach(np.inf), 0.7105402542009626, atol=5e-3)
+    assert np.isclose(safety_factor(0), 45.81369066265785, atol=5e-3)
+    assert np.isclose(safety_factor(10), 1.551259626149162, atol=5e-3)
+    assert np.isclose(safety_factor(np.inf), 43.61239947404799, atol=5e-3)
 
 
 # Fin geometry in inches, shear modulus and pressure in psi, and the flutter
 # Mach number Vf / a from John K. Bennett's reference calculator (Fin Flutter
 # Boundary Calculator v1.3, github.com/jkb-git/Fin-Flutter-Velocity-Calculator).
 # Each fin has its centroid at mid-root-chord, where the calculator reduces to
-# Martin's equation (NACA TN 4197) with its constant of 39.3 psi.
+# Martin's equation (NACA TN 4197), with 24 * 0.25 * 1.4 * p0 / pi in place of
+# its rounded 39.3 psi.
 MARTIN_REFERENCE_CASES = [
     # thickness, sweep, tip chord, root chord, span, G, p, flutter Mach
     (1 / 8, 0.0, 4.0, 4.0, 4.0, 380000, 14.173548105504, 0.9581278421552433),
@@ -137,6 +138,7 @@ MARTIN_REFERENCE_CASES = [
 @pytest.mark.parametrize(
     "thickness, sweep, tip_chord, root_chord, span, shear_modulus, pressure, expected",
     MARTIN_REFERENCE_CASES,
+    ids=["rectangular", "tapered", "triangular", "long-root", "thin"],
 )
 def test_fin_flutter_analysis_matches_martin(
     thickness, sweep, tip_chord, root_chord, span, shear_modulus, pressure, expected
@@ -167,8 +169,8 @@ def test_fin_flutter_analysis_matches_martin(
         see_graphs=False,
     )
 
-    assert flutter_mach(0) == pytest.approx(expected, rel=1e-4)
-    assert safety_factor(0) == pytest.approx(expected / 0.8, rel=1e-4)
+    assert flutter_mach(0) == pytest.approx(expected, rel=1e-9)
+    assert safety_factor(0) == pytest.approx(expected / 0.8, rel=1e-9)
 
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):
