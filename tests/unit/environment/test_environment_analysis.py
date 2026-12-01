@@ -3,9 +3,10 @@ from datetime import datetime
 from unittest.mock import patch
 
 import matplotlib as plt
+import numpy as np
 import pytest
 
-from rocketpy import EnvironmentAnalysis
+from rocketpy import EnvironmentAnalysis, Function
 from rocketpy.tools import import_optional_dependency
 from rocketpy.units import convert_units
 
@@ -80,6 +81,114 @@ def test_unit_system_acceleration_is_an_acceleration_unit(
     converted = convert_units(9.80665, "m/s^2", analysis.unit_system["acceleration"])
 
     assert converted == pytest.approx(standard_gravity, rel=1e-9)
+
+
+def _analysis_with_synthetic_data(unit_system):
+    """EnvironmentAnalysis whose weather files were already parsed, with one
+    sounding from 0 to 12 km above a launch site at 100 m."""
+    heights = np.linspace(0, 12000, 25)
+    profiles = {
+        "pressure": 1000 * np.exp(-heights / 8000),
+        "temperature": 290 - 0.0065 * heights,
+        "wind_speed": 5 + heights / 1000,
+        "wind_velocity_x": 5 + heights / 1000,
+        "wind_velocity_y": 0 * heights,
+    }
+    sounding = {
+        key: Function(
+            np.column_stack((heights, values)),
+            inputs="Height Above Ground Level (m)",
+            outputs=key,
+            extrapolation="constant",
+        )
+        for key, values in profiles.items()
+    }
+    with (
+        patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots"),
+        patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints"),
+        patch.object(EnvironmentAnalysis, "_EnvironmentAnalysis__check_requirements"),
+    ):
+        analysis = EnvironmentAnalysis(
+            start_date=datetime(2026, 1, 1),
+            end_date=datetime(2026, 1, 2),
+            latitude=0,
+            longitude=0,
+            timezone="UTC",
+            unit_system=unit_system,
+        )
+    vars(analysis)["_EnvironmentAnalysis__parse_pressure_level_data"] = (
+        {"2026 01 01": {"12": sounding}},
+    )
+    vars(analysis)["_EnvironmentAnalysis__parse_surface_data"] = (*[None] * 5, 100)
+    return analysis
+
+
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints")
+@patch("rocketpy.environment.environment_analysis.Environment")
+@patch.object(EnvironmentAnalysis, "_EnvironmentAnalysis__check_requirements")
+@patch.object(EnvironmentAnalysis, "original_elevation", 100)
+@patch.object(
+    EnvironmentAnalysis, "original_pressure_level_data", {"2026 01 01": {"12": {}}}
+)
+def test_forecast_elevation_is_in_metres(
+    _mock_check_requirements, mock_environment, _mock_prints, _mock_plots
+):
+    """Environment takes the elevation in metres for every unit system."""
+    EnvironmentAnalysis(
+        start_date=datetime(2026, 1, 1),
+        end_date=datetime(2026, 1, 2),
+        latitude=0,
+        longitude=0,
+        timezone="UTC",
+        unit_system="imperial",
+        forecast_date=datetime(2026, 1, 1),
+    )
+
+    assert mock_environment.call_args.kwargs["elevation"] == 100
+
+
+def test_imperial_pressure_level_heights_are_in_feet():
+    """Converted heights, the altitude range and the pressures at fixed heights
+    should all use feet, and the original data should stay in metres."""
+    analysis = _analysis_with_synthetic_data("imperial")
+    original = analysis.original_pressure_level_data["2026 01 01"]["12"]["pressure"]
+
+    converted = analysis.converted_pressure_level_data["2026 01 01"]["12"]["pressure"]
+
+    assert converted.source[-1, 0] == pytest.approx(12000 / 0.3048, rel=1e-9)
+    assert converted.__inputs__ == ["Height Above Ground Level (ft)"]
+    assert original.source[-1, 0] == 12000
+    assert analysis.altitude_AGL_range == pytest.approx((0, 12000 / 0.3048), rel=1e-9)
+    for height, values in (
+        (1000, analysis.pressure_at_1000ft_list),
+        (10000, analysis.pressure_at_10000ft_list),
+        (30000, analysis.pressure_at_30000ft_list),
+    ):
+        expected = convert_units(original(height * 0.3048), "hPa", "inHg")
+        assert values == pytest.approx([expected], rel=1e-9)
+
+
+@pytest.mark.parametrize("unit_system", ["metric", "imperial"])
+@pytest.mark.parametrize("read_data_first", [False, True])
+def test_environment_object_does_not_depend_on_unit_system(
+    unit_system, read_data_first
+):
+    """The Environment should be the same for every unit system, whether or not
+    the converted data was read before creating it."""
+    reference = _analysis_with_synthetic_data("SI").create_environment_object()
+    analysis = _analysis_with_synthetic_data(unit_system)
+    if read_data_first:
+        _ = analysis.converted_pressure_level_data
+
+    env = analysis.create_environment_object()
+
+    assert env.elevation == pytest.approx(reference.elevation, rel=1e-9)
+    for height in (100, 1000, 5000, 11000):
+        for name in ("pressure", "temperature", "wind_velocity_x"):
+            assert getattr(env, name)(height) == pytest.approx(
+                getattr(reference, name)(height), rel=1e-6
+            )
 
 
 @pytest.mark.slow
