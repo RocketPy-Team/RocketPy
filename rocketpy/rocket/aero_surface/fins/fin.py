@@ -114,10 +114,13 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
         Slope of ``cn`` with the sideslip angle, as a function of Mach.
         Has units of 1/rad.
     Fin.cl_0 : AeroCoefficient
-        Roll moment coefficient at zero roll rate, as a function of Mach.
+        Roll moment coefficient at zero roll rate, as a function of Mach. Zero:
+        the roll moment of a canted fin comes from its force at its center of
+        pressure.
     Fin.cl_p : AeroCoefficient
         Slope of ``cl`` with the reduced roll rate (roll damping), as a
-        function of Mach.
+        function of Mach. Zero: the damping of a single fin comes from the roll
+        rate changing the air the fin meets.
     Fin.clalpha : float
         Normal-force coefficient slope. Has units of 1/rad.
     Fin.roll_parameters : list
@@ -230,11 +233,20 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
         self._update_geometry_chain()
 
     def evaluate_lift_coefficient(self):
-        """Calculates and returns the fin set's lift coefficient.
-        The lift coefficient is saved and returned. This function
-        also calculates and saves the lift coefficient derivative
-        for a single fin and the lift coefficient derivative for
-        a number of n fins corrected for Fin-Body interference.
+        """Calculates and returns the individual fin's lift coefficient.
+
+        Note
+        ----
+        An individual :class:`Fin` models a single physical fin, so its lift
+        curve slope is the single-fin value corrected only for fin-body
+        interference. It intentionally does NOT include the empirical
+        multiple-fin interference correction (``fin_num_correction``) applied by
+        the symmetric :class:`Fins` set, because that correction is defined for a
+        set of ``n`` identical, evenly spaced fins and has no meaning for an
+        individually positioned fin. Consequently, a set of ``n`` identical
+        ``Fin`` objects will not reproduce the exact aggregate lift slope of a
+        ``Fins(n=...)`` set (they differ by ``fin_num_correction(n) / n``). For
+        standard symmetric fin sets, prefer the plural ``*Fins`` classes.
 
         Returns
         -------
@@ -378,10 +390,10 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
         coefficients ``cN``, ``cY`` and ``cA`` as the force computed in
         :meth:`compute_forces_and_moments` written as functions
         of the angle of attack, the sideslip angle and Mach. Moment coefficients
-        are left at zero since the moment is transported geometrically, except
-        for the roll damping ``cl_p``. The roll moment a canted fin produces
-        comes from its force acting at its center of pressure, so there is no
-        ``cl_0``.
+        are left at zero since the moment is transported geometrically. The
+        roll moment a canted fin produces, and its roll damping, both come from
+        its force acting at its center of pressure, so ``cl_0`` and ``cl_p``
+        are zero as well.
         """
         super().evaluate_coefficients()
         clalpha = self.clalpha
@@ -424,16 +436,12 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
             lambda alpha, beta, mach: -force(alpha, beta, mach)[2], "cA"
         )
 
-        cld_omega = self._cld_omega
+        # A roll rate adds w x cp to the air the fin meets (see the Flight),
+        # which changes its force at the off-axis center of pressure: that is
+        # the fin's roll damping, so a roll coefficient would count it twice.
         self.cl_0 = self._mach_coefficient(lambda mach: 0.0, "cl_0")
-        self.cl = self._as_coefficient(
-            lambda mach, roll_rate: (
-                cld_omega.get_value_opt(mach)
-                * math.cos(self.cant_angle_rad)
-                * roll_rate
-            ),
-            "cl",
-        )
+        self.cl_p = self._mach_coefficient(lambda mach: 0.0, "cl_p")
+        self.cl = self._as_coefficient(lambda mach, roll_rate: 0.0, "cl")
 
     def compute_forces_and_moments(
         self,
@@ -444,7 +452,7 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
         cp,
         omega,
         *args,
-    ):  # pylint: disable=arguments-differ
+    ):  # pylint: disable=arguments-differ,unused-argument
         """Computes the forces and moments acting on the aerodynamic surface.
 
         Parameters
@@ -527,17 +535,8 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
         # Apply roll interference factor, disregarding lift interference factor
         M3 *= self.roll_forcing_interference_factor / self.lift_interference_factor
 
-        # Roll damping
-        M3_damping = (
-            (1 / 2 * rho * stream_speed)
-            * self.reference_area
-            * (self.reference_length) ** 2
-            * self._cld_omega.get_value_opt(stream_mach)
-            * math.cos(cant_angle_rad)
-            * omega[2]  # omega3
-            / 2
-        )
-        M3 += M3_damping
+        # No roll damping term: the roll rate already reaches stream_velocity
+        # (w x cp) and damps through cp ^ R, so a term would count it twice
         return R1, R2, R3, M1, M2, M3
 
     def _cant_shift(

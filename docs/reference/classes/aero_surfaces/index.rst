@@ -13,6 +13,7 @@ AeroSurface Classes
    EllipticalFins
    FreeFormFins
    _BaseFin
+   TubeFins
    Fin
    TrapezoidalFin
    EllipticalFin

@@ -198,6 +198,7 @@ class EllipticalFin(Fin):
         self.geometry = _EllipticalGeometry(self)
         self._build_surface()
         self.evaluate_shape()
+        self.evaluate_rotation_matrix()
 
         self.prints = _EllipticalFinPrints(self)
         self.plots = _EllipticalFinPlots(self)

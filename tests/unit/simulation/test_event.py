@@ -1729,6 +1729,8 @@ def _flight_in_a_step(t=2.0):
         _output_events={},
         _surface_switches={},
         parachute_events=[],
+        # Off the rail and past the tip-off, where a parachute may come out
+        tip_off_end_state=_sample_state(1.0, 1.0),
         time_overshoot=True,
         _controls={},
         _step_log={},

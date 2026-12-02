@@ -125,8 +125,10 @@ class Controller(Event):
         """
         controller_function = _check_controller_function(controller_function)
         # A controller with no rate would run once per solver step, so how
-        # often it ran would depend on the solver's tolerances
-        if sampling_rate is None or not sampling_rate > 0:
+        # often it ran would depend on the solver's tolerances. Only the
+        # deprecated air brakes controller of v1.13 is allowed to
+        every_step = sampling_rate is None and isinstance(self, _EveryStepController)
+        if not every_step and (sampling_rate is None or not sampling_rate > 0):
             raise ValueError(
                 f"The sampling rate of the controller '{name}' must be a "
                 f"positive number of Hz, got {sampling_rate!r}. For a law that "
@@ -167,7 +169,15 @@ class Controller(Event):
         if isinstance(self.callback, _PositionalController):
             self.callback.reset()
 
+    @property
+    def is_continuous(self):
+        """bool: True if the controller runs at every solver step (i.e.
+        ``sampling_rate`` is None), False if it is sampled at a fixed rate."""
+        return self.sampling_rate is None
+
     def __str__(self):
+        if self.is_continuous:
+            return f"Controller '{self.name}' with continuous sampling."
         return f"Controller '{self.name}' with sampling rate {self.sampling_rate} Hz."
 
     def info(self):
@@ -262,7 +272,9 @@ class Controller(Event):
                     )
                     gate, enabled = None, False
             gates.append(gate)
-        return cls(
+        # A v1.13 air brakes controller called at every solver step
+        builder = _EveryStepController if sampling_rate is None else cls
+        return builder(
             controller_function=function,
             sampling_rate=sampling_rate,
             memory=data.get("memory"),
@@ -273,3 +285,10 @@ class Controller(Event):
             outputs=data.get("outputs") or None,
             time_overshootable=data.get("time_overshootable", True),
         )
+
+
+class _EveryStepController(Controller):
+    """The controller of air brakes added with ``sampling_rate=None``, which
+    v1.13 called at every step of the solver, and still does. Deprecated with
+    that use of :meth:`rocketpy.Rocket.add_air_brakes`, to be removed in
+    v1.16."""

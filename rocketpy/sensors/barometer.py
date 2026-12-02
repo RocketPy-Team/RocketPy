@@ -62,10 +62,11 @@ class Barometer(ScalarSensor):
         random_walk_density=0,
         random_walk_variance=1,
         constant_bias=0,
-        operating_temperature=25,
+        operating_temperature=298.15,
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Barometer",
+        seed=None,
     ):
         """
         Initialize the barometer sensor
@@ -114,6 +115,12 @@ class Barometer(ScalarSensor):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Barometer".
+        seed : int, list of ints or numpy.random.SeedSequence, optional
+            Seed for the random number generator that draws the measurement
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -136,6 +143,7 @@ class Barometer(ScalarSensor):
             temperature_bias=temperature_bias,
             temperature_scale_factor=temperature_scale_factor,
             name=name,
+            seed=seed,
         )
         self.prints = _SensorPrints(self)
         self.plots = _BarometerPlots(self)
@@ -212,4 +220,5 @@ class Barometer(ScalarSensor):
             temperature_bias=data["temperature_bias"],
             temperature_scale_factor=data["temperature_scale_factor"],
             name=data["name"],
+            seed=data.get("seed"),
         )

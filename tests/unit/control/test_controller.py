@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rocketpy import AirBrakes, Controller, GenericSurface
+from rocketpy import AirBrakes, Controller, GenericSurface, Rocket
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 from rocketpy.control._helpers import initial_controls
 from rocketpy.control._legacy import _PositionalController
@@ -253,6 +253,39 @@ def test_the_sampling_rate_must_be_positive(sampling_rate):
     solver step, as often as the solver's tolerances happen to make it."""
     with pytest.raises(ValueError, match="sampling rate"):
         Controller(lambda context: None, sampling_rate=sampling_rate)
+
+
+def _air_brakes_without_a_sampling_rate():
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.4,
+        inertia=(6.3, 6.3, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+    )
+    with pytest.warns(DeprecationWarning, match="sampling_rate=None"):
+        rocket.add_air_brakes(
+            drag_coefficient_curve=1.0,
+            controller_function=_saved_function,
+            sampling_rate=None,
+        )
+    return rocket.controllers[-1]
+
+
+def test_air_brakes_without_a_sampling_rate_still_run_at_every_step():
+    """v1.13 called the controller of air brakes added with
+    ``sampling_rate=None`` at every solver step. It is deprecated, not gone."""
+    controller = _air_brakes_without_a_sampling_rate()
+
+    assert controller.is_continuous
+    assert not controller.is_discrete
+
+
+def test_air_brakes_without_a_sampling_rate_are_saved_and_loaded():
+    loaded = Controller.from_dict(_air_brakes_without_a_sampling_rate().to_dict())
+
+    assert loaded.is_continuous
 
 
 def test_memory_starts_again_at_every_flight():

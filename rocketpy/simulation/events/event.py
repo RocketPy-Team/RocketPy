@@ -5,12 +5,12 @@ import warnings
 from copy import deepcopy
 from numbers import Real
 
-from ..._logging import logger
 from ...tools import copied_value
 from .commands import Commands
 from .event_context import EventContext, refresh_event_kwargs
 from .exact_time_solvers import SOLVERS
 
+logger = logging.getLogger(__name__)
 
 # The conditions a trigger, ``enable_on`` and ``disable_on`` can name. Each
 # holds from that moment on.

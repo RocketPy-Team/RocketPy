@@ -697,6 +697,15 @@ def apply_new_phase_or_dynamics(
     # A parachute coming out: the flight notes it, with the time it happened
     parachute = event_results.new_dynamics_kwargs.get("parachute")
     if parachute is not None:
+        if len(flight.tip_off_end_state) == 1:
+            # A rail button is still on the rail, until the lower one leaves
+            # it at the end of tip-off. Deploying here would drop the rail, so
+            # the rocket would sink into the ground or lose the parachute at
+            # rail exit.
+            raise ValueError(
+                f"Parachute '{parachute.name}' is set to deploy at "
+                f"{round(when_time, 3):g} s, while the rocket is still on the rail."
+            )
         flight.parachute_events.append([when_time, parachute])
 
     # Inserting the phase also moves the current phase's end to its start.

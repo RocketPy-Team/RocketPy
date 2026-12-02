@@ -12,7 +12,6 @@ import warnings
 
 import numpy as np
 
-from rocketpy.mathutils._regular_grid import _RegularGrid
 from rocketpy.mathutils.function import Function
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.rocket.aero_surface._barrowman_surface import _BarrowmanSurface
@@ -1104,10 +1103,11 @@ def _grid_table(axes, names, values, name):
     """A Function interpolating linearly on the regular grid ``axes`` (one
     array per variable, named after ``names``), holding its edge values
     outside it."""
-    return Function(
-        _RegularGrid.points_from_axes(axes, values),
-        list(names),
-        [name],
+    return Function.from_grid(
+        values,
+        list(axes),
+        inputs=list(names),
+        outputs=[name],
         interpolation="linear",
         extrapolation="constant",
     )

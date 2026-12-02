@@ -32,22 +32,168 @@ Attention: The newest changes should be on top -->
 
 ### Added
 
-- ENH: MNT: introduce pressure unit conversion when using forecast/reanalysis/ensemble data [#955](https://github.com/RocketPy-Team/RocketPy/pull/955)
-- ENH: Auto Populate Changelog [#919](https://github.com/RocketPy-Team/RocketPy/pull/919)
-- ENH: Adaptive Monte Carlo via Convergence Criteria [#922](https://github.com/RocketPy-Team/RocketPy/pull/922)
-- TST: Add acceptance tests for 3DOF flight simulation based on Bella Lui rocket [#914](https://github.com/RocketPy-Team/RocketPy/pull/914)
-
 ### Changed
-
-- ENH: `cl` of an aerodynamic surface (nose cones, fins, tails and generic surfaces) is now its roll moment coefficient. What `surface.cl(alpha, mach)` used to return is the normal force coefficient, now `surface.cN(alpha, 0, mach, 0, 0, 0, 0)`; `surface.cL` is the lift coefficient in the wind frame. The name was reused, so no warning can be given: update code that calls `cl` for the lift. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
-- ENH: a table of two or more inputs whose points form a complete grid is now interpolated linearly on that grid by default, where it used `shepard`. This holds for `Function` and for every coefficient given as such a table, and changes the values between the points. Pass `interpolation="shepard"` to get the previous values. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
-- ENH: store the flight solution as one flat list of rows. `PhaseSolution` no longer holds rows and becomes internal as `_PhaseSolution`: it describes a phase and records where its rows begin. Per-phase reads move to `Solution.phase_rows`, `phase_time`, `phase_series`, `phase_canonical_array` and `phase_post`. `Solution.canonical_states`, `last_row` and `+=` are removed. Saved solutions store the rows once for the whole flight. The pre-`Solution` format, a bare list of rows, still loads.
-- ENH: keep the post-process values recorded during a simulation on the `Solution`, beside the row they were computed from, so a rollback can no longer leave them on a different time grid from the states. `_PhaseDynamics.post_process_row` becomes `post_process_values` and no longer returns the time.
-- ENH: replace the `state_history` event kwarg with `previous_state` / `previous_time`, both gated behind `needs`. Read the trajectory itself from `kwargs["flight"].solution`. Legacy positional controller functions now take 5, 6 or 7 arguments instead of 6, 7 or 8, since `state_history` is no longer passed as the 4th.
 
 ### Fixed
 
-- BUG: read the last state through the flight phase that owns it, rather than the phase being flown, when starting a new phase. The two differ when a phase ends without taking a solver step.
+## [v1.14.0] - 2026-11-29
+
+### Breaking changes
+
+- Monte Carlo runs with a fixed seed give different results from v1.13. Every simulation is now reseeded from one study `random_seed`, and each `StochasticRocket` component draws from its own random stream, so fixed-seed baselines have to be regenerated. [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1170](https://github.com/RocketPy-Team/RocketPy/pull/1170) [#1213](https://github.com/RocketPy-Team/RocketPy/pull/1213)
+- Seeds set on individual stochastic models are ignored by `MonteCarlo`; pass a non-negative integer `random_seed` to reproduce a study. Without one, a new study generates and prints its own. [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1213](https://github.com/RocketPy-Team/RocketPy/pull/1213)
+- Serial Monte Carlo runs are numbered `0..n-1` instead of `1..n`, matching parallel runs. Appending to a v1.13 log keeps its rows, adds index 0 to a one-based serial log, and warns that the original draws cannot be reproduced. [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1213](https://github.com/RocketPy-Team/RocketPy/pull/1213)
+- `CustomSampler` reset callbacks receive a 128-bit integer seed, retried with its low 32 bits when they raise `ValueError`, so fixed-seed `CustomSampler` baselines change. [#1102](https://github.com/RocketPy-Team/RocketPy/pull/1102) [#1213](https://github.com/RocketPy-Team/RocketPy/pull/1213)
+- A `StochasticRocket` now flies the parachute it sampled, with its `radius`, `height`, `porosity` and `drag_coefficient`, so Monte Carlo descent dynamics change for parachutes that set them. [#1098](https://github.com/RocketPy-Team/RocketPy/pull/1098)
+- Assigning `Rocket.static_margin` is deprecated and emits a `DeprecationWarning`. The static margin is computed lazily, so an assigned value is kept only until the next geometry, mass or surface change. [#1225](https://github.com/RocketPy-Team/RocketPy/pull/1225)
+- A parachute trigger that fires before the rocket leaves the rail now raises `ValueError`. Before, it crashed `Flight` or silently dropped the parachute. [#1226](https://github.com/RocketPy-Team/RocketPy/pull/1226)
+- Flight results shift slightly. The tip-off phase now always runs when both rail buttons start on the rail, and the equations of motion were fixed: the position-vector convention and the nozzle gyration tensor in the default equations, and the angular rates in `solid_propulsion`. [#1217](https://github.com/RocketPy-Team/RocketPy/pull/1217) [#1195](https://github.com/RocketPy-Team/RocketPy/pull/1195) [#1196](https://github.com/RocketPy-Team/RocketPy/pull/1196) [#1188](https://github.com/RocketPy-Team/RocketPy/pull/1188)
+- `Flight.potential_energy` and `Flight.total_energy` change sign and are now computed from `Environment.gravity`, so stored values from earlier versions differ. [#1204](https://github.com/RocketPy-Team/RocketPy/pull/1204) [#1224](https://github.com/RocketPy-Team/RocketPy/pull/1224)
+- `Accelerometer` readings taken with `consider_gravity=True` change sign in the gravity term. [#1175](https://github.com/RocketPy-Team/RocketPy/pull/1175)
+- The sensors' default `operating_temperature` is now 298.15 K instead of 25. [#1118](https://github.com/RocketPy-Team/RocketPy/pull/1118)
+
+### Added
+
+- ENH: Warn when a drag CSV with more than one input, given to `Rocket` as `power_off_drag` or `power_on_drag`, does not form a regular grid. The file still loads, but the drag coefficient is then interpolated between scattered points. [#1239](https://github.com/RocketPy-Team/RocketPy/pull/1239) [#1238](https://github.com/RocketPy-Team/RocketPy/issues/1238)
+- ENH: Add `Flight.plots.trajectory_on_map()`, an interactive Folium map of the ground track with launch and landing markers, behind the new optional `maps` extra (included in `rocketpy[all]`). [#1132](https://github.com/RocketPy-Team/RocketPy/pull/1132) [#963](https://github.com/RocketPy-Team/RocketPy/issues/963)
+- ENH: Reuse atmosphere data that was already downloaded. Within one Python session, a repeated `set_atmospheric_model` call for the same forecast shortcut (`file="GFS"`, `"NAM"` and so on), place and launch time keeps the forecast in memory and downloads it again only when the server has published a new model run. Pass `cache=True` to also save forecasts, and reanalysis data given by a web address, in the system cache folder and reuse them in later sessions; nothing is saved on disk without it. This adds the `platformdirs` dependency. [#1137](https://github.com/RocketPy-Team/RocketPy/pull/1137) [#1219](https://github.com/RocketPy-Team/RocketPy/pull/1219) [#654](https://github.com/RocketPy-Team/RocketPy/issues/654)
+- ENH: Add `Flight.plots.center_of_pressure()`, which plots the center of pressure, the center of mass and the static margin against time, and include it in `Flight.plots.all()`. [#1130](https://github.com/RocketPy-Team/RocketPy/pull/1130) [#954](https://github.com/RocketPy-Team/RocketPy/issues/954)
+- ENH: Accept `random_seed` in `MonteCarlo.simulate_convergence`, including across batches. [#1213](https://github.com/RocketPy-Team/RocketPy/pull/1213) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- ENH: Reproducible Monte Carlo seeding, and an append that continues the same study [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1053](https://github.com/RocketPy-Team/RocketPy/issues/1053) [#1075](https://github.com/RocketPy-Team/RocketPy/issues/1075)
+- ENH: 3-DOF single rail button flight phase (tip-off analysis). Between the upper rail button leaving the rail and the lower one following it, the rocket pivots about the lower button under a solved constraint wrench instead of jumping straight to free 6-DOF flight. The phase always runs when both rail buttons start on the rail, with `simulation_mode="6 DOF"` and `equations_of_motion="standard"`; there is no flag to enable it. The window is reported as `tip_off_end_time`, `tip_off_end_velocity`, `tip_off_end_state` and `tip_off_duration`, and the lower button's force as `rail_button2_normal_force` and `rail_button2_shear_force`. The window is printed by `Flight.info()` and shaded in the attitude plots. Rail exits are found with a root finder, and the phase is validated against an independent rigid-body model. [#920](https://github.com/RocketPy-Team/RocketPy/pull/920) [#1217](https://github.com/RocketPy-Team/RocketPy/pull/1217)
+- ENH: Support fixed-time parachute deployment triggers [#1133](https://github.com/RocketPy-Team/RocketPy/pull/1133) [#437](https://github.com/RocketPy-Team/RocketPy/issues/437)
+- DOC: Add SIL parachute ejection integration example [#1131](https://github.com/RocketPy-Team/RocketPy/pull/1131) [#524](https://github.com/RocketPy-Team/RocketPy/issues/524)
+- ENH: Model unbonded solid-motor grain CM shift [#1138](https://github.com/RocketPy-Team/RocketPy/pull/1138) [#1223](https://github.com/RocketPy-Team/RocketPy/pull/1223) [#340](https://github.com/RocketPy-Team/RocketPy/issues/340)
+- DOC: Document angle-of-attack drag inputs, with notes on the angles, the Reynolds number length and the table grid of the drag coefficient models [#1142](https://github.com/RocketPy-Team/RocketPy/pull/1142) [#1232](https://github.com/RocketPy-Team/RocketPy/pull/1232)
+- ENH: Create ensembles from user-defined profiles with `Environment.create_ensemble`. The ensemble is kept in memory and needs no launch date; pass `file_name` to also save it to a file that any other `Environment` can load. [#1141](https://github.com/RocketPy-Team/RocketPy/pull/1141) [#1231](https://github.com/RocketPy-Team/RocketPy/pull/1231)
+- ENH: Add the `TubeFins` aerodynamic surface, based on the ring wing measurements of NACA TN 4117, with roll damping and no stall cap on the normal force. Attach it to a rocket with `Rocket.add_surfaces`. [#1144](https://github.com/RocketPy-Team/RocketPy/pull/1144) [#1218](https://github.com/RocketPy-Team/RocketPy/pull/1218) [#816](https://github.com/RocketPy-Team/RocketPy/issues/816)
+- ENH: `StochasticFreeFormFins`, so free-form fin sets can be used in Monte Carlo simulations. The outline is randomized as a block, since a shape is only meaningful as a complete set of points: every coordinate is perturbed by its own draw, the fin root is held on the body line, and a list of candidate outlines can have a different number of points in each. [#1117](https://github.com/RocketPy-Team/RocketPy/pull/1117) [#953](https://github.com/RocketPy-Team/RocketPy/issues/953)
+- ENH: Support for Open Meteo API in the `Environment` class, adding the `open_meteo` and `open_meteo_ensemble` atmospheric models. Pressure-level forecasts, past forecasts (from 2021 onwards) and ensembles are read straight from a keyless JSON API, with no external files and no netCDF/OPeNDAP dependency. [#520](https://github.com/RocketPy-Team/RocketPy/issues/520) [#1119](https://github.com/RocketPy-Team/RocketPy/pull/1119)
+- ENH: Add simplified opening shock force estimation [#1092](https://github.com/RocketPy-Team/RocketPy/pull/1092)
+- ENH: Add Qodo PR-Agent workflow using Google Gemini [#1089](https://github.com/RocketPy-Team/RocketPy/pull/1089)
+- ENH: Support for Meteomatics API in the `Environment` class [#1079](https://github.com/RocketPy-Team/RocketPy/pull/1079)
+
+### Changed
+
+- REL: bumps up rocketpy version to 1.14.0 [#1245](https://github.com/RocketPy-Team/RocketPy/pull/1245)
+- MNT: Raise `StochasticTypeError` or `StochasticValueError`, from `rocketpy.exceptions`, for invalid inputs to the stochastic models instead of a bare `AssertionError`. Both also subclass `AssertionError`, so existing `except AssertionError` code keeps working. [#1221](https://github.com/RocketPy-Team/RocketPy/pull/1221) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Negate `com_to_cdm_function` and `nozzle_to_cdm` where `u_dot_generalized` reads them. Both are defined pointing at the center of dry mass and the derivation measures from it, so the moment arm they formed had the wrong sign. Every result out of the generalized equations of motion changes, so a study built on the old numbers will not reproduce. On the measured 2024 Defiance flight the apogee error against 9308.32 m AGL goes from 0.6928 % to 0.6483 %. [#1196](https://github.com/RocketPy-Team/RocketPy/pull/1196) [#1186](https://github.com/RocketPy-Team/RocketPy/issues/1186)
+- ENH: Number new Monte Carlo runs from zero in both execution modes, as the parallel path already did; serial runs used `1..n`, so their `index` shifts by one. Every simulation is now reseeded from one study `random_seed` (a non-negative integer), so individual object seeds are ignored and fixed-seed results from v1.13 change. New input and output rows record that `seed`, and an append refuses logs whose seeds disagree; metadata is kept out of results, statistics and plots. Legacy checkpoints keep their rows when extended, filling index 0 like any other hole, with a warning that their original draws cannot be reproduced. [#1187](https://github.com/RocketPy-Team/RocketPy/pull/1187) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- ENH: Compute the rocket static margin lazily [#1135](https://github.com/RocketPy-Team/RocketPy/pull/1135) [#780](https://github.com/RocketPy-Team/RocketPy/issues/780)
+- DOC: Tighten the comments that came with the sampler seed groups [#1154](https://github.com/RocketPy-Team/RocketPy/pull/1154)
+- CI: make the Gemini PR reviewer actually review [#1140](https://github.com/RocketPy-Team/RocketPy/pull/1140)
+- MNT: declare dependency floors the package can actually run on [#1108](https://github.com/RocketPy-Team/RocketPy/pull/1108)
+- CI: build the docs for pull requests into develop as well [#1104](https://github.com/RocketPy-Team/RocketPy/pull/1104)
+- CI: make changelog automation LLM-based (Gemini) and race-safe [#1082](https://github.com/RocketPy-Team/RocketPy/pull/1082)
+- ENH: Resolve pressure_ISA discretization bounds TODO [#1056](https://github.com/RocketPy-Team/RocketPy/pull/1056)
+
+### Fixed
+
+- BUG: Install `contextily` with the `monte-carlo` extra on Python 3.14 too, so the background map of the Monte Carlo plots is available there. [#1243](https://github.com/RocketPy-Team/RocketPy/pull/1243)
+- BUG: Keep the members of an `open_meteo_ensemble` on the same pressure levels. When members had data at different levels, some of them got a pressure profile shifted by one level. [#1242](https://github.com/RocketPy-Team/RocketPy/pull/1242) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Load a saved `PointMassMotor`, `PointMassRocket` or a flight of them. Loading raised a `TypeError`, and the propellant masses and `weathercock_coeff` were not saved. [#1234](https://github.com/RocketPy-Team/RocketPy/pull/1234)
+- BUG: Compute `Flight.potential_energy` from `Environment.gravity` instead of a hard-coded inverse-square `mu`, so `total_energy` matches the integrated dynamics. Stored `potential_energy` and `total_energy` values change; trajectories do not. [#1224](https://github.com/RocketPy-Team/RocketPy/pull/1224) [#1216](https://github.com/RocketPy-Team/RocketPy/issues/1216)
+- BUG: Stop a time parachute trigger that fires on the rail from crashing `Flight`. `Parachute` now rejects a `("time", t)` trigger with `t <= 0`, and `Flight` raises a `ValueError` naming the parachute, its deploy time and the rail exit time when a trigger fires before the rocket leaves the rail. Before, it crashed with "No valid roots found when solving for impact time" or silently dropped the parachute. [#1226](https://github.com/RocketPy-Team/RocketPy/pull/1226) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Accept the assignment `Rocket.static_margin = ...` again, with a `DeprecationWarning`. It raised `AttributeError` once the static margin became lazy; the assigned value is kept until the next geometry, mass or surface change. [#1225](https://github.com/RocketPy-Team/RocketPy/pull/1225) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Use the angular rates in the `solid_propulsion` equations of motion. `Flight.u_dot` zeroed them, so flights with `equations_of_motion="solid_propulsion"` had no aerodynamic damping and a frozen attitude. The propellant offset terms now sit on the rocket axis and the inertia rate is corrected. The default equations are not affected. [#1195](https://github.com/RocketPy-Team/RocketPy/pull/1195) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Evaluate the gravity an `Accelerometer` applies with `consider_gravity=True` at the altitude. It was evaluated at the x velocity, so any height-dependent gravity model gave the wrong reading. [#1215](https://github.com/RocketPy-Team/RocketPy/pull/1215) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Fix the sign of `Flight.potential_energy`, which was negative and fell as the rocket climbed; `Flight.total_energy` inherited the error. [#1204](https://github.com/RocketPy-Team/RocketPy/pull/1204) [#1202](https://github.com/RocketPy-Team/RocketPy/issues/1202)
+- BUG: Keep checkpoint metadata out of Monte Carlo plots and statistics, recover missing simulation indices without repeating completed flights, and warn when appending v1.13 logs. Preserve explicit initial flight states, `terminate_on_apogee` (warning when an inherited `True` stops every sampled flight at apogee) and solid-motor grain bonding in stochastic models. [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: A `Flight` continued from another `Flight` object now records `t_initial`, so a rocket carrying sensors or controllers no longer raises `AttributeError` on that path. [#920](https://github.com/RocketPy-Team/RocketPy/pull/920)
+- BUG: Re-raise `KeyboardInterrupt` after an interrupted `MonteCarlo.simulate` run instead of returning as if the study had finished, and keep the input and output files paired when the interrupt lands between the two writes. [#1177](https://github.com/RocketPy-Team/RocketPy/pull/1177) [#1151](https://github.com/RocketPy-Team/RocketPy/issues/1151)
+- BUG: Correct the parallel axis term of the nozzle gyration tensor in `Rocket.evaluate_nozzle_gyration_tensor`, which was a quarter of what the exit plane integral gives. [#1188](https://github.com/RocketPy-Team/RocketPy/pull/1188)
+- BUG: Accept the seed type a parallel Monte Carlo worker is handed. Workers received a `SeedSequence` that `_sampler_seed` rejected, so parallel runs hung. [#1181](https://github.com/RocketPy-Team/RocketPy/pull/1181)
+- BUG: Reject `Generator` and `BitGenerator` objects as sensor seeds with a `TypeError` at construction, instead of failing later when the sensor is serialized. [#1174](https://github.com/RocketPy-Team/RocketPy/pull/1174)
+- BUG: Give each `StochasticRocket` component its own random stream, so a main and a drogue parachute with the same specification no longer draw the same values, and bring air brakes into the reseed. [#1170](https://github.com/RocketPy-Team/RocketPy/pull/1170)
+- BUG: Keep the nominal values of stochastic models stable across reseeds. Each reseed read the nominal back from an object that the previous simulation had written its sampled value to, so values drifted from one simulation to the next. [#1169](https://github.com/RocketPy-Team/RocketPy/pull/1169)
+- BUG: Correct the gravity sign an `Accelerometer` applies when `consider_gravity=True`. The gravitational field was added to the inertial acceleration instead of subtracted from it, so the sensor reported the negative of the proper acceleration along the vertical: one at rest read -g rather than +g. Recorded accelerometer data taken with `consider_gravity=True` changes sign in that term. [#1175](https://github.com/RocketPy-Team/RocketPy/pull/1175)
+- BUG: Report a Monte Carlo worker that fails instead of hanging or passing for a finished run [#1182](https://github.com/RocketPy-Team/RocketPy/pull/1182)
+- BUG: Set the default `operating_temperature` of the sensors to 298.15 K, as their docstrings state, instead of 25. [#1118](https://github.com/RocketPy-Team/RocketPy/pull/1118)
+- BUG: Make the input validation in `stochastic/` survive `python -O`: the `assert` statements are now explicit checks that still raise `AssertionError`. [#1111](https://github.com/RocketPy-Team/RocketPy/pull/1111)
+- BUG: Fly the parachute that `StochasticParachute` sampled. `StochasticRocket.create_object` rebuilt it without `radius`, `height`, `porosity` and `drag_coefficient`, so they fell back to defaults. [#1098](https://github.com/RocketPy-Team/RocketPy/pull/1098) [#1094](https://github.com/RocketPy-Team/RocketPy/issues/1094)
+- DOC: Make the `CustomSampler` examples respond to their seed; `reset_seed` built a generator and discarded it. [#1097](https://github.com/RocketPy-Team/RocketPy/pull/1097) [#1096](https://github.com/RocketPy-Team/RocketPy/issues/1096)
+- BUG: Sample `StochasticFlight` inputs once per simulation [#1126](https://github.com/RocketPy-Team/RocketPy/pull/1126) [#1090](https://github.com/RocketPy-Team/RocketPy/issues/1090)
+- BUG: Fix spurious `ValueError` from floating-point roundoff at exact tank depletion. `Function.compose` now accepts inner values outside the domain by at most 1e-9 of the domain size. [#1166](https://github.com/RocketPy-Team/RocketPy/pull/1166) [#1222](https://github.com/RocketPy-Team/RocketPy/pull/1222)
+- BUG: Draw each declared eccentricity once per simulation [#1168](https://github.com/RocketPy-Team/RocketPy/pull/1168)
+- BUG: Accept numpy integer types as a `Parachute` trigger [#1116](https://github.com/RocketPy-Team/RocketPy/pull/1116)
+- BUG: Refuse to run a Monte Carlo over a results file it cannot write [#1161](https://github.com/RocketPy-Team/RocketPy/pull/1161)
+- BUG: Write MonteCarlo input and output rows atomically [#1125](https://github.com/RocketPy-Team/RocketPy/pull/1125) [#1110](https://github.com/RocketPy-Team/RocketPy/issues/1110)
+- BUG: Draw the eccentricities again, whichever way they were added [#1167](https://github.com/RocketPy-Team/RocketPy/pull/1167)
+- BUG: Serialize numpy `SeedSequence` for sensor seeds [#1124](https://github.com/RocketPy-Team/RocketPy/pull/1124) [#1087](https://github.com/RocketPy-Team/RocketPy/issues/1087)
+- BUG: Build the Monte Carlo flights with the configuration they were given [#1164](https://github.com/RocketPy-Team/RocketPy/pull/1164)
+- BUG: Apply the wind factors to the ensemble member that was selected [#1160](https://github.com/RocketPy-Team/RocketPy/pull/1160)
+- BUG: Avoid scalar statistics for structured Monte Carlo results [#1146](https://github.com/RocketPy-Team/RocketPy/pull/1146) [#1145](https://github.com/RocketPy-Team/RocketPy/issues/1145)
+- BUG: Evaluate parachute triggers once per time node [#1121](https://github.com/RocketPy-Team/RocketPy/pull/1121) [#1086](https://github.com/RocketPy-Team/RocketPy/issues/1086)
+- BUG: Stop `dict_generator` from sampling `initial_solution` [#1122](https://github.com/RocketPy-Team/RocketPy/pull/1122) [#1109](https://github.com/RocketPy-Team/RocketPy/issues/1109)
+- BUG: Report missing impact roots explicitly [#1148](https://github.com/RocketPy-Team/RocketPy/pull/1148) [#1147](https://github.com/RocketPy-Team/RocketPy/issues/1147)
+- DOC: Correct the `Flight` aerodynamic moment units [#1149](https://github.com/RocketPy-Team/RocketPy/pull/1149)
+- BUG: Draw the parachute pressure noise from a per-instance random generator instead of the process-global one, so a Monte Carlo study can reproduce it. The seed is set by `StochasticParachute`, not through the `Parachute` constructor. [#1134](https://github.com/RocketPy-Team/RocketPy/pull/1134) [#1227](https://github.com/RocketPy-Team/RocketPy/pull/1227) [#1091](https://github.com/RocketPy-Team/RocketPy/issues/1091)
+- BUG: Restore the UTC fallback without timezonefinder [#1143](https://github.com/RocketPy-Team/RocketPy/pull/1143)
+- BUG: Pick between the candidate values of a list input with the stochastic model's own seeded generator. `random.choice` was used, which draws from the interpreter-wide stream that `_set_stochastic` does not reseed, so a fixed seed did not reproduce the values chosen from a list, and Monte Carlo workers forked from one process walked a single shared stream instead of sampling independently. Fixed-seed baselines that vary a list input change. [#953](https://github.com/RocketPy-Team/RocketPy/issues/953)
+- BUG: Report the atmospheric model time period and ensemble member count for lower-case model types. `set_atmospheric_model` documents `type` as case-insensitive, but `Environment.info()` and `all_info()` compared against capitalised literals, so `type="ensemble"` printed no time period and no member count, and skipped the ensemble comparison plot. [#520](https://github.com/RocketPy-Team/RocketPy/issues/520)
+- BUG: Give each `CustomSampler` input its own deterministic stream, and seed samplers sharing one generator once as a group. Reset callbacks receive a 128-bit integer, retried with its low 32 bits when they raise `ValueError` as `RandomState` does; existing fixed-seed baselines change. [#1102](https://github.com/RocketPy-Team/RocketPy/pull/1102) [#1209](https://github.com/RocketPy-Team/RocketPy/issues/1209)
+- BUG: Accept the callable parachute triggers `StochasticParachute` documents, and reject the ones it cannot mean. An invalid string, an empty list or a boolean now fails during validation instead of reaching `Parachute` or becoming a one-metre height trigger. [#1103](https://github.com/RocketPy-Team/RocketPy/pull/1103)
+- BUG: Accept a deterministic aerodynamic surface in `StochasticRocket.add_nose`, `add_trapezoidal_fins`, `add_elliptical_fins` and `add_tail`. Each wrapped the surface with a `component=` keyword none of the stochastic classes accept, so passing anything other than an already-stochastic surface raised a `TypeError`. [#953](https://github.com/RocketPy-Team/RocketPy/issues/953)
+- BUG: rocket with a late-starting thrust curve never leaves the rail [#1085](https://github.com/RocketPy-Team/RocketPy/pull/1085)
+
+## [v1.13.0] - 2026-07-21
+
+### Added
+
+- ENH: BUG/MNT: pre-release v1.13.0 review fixes [#1074](https://github.com/RocketPy-Team/RocketPy/pull/1074)
+- ENH: `Function` vectorized speed-up and refactor [#1049](https://github.com/RocketPy-Team/RocketPy/pull/1049)
+- ENH: Interactive 3D Flight Trajectory and Attitude Animation (PyVista) [#1066](https://github.com/RocketPy-Team/RocketPy/pull/1066)
+- ENH: Add optional `max_time` to `StochasticFlight` and carry base-flight attributes into created objects [#1070](https://github.com/RocketPy-Team/RocketPy/pull/1070)
+- ENH: seed sensor measurement noise per instance [#1052](https://github.com/RocketPy-Team/RocketPy/pull/1052)
+- DEV: Claude Code ruff hooks (auto-format on edit + pre-push lint guard) [#1046](https://github.com/RocketPy-Team/RocketPy/pull/1046)
+- CI: create a CI for testing docs updates + solve different docs issues [#1045](https://github.com/RocketPy-Team/RocketPy/pull/1045)
+- MNT: final fixes before next release [#1044](https://github.com/RocketPy-Team/RocketPy/pull/1044)
+- ENH: Individual Fins: add `Fin`, `TrapezoidalFin`, `EllipticalFin`, and `FreeFormFin` classes for modeling asymmetric or individually-positioned fins [#818](https://github.com/RocketPy-Team/RocketPy/pull/818)
+- ENH: Add AIGFS and HRRR forecast models to the Environment class [#951](https://github.com/RocketPy-Team/RocketPy/pull/951)
+- ENH: Add RingClusterMotor for annular clustered motor modeling [#924](https://github.com/RocketPy-Team/RocketPy/pull/924)
+- ENH: Discrete and Continuous Controllers [#946](https://github.com/RocketPy-Team/RocketPy/pull/946)
+- ENH: Add custom exceptions and unstable rocket warning [#970](https://github.com/RocketPy-Team/RocketPy/pull/970)
+- ENH: Adopt built-in Python logging instead of print() calls (closes [#450](https://github.com/RocketPy-Team/RocketPy/issues/450)) [#973](https://github.com/RocketPy-Team/RocketPy/pull/973)
+- ENH: Pass acceleration (`u_dot`) data to parachute trigger functions [#911](https://github.com/RocketPy-Team/RocketPy/pull/911)
+- ENH: Monte Carlo Formatting Options [#947](https://github.com/RocketPy-Team/RocketPy/pull/947)
+- ENH: Adaptive Monte Carlo via Convergence Criteria [#922](https://github.com/RocketPy-Team/RocketPy/pull/922)
+- ENH: Auto-Detection of Pressure Conversion Factor [#966](https://github.com/RocketPy-Team/RocketPy/pull/966)
+- ENH: Introduce pressure unit conversion when using forecast/reanalysis/ensemble data [#955](https://github.com/RocketPy-Team/RocketPy/pull/955)
+- DOC: Add aerodynamic surfaces user guide [#1043](https://github.com/RocketPy-Team/RocketPy/pull/1043)
+- DOC: Add Valkyrie flight example (Bisky Team) [#967](https://github.com/RocketPy-Team/RocketPy/pull/967)
+- DOC: Configure AI instructions and update developer docs [#975](https://github.com/RocketPy-Team/RocketPy/pull/975)
+- ENH: Auto Populate Changelog [#919](https://github.com/RocketPy-Team/RocketPy/pull/919)
+- MNT: Sync develop's Renovate config with master (#1039) [#1040](https://github.com/RocketPy-Team/RocketPy/pull/1040)
+- MNT: Configure Renovate Bot targeting develop branch [#972](https://github.com/RocketPy-Team/RocketPy/pull/972)
+
+### Changed
+
+- REL: bumps up rocketpy version to 1.13.0 [#1048](https://github.com/RocketPy-Team/RocketPy/pull/1048)
+- MNT: Remove unused pylint disable statements [#1067](https://github.com/RocketPy-Team/RocketPy/pull/1067)
+- MNT: Discrete controllers are now called exactly once per time node (previously twice); results may change for stateful controllers and `observed_variables` no longer contains duplicated entries [#949](https://github.com/RocketPy-Team/RocketPy/pull/949)
+- MNT: Multi-dimensional linear `Function` objects now apply their extrapolation rule to points outside the data's convex hull (previously returned NaN) [#969](https://github.com/RocketPy-Team/RocketPy/pull/969)
+- MNT: Informational messages previously shown with `print()` now use Python logging and are silent by default; call `rocketpy.utilities.enable_logging()` to see them [#973](https://github.com/RocketPy-Team/RocketPy/pull/973)
+- ENH: Refactor flight.py latitude/longitude to use inverted_haversine [#1055](https://github.com/RocketPy-Team/RocketPy/pull/1055)
+- MNT: `Function` with `interpolation="akima"` now matches the canonical (SciPy) Akima spline; interpolated values differ slightly from previous releases [#1049](https://github.com/RocketPy-Team/RocketPy/pull/1049)
+- MNT: `Function.differentiate` on 1-D array Functions now returns the analytical derivative of the interpolation (previously central finite differences); values at knots and domain edges may change [#1049](https://github.com/RocketPy-Team/RocketPy/pull/1049)
+
+### Deprecated
+
+- MNT: Rename `radius` to `radius_function` in `CylindricalTank` and `SphericalTank`; old `radius=` keyword argument now raises `DeprecationWarning` [#957](https://github.com/RocketPy-Team/RocketPy/pull/957)
+
+### Removed
+
+- MNT: Remove redundant, unused per-level `wind_heading`/`wind_direction` functions from `EnvironmentAnalysis` pressure-level data (derivable from `wind_velocity_x`/`wind_velocity_y`) [#1041](https://github.com/RocketPy-Team/RocketPy/pull/1041)
+
+### Fixed
+
+- BUG: Environment not Encoding Necessary Parameters for Decode [#1059](https://github.com/RocketPy-Team/RocketPy/pull/1059)
+- BUG: fix individual fin (`TrapezoidalFin`, `EllipticalFin`, `FreeFormFin`) serialization crash when saving rockets/flights [#1048](https://github.com/RocketPy-Team/RocketPy/pull/1048)
+- BUG: support the new Wyoming sounding WSGI page format (legacy cgi-bin endpoint was discontinued by UWyo) [#1048](https://github.com/RocketPy-Team/RocketPy/pull/1048)
+- FIX: pre-release hardening — bug fixes across the unreleased features [#1047](https://github.com/RocketPy-Team/RocketPy/pull/1047)
+- BUG: Remove duplicate controller process; controllers were being invoked twice per time node [#949](https://github.com/RocketPy-Team/RocketPy/pull/949)
+- BUG: fix wind heading and direction wraparound interpolation [#974](https://github.com/RocketPy-Team/RocketPy/pull/974)
+- BUG: fix NaN in ND linear interpolation outside convex hull (closes [#926](https://github.com/RocketPy-Team/RocketPy/issues/926)) [#969](https://github.com/RocketPy-Team/RocketPy/pull/969)
 - BUG: Add wraparound logic for wind direction in environment plots [#939](https://github.com/RocketPy-Team/RocketPy/pull/939)
 
 ## [v1.12.1] - 2026-04-03
@@ -86,17 +232,16 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
-- BUG: Restore `Rocket.power_off_drag` and `Rocket.power_on_drag` as `Function` objects while preserving raw inputs in `power_off_drag_input` and `power_on_drag_input` [#941](https://github.com/RocketPy-Team/RocketPy/pull/941)
-- BUG: Add explicit timeouts to ThrustCurve API requests [#935](https://github.com/RocketPy-Team/RocketPy/pull/935)
 - BUG: Fix hard-coded radius value for parachute added mass calculation [#889](https://github.com/RocketPy-Team/RocketPy/pull/889)
+- BUG: Fix incorrect Jacobian in `only_radial_burn` branch of `SolidMotor.evaluate_geometry` [#944](https://github.com/RocketPy-Team/RocketPy/pull/944)
+- ENH: Restore `power_off_drag`/`power_on_drag` as `Function` objects and preserve raw user input in `_input` attributes [#941](https://github.com/RocketPy-Team/RocketPy/pull/941)
+- ENH: Add explicit timeouts to ThrustCurve API requests [#940](https://github.com/RocketPy-Team/RocketPy/pull/940)
 - DOC: Fix documentation build [#908](https://github.com/RocketPy-Team/RocketPy/pull/908)
 - BUG: energy_data plot not working for 3 dof sims [[#906](https://github.com/RocketPy-Team/RocketPy/issues/906)]
 - BUG: Fix CSV column header spacing in FlightDataExporter [#864](https://github.com/RocketPy-Team/RocketPy/issues/864)
 - BUG: Fix parallel Monte Carlo simulation showing incorrect iteration count [#806](https://github.com/RocketPy-Team/RocketPy/pull/806)
 - BUG: Fix missing titles in roll parameter plots for fin sets [#934](https://github.com/RocketPy-Team/RocketPy/pull/934)
 - BUG: Duplicate _controllers in Flight.TimeNodes.merge() [#931](https://github.com/RocketPy-Team/RocketPy/pull/931)
-- BUG: Fix incorrect Jacobian in `only_radial_burn` branch of `SolidMotor.evaluate_geometry` [#935](https://github.com/RocketPy-Team/RocketPy/pull/935)
-- BUG: Add explicit timeouts to ThrustCurve API requests [#935](https://github.com/RocketPy-Team/RocketPy/pull/935)
 
 ## [v1.11.0] - 2025-11-01
 

@@ -1,6 +1,7 @@
+import logging
 import math
 
-from ..._logging import logger
+logger = logging.getLogger(__name__)
 
 
 class _FlightPhases:

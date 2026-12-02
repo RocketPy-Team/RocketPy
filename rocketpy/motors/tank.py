@@ -6,7 +6,7 @@ from scipy.constants import atm, zero_Celsius
 from ..mathutils.function import Function, funcify_method
 from ..plots.tank_plots import _TankPlots
 from ..prints.tank_prints import _TankPrints
-from ..tools import deprecated, tuple_handler
+from ..tools import tuple_handler
 
 
 class Tank(ABC):
@@ -511,6 +511,18 @@ class Tank(ABC):
         """
         return self.liquid_inertia + self.gas_inertia
 
+    @property
+    def _volume_tolerance(self):
+        """Volume error the tank checks accept (1e-6 m³), as a fraction of the
+        tank volume. Passed to Function.compose so both accept the same."""
+        return 1e-6 / self.geometry.total_volume
+
+    @property
+    def _height_tolerance(self):
+        """Height error the tank checks accept (1e-4 m), as a fraction of the
+        tank height. Passed to Function.compose so both accept the same."""
+        return 1e-4 / (self.geometry.top - self.geometry.bottom)
+
     def _check_volume_bounds(self):
         """Checks if the tank is overfilled or underfilled. Raises a ValueError
         if either the `gas_volume` or `liquid_volume` are out of tank geometry
@@ -824,7 +836,7 @@ class MassFlowRateBasedTank(Tank):
             datapoints=self.discretize
         )
         liquid_mass = self.initial_liquid_mass + liquid_flow
-        if (liquid_mass < 0).any():
+        if (liquid_mass < -1e-6).any():  # -1e-6 is to avoid numerical errors
             raise ValueError(
                 f"The tank {self.name} is underfilled. "
                 + "The liquid mass is negative given the mass flow rates.\n\t\t"
@@ -952,7 +964,9 @@ class MassFlowRateBasedTank(Tank):
         Function
             Height of the ullage as a function of time.
         """
-        liquid_height = self.geometry.inverse_volume.compose(self.liquid_volume)
+        liquid_height = self.geometry.inverse_volume.compose(
+            self.liquid_volume, tol=self._volume_tolerance
+        )
         diff_bt = liquid_height - self.geometry.bottom
         diff_up = liquid_height - self.geometry.top
 
@@ -990,7 +1004,9 @@ class MassFlowRateBasedTank(Tank):
             Height of the ullage as a function of time.
         """
         fluid_volume = self.gas_volume + self.liquid_volume
-        gas_height = self.geometry.inverse_volume.compose(fluid_volume)
+        gas_height = self.geometry.inverse_volume.compose(
+            fluid_volume, tol=self._volume_tolerance
+        )
         diff = gas_height - self.geometry.top
         if (diff > 0).any():
             raise ValueError(
@@ -1024,17 +1040,6 @@ class MassFlowRateBasedTank(Tank):
                 self.liquid_mass_flow_rate_in
             )
             self._gas_density.set_discrete_based_on_model(self.gas_mass_flow_rate_in)
-
-    @deprecated(
-        "Should not be a public member of the class.",
-        "1.12.0",
-        "_discretize_fluid_inputs",
-    )
-    def discretize_flow(self):
-        """Discretizes the mass flow rate inputs according to the flux time and
-        the discretize parameter.
-        """
-        self._discretize_fluid_inputs()
 
     def to_dict(self, **kwargs):
         data = super().to_dict(**kwargs)
@@ -1262,7 +1267,9 @@ class UllageBasedTank(Tank):
         Function
             Height of the ullage as a function of time.
         """
-        return self.geometry.inverse_volume.compose(self.liquid_volume)
+        return self.geometry.inverse_volume.compose(
+            self.liquid_volume, tol=self._volume_tolerance
+        )
 
     @funcify_method("Time (s)", "Gas Height (m)", "linear")
     def gas_height(self):
@@ -1287,17 +1294,6 @@ class UllageBasedTank(Tank):
             # Discretize densities for backward compatibility
             self._liquid_density.set_discrete_based_on_model(self.ullage)
             self._gas_density.set_discrete_based_on_model(self.ullage)
-
-    @deprecated(
-        "Should not be a public member of the class.",
-        "1.12.0",
-        "_discretize_fluid_inputs",
-    )
-    def discretize_ullage(self):
-        """Discretizes the ullage input according to the flux time
-        and the discretize parameter.
-        """
-        self._discretize_fluid_inputs()
 
     def to_dict(self, **kwargs):
         data = super().to_dict(**kwargs)
@@ -1467,7 +1463,9 @@ class LevelBasedTank(Tank):
         Function
             Volume of the liquid as a function of time.
         """
-        return self.geometry.volume.compose(self.liquid_height)
+        return self.geometry.volume.compose(
+            self.liquid_height, tol=self._height_tolerance
+        )
 
     @funcify_method("Time (s)", "Gas Volume (m³)")
     def gas_volume(self):
@@ -1541,17 +1539,6 @@ class LevelBasedTank(Tank):
         return Function(self.geometry.top).set_discrete_based_on_model(
             self.liquid_level
         )
-
-    @deprecated(
-        "Should not be a public member of the class.",
-        "1.12.0",
-        "_discretize_fluid_inputs",
-    )
-    def discretize_liquid_height(self):
-        """Discretizes the liquid height input according to the flux time
-        and the discretize parameter.
-        """
-        self._discretize_fluid_inputs()
 
     def _discretize_fluid_inputs(self):
         """Uniformly discretizes the parameter of inputs of fluid data ."""
@@ -1787,7 +1774,9 @@ class MassBasedTank(Tank):
         Function
             Height of the ullage as a function of time.
         """
-        liquid_height = self.geometry.inverse_volume.compose(self.liquid_volume)
+        liquid_height = self.geometry.inverse_volume.compose(
+            self.liquid_volume, tol=self._volume_tolerance
+        )
         diff_bt = liquid_height - self.geometry.bottom
         diff_up = liquid_height - self.geometry.top
 
@@ -1823,7 +1812,9 @@ class MassBasedTank(Tank):
             Height of the ullage as a function of time.
         """
         fluid_volume = self.gas_volume + self.liquid_volume
-        gas_height = self.geometry.inverse_volume.compose(fluid_volume)
+        gas_height = self.geometry.inverse_volume.compose(
+            fluid_volume, tol=self._volume_tolerance
+        )
         diff = gas_height - self.geometry.top
         if (diff > 0).any():
             raise ValueError(
@@ -1834,17 +1825,6 @@ class MassBasedTank(Tank):
                 + f"above the tank top at {diff.x_array[np.argmax(diff.y_array)]} s."
             )
         return gas_height
-
-    @deprecated(
-        "Should not be a public member of the class.",
-        "1.12.0",
-        "_discretize_fluid_inputs",
-    )
-    def discretize_masses(self):
-        """Discretizes the fluid mass inputs according to the flux time
-        and the discretize parameter.
-        """
-        self._discretize_fluid_inputs()
 
     def _discretize_fluid_inputs(self):
         """Uniformly discretizes the parameter of inputs of fluid data ."""

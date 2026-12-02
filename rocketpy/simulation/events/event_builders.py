@@ -26,10 +26,11 @@ def out_of_rail_trigger(flight, context):
 
 
 def out_of_rail_callback(flight, context):
-    """Handle the rail-exit event.
+    """Handle the rail-exit event, when the upper rail button leaves the rail.
 
-    The callback records the rail-exit state and time, switches the derivative
-    function to :func:`flight.u_dot_generalized`, and starts the free-flight phase.
+    The callback records the rail-exit state and time, then starts the tip-off
+    phase, in which the rocket pivots about the lower rail button, or the
+    free-flight phase when the tip-off phase does not run.
 
     Parameters
     ----------
@@ -46,18 +47,25 @@ def out_of_rail_callback(flight, context):
     event = context["event"]
 
     flight.out_of_rail_time = context["time"]
-    # The row of the rail exit is the last one, which the exact row replaces.
-    # If the exit is found right where the step began, the last row is dropped
-    # instead and the row before it, already stored, is the one of the exit.
-    solution = flight.solution
-    index = len(solution) - 1
-    if index > 0 and context["time"] == solution.raw_row(index - 1)[0]:
-        index -= 1
-    flight.out_of_rail_time_index = index
+    flight.out_of_rail_time_index = _exact_row_index(flight, context["time"])
     flight.out_of_rail_state = context["canonical_state"]
 
-    event.commands.set_dynamics(flight.u_dot_generalized)
-    event.commands.start_flight_phase("free_flight")
+    # Tip-off runs only with two buttons on the rail and the standard 6 DOF
+    # equations. Otherwise the rocket goes straight to free flight.
+    if (
+        flight.effective_2rl > flight.effective_1rl > 0
+        and flight.simulation_mode == "6DOF"
+        and flight.equations_of_motion == "standard"
+    ):
+        event.commands.set_dynamics(flight.udot_rail2)
+        event.commands.start_flight_phase("tip_off")
+    else:
+        # No tip-off phase: the rocket is free when the upper button leaves
+        flight.tip_off_end_time = flight.out_of_rail_time
+        flight.tip_off_end_time_index = flight.out_of_rail_time_index
+        flight.tip_off_end_state = flight.out_of_rail_state
+        event.commands.set_dynamics(flight.u_dot_generalized)
+        event.commands.start_flight_phase("free_flight")
 
 
 def out_of_rail_exact_time_function(flight, context):
@@ -85,8 +93,60 @@ def out_of_rail_exact_time_function(flight, context):
     )
 
 
-def out_of_rail_exact_time_derivative(flight, context):
-    """Evaluate the time derivative of the rail-exit event function.
+def tip_off_end_trigger(flight, context):
+    """Check whether the lower rail button has left the rail, ending the
+    tip-off phase.
+
+    Parameters
+    ----------
+    flight : Flight
+        The flight the event belongs to.
+    context : EventContext
+        Event context containing ``state``.
+
+    Returns
+    -------
+    bool
+        ``True`` during the tip-off phase once the rocket has travelled the
+        effective rail length of the lower button.
+    """
+    state = context["canonical_state"]
+    return flight.solution.phases[-1].dynamics.name == "tip_off" and (
+        state[0] ** 2 + state[1] ** 2 + (state[2] - flight.env.elevation) ** 2
+        >= flight.effective_2rl**2
+    )
+
+
+def tip_off_end_callback(flight, context):
+    """Handle the end of the tip-off phase, when the lower rail button leaves
+    the rail.
+
+    The callback records the state and time and starts the free-flight phase.
+
+    Parameters
+    ----------
+    flight : Flight
+        The flight the event belongs to.
+    context : EventContext
+        Event context containing ``event``.
+
+    Returns
+    -------
+    None
+        This callback performs in-place updates on ``flight`` and ``event``.
+    """
+    event = context["event"]
+
+    flight.tip_off_end_time = context["time"]
+    flight.tip_off_end_time_index = _exact_row_index(flight, context["time"])
+    flight.tip_off_end_state = context["canonical_state"]
+
+    event.commands.set_dynamics(flight.u_dot_generalized)
+    event.commands.start_flight_phase("free_flight")
+
+
+def tip_off_end_exact_time_function(flight, context):
+    """Evaluate the tip-off end event function.
 
     Parameters
     ----------
@@ -98,13 +158,15 @@ def out_of_rail_exact_time_derivative(flight, context):
     Returns
     -------
     float
-        Time derivative of :func:`out_of_rail_exact_time_function`.
+        Value of the event function. The root corresponds to the effective rail
+        length of the lower rail button being reached.
     """
     state = context["canonical_state"]
-    return 2.0 * (
-        state[0] * state[3]
-        + state[1] * state[4]
-        + (state[2] - flight.env.elevation) * state[5]
+    return (
+        state[0] ** 2
+        + state[1] ** 2
+        + (state[2] - flight.env.elevation) ** 2
+        - flight.effective_2rl**2
     )
 
 
@@ -262,8 +324,9 @@ def build_core_events(flight):
     """Build the default core flight events of ``flight``.
 
     The events are the flight's own: they hold the flight and write its
-    results (rail exit, apogee, impact) on it, so the flight never has to be
-    handed to them through the context, which users' functions also see.
+    results (rail exit, tip-off end, apogee, impact) on it, so the flight never
+    has to be handed to them through the context, which users' functions also
+    see.
 
     Parameters
     ----------
@@ -273,18 +336,29 @@ def build_core_events(flight):
     Returns
     -------
     tuple of Event
-        ``(out_of_rail_event, apogee_event, impact_event)``.
+        ``(out_of_rail_event, tip_off_end_event, apogee_event, impact_event)``.
     """
+    # The rail exits are found on the solver's own interpolation of the step
+    # (the default "brentq" solver), so they are as accurate as the solution
+    # itself, however long the step is
     out_of_rail_event = Event(
         trigger=partial(out_of_rail_trigger, flight),
         callback=partial(out_of_rail_callback, flight),
         name="Out Of Rail",
         memory=None,
         exact_time_function=partial(out_of_rail_exact_time_function, flight),
-        exact_time_config={
-            "solver": "cubic_hermite",
-            "derivative_function": partial(out_of_rail_exact_time_derivative, flight),
-        },
+        sampling_rate=None,
+        trigger_only_once=True,
+        time_overshootable=False,
+        priority=0,
+    )
+
+    tip_off_end_event = Event(
+        trigger=partial(tip_off_end_trigger, flight),
+        callback=partial(tip_off_end_callback, flight),
+        name="Tip Off End",
+        memory=None,
+        exact_time_function=partial(tip_off_end_exact_time_function, flight),
         sampling_rate=None,
         trigger_only_once=True,
         time_overshootable=False,
@@ -319,4 +393,18 @@ def build_core_events(flight):
         priority=0,
     )
 
-    return out_of_rail_event, apogee_event, impact_event
+    return out_of_rail_event, tip_off_end_event, apogee_event, impact_event
+
+
+def _exact_row_index(flight, time):
+    """Index of the row stored for an exact event time.
+
+    The row of the event is the last one, which the exact row replaces. If the
+    event is found right where the step began, the last row is dropped instead
+    and the row before it, already stored, is the one of the event.
+    """
+    solution = flight.solution
+    index = len(solution) - 1
+    if index > 0 and time == solution.raw_row(index - 1)[0]:
+        index -= 1
+    return index

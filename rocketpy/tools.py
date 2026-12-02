@@ -11,6 +11,7 @@ import functools
 import importlib
 import importlib.metadata
 import json
+import logging
 import math
 import re
 import time
@@ -26,6 +27,8 @@ import pytz
 from cftime import num2pydate
 from matplotlib.patches import Ellipse
 from packaging import version as packaging_version
+
+logger = logging.getLogger(__name__)
 
 # Mapping of module name and the name of the package that should be installed
 INSTALL_MAPPING = {"IPython": "ipython"}
@@ -473,18 +476,18 @@ def inverted_haversine(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
     lon0_rad = np.deg2rad(lon0)
 
     # Apply inverted Haversine formula
-    lat1_rad = math.asin(
-        math.sin(lat0_rad) * math.cos(distance / earth_radius)
-        + math.cos(lat0_rad)
-        * math.sin(distance / earth_radius)
-        * math.cos(math.radians(bearing))
+    lat1_rad = np.arcsin(
+        np.sin(lat0_rad) * np.cos(distance / earth_radius)
+        + np.cos(lat0_rad)
+        * np.sin(distance / earth_radius)
+        * np.cos(np.radians(bearing))
     )
 
-    lon1_rad = lon0_rad + math.atan2(
-        math.sin(math.radians(bearing))
-        * math.sin(distance / earth_radius)
-        * math.cos(lat0_rad),
-        math.cos(distance / earth_radius) - math.sin(lat0_rad) * math.sin(lat1_rad),
+    lon1_rad = lon0_rad + np.arctan2(
+        np.sin(np.radians(bearing))
+        * np.sin(distance / earth_radius)
+        * np.cos(lat0_rad),
+        np.cos(distance / earth_radius) - np.sin(lat0_rad) * np.sin(lat1_rad),
     )
 
     # Convert back to degrees and then return
@@ -1292,7 +1295,8 @@ def exponential_backoff(max_attempts, base_delay=1, max_delay=60):
             for i in range(max_attempts):
                 try:
                     return func(*args, **kwargs)
-                except Exception as e:  # pylint: disable=broad-exception-caught  # pragma: no cover
+                # pylint: disable-next=broad-exception-caught
+                except Exception as e:  # pragma: no cover
                     if i == max_attempts - 1:
                         raise e from None
                     delay = min(delay * 2, max_delay)
@@ -1497,6 +1501,18 @@ def euler313_to_quaternions(phi, theta, psi):
     return e0, e1, e2, e3
 
 
+def _seed_sequence_to_int(seed_sequence):
+    """Returns the 128-bit ``int`` seed a ``SeedSequence`` derives.
+
+    Derived, not serialized: the entropy and spawn key it came from cannot be
+    read back out. Folded through ``generate_state`` rather than off
+    ``entropy``, since the children of one root differ only by ``spawn_key``,
+    and combined by value so it does not depend on byte order.
+    """
+    words = seed_sequence.generate_state(4, dtype=np.uint32)
+    return sum(int(word) << (32 * position) for position, word in enumerate(words))
+
+
 def get_matplotlib_supported_file_endings():
     """Gets the file endings supported by matplotlib.
 
@@ -1679,11 +1695,23 @@ def copied_value(value):
         return value
 
 
+def _seed_sequence_from(seed):
+    """Returns a ``SeedSequence`` of the caller's own to spawn from.
+
+    A parallel run is handed one that ``SeedSequence`` will not take as
+    entropy, and spawning from it directly would advance the counter of an
+    object the caller still holds, so it is copied from its full state.
+    """
+    if isinstance(seed, np.random.SeedSequence):
+        return np.random.SeedSequence(**seed.state)
+    return np.random.SeedSequence(seed)
+
+
 if __name__ == "__main__":  # pragma: no cover
     import doctest
 
     res = doctest.testmod()
     if res.failed < 1:
-        print(f"All the {res.attempted} tests passed!")
+        logger.info("All the %d tests passed!", res.attempted)
     else:
-        print(f"{res.failed} out of {res.attempted} tests failed.")
+        logger.error("%d out of %d tests failed.", res.failed, res.attempted)

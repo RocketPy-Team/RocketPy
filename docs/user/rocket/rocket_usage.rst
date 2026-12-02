@@ -130,6 +130,13 @@ file:
     ``alpha_total_deg``), for example ``lambda alpha_total, mach: ...``. ``alpha``
     alone is the angle in one plane only and misses a sideslip.
 
+    Fill in every combination of the values in a table of two or more
+    variables, and write each value the same way in every row. If a
+    combination is missing, a row is repeated or a value differs in any digit
+    (0.3 and 0.30000000000000004), the file still loads, but RocketPy warns
+    and interpolates between scattered points instead of along the grid, and
+    the drag coefficient changes both between and outside the points.
+
     If what you have are the coefficients of the whole rocket (such as lift,
     drag and pitch moment against angle of attack), use
     :meth:`rocketpy.Rocket.add_full_body_aerodynamics` instead.
@@ -544,6 +551,15 @@ The stability margin at a given Mach number and time is read from
 ``calisto.stability_margin(mach, time)``. It is the margin with the rocket
 flying straight into the air, at zero angle of attack.
 
+.. note::
+
+    RocketPy helps you catch this automatically: if the static margin is
+    **negative at motor ignition**, an
+    :class:`~rocketpy.exceptions.UnstableRocketWarning` is issued when the
+    rocket is used in a simulation. See
+    :doc:`/reference/classes/exceptions` for the full list of RocketPy
+    exceptions and warnings.
+
 The lets check all the information available about the rocket:
 
 .. jupyter-execute::
@@ -599,4 +615,3 @@ and ease of rotation:
 3. **Ease of Rotation**: The I\ :sub:`33` value is significantly lower than the other two. This suggests that the rocket is easier to rotate around its center axis than around the axes perpendicular to the rocket. This is an important factor when considering the rocket's stability and control.
 
 However, these conclusions are based on the assumption that the inertia tensor is calculated with respect to the rocket's center of mass and aligned with the principal axes of the rocket. If the inertia tensor is calculated with respect to a different point or not aligned with the principal axes, the conclusions may not hold.
-

@@ -12,6 +12,7 @@ from .flight_derivatives import (
     u_dot_generalized_3dof,
     u_dot_parachute,
     udot_rail1,
+    udot_rail2,
 )
 
 # The names of the 13 canonical states are defined with the state view, a
@@ -34,6 +35,14 @@ FULL_POST_PROCESS_VARS = (
     "net_thrust",
 )
 
+# The tip-off phase also reports the force of the lower rail button on the rail,
+# along body axes 1 and 2.
+TIP_OFF_POST_PROCESS_VARS = (
+    *FULL_POST_PROCESS_VARS,
+    "lower_button_force_1",
+    "lower_button_force_2",
+)
+
 # A parachute descent reports only translational accelerations and the drag force
 # components; angular quantities are not integrated.
 PARACHUTE_POST_PROCESS_VARS = ("ax", "ay", "az", "R1", "R2", "R3")
@@ -53,8 +62,8 @@ class _PhaseDynamics:
     Notes
     -----
     RocketPy defines one description per kind of flight phase it knows how to
-    fly: ``RAIL_DYNAMICS``, ``SOLID_PROPULSION_DYNAMICS``, ``SIX_DOF_DYNAMICS``,
-    ``THREE_DOF_DYNAMICS`` and ``PARACHUTE_DYNAMICS``.
+    fly: ``RAIL_DYNAMICS``, ``TIP_OFF_DYNAMICS``, ``SOLID_PROPULSION_DYNAMICS``,
+    ``SIX_DOF_DYNAMICS``, ``THREE_DOF_DYNAMICS`` and ``PARACHUTE_DYNAMICS``.
     """
 
     def __init__(  # pylint: disable=too-many-arguments
@@ -795,6 +804,9 @@ RAIL_DYNAMICS = _PhaseDynamics(
     CANONICAL_STATE_NAMES,
     FULL_POST_PROCESS_VARS,
 )
+TIP_OFF_DYNAMICS = _PhaseDynamics(
+    "tip_off", udot_rail2, CANONICAL_STATE_NAMES, TIP_OFF_POST_PROCESS_VARS
+)
 SOLID_PROPULSION_DYNAMICS = _PhaseDynamics(
     "solid_propulsion",
     u_dot,
@@ -829,6 +841,7 @@ BUILT_IN_DYNAMICS = {
     dynamics.name: dynamics
     for dynamics in (
         RAIL_DYNAMICS,
+        TIP_OFF_DYNAMICS,
         SOLID_PROPULSION_DYNAMICS,
         SIX_DOF_DYNAMICS,
         THREE_DOF_DYNAMICS,
