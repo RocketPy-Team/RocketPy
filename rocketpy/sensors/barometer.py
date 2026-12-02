@@ -58,7 +58,7 @@ class Barometer(ScalarSensor):
         random_walk_density=0,
         random_walk_variance=1,
         constant_bias=0,
-        operating_temperature=25,
+        operating_temperature=298.15,
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Barometer",
@@ -111,11 +111,12 @@ class Barometer(ScalarSensor):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Barometer".
-        seed : int, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Default is None, meaning the noise is
-            seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------

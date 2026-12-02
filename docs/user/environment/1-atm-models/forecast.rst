@@ -6,7 +6,7 @@ Forecasts
 Weather forecasts can be used to set the atmospheric model in RocketPy.
 
 Here, we will showcase how to import global forecasts such as GFS, as well as
-local forecasts like NAM, RAP and HRRR for North America, all available through
+local forecasts like RAP and HRRR for North America, all available through
 OPeNDAP on the `UCAR THREDDS <https://thredds.ucar.edu/>`_ server.
 Other generic forecasts can also be imported.
 
@@ -15,6 +15,38 @@ Other generic forecasts can also be imported.
     As a rule of thumb, forecasts can only be done for future dates. \
     If you want to simulate your rocket launch using past data, you should use \
     :ref:`reanalysis` or :ref:`soundings`.
+
+.. tip::
+
+    The models on this page are fetched over OPeNDAP, which requires the
+    ``netCDF4`` library and can be slow. For a lighter alternative that serves
+    the same kind of pressure-level forecast as plain JSON, see
+    :ref:`open_meteo`.
+
+.. note::
+
+    Within one Python session, RocketPy keeps in memory the forecasts it
+    downloaded with the shortcuts on this page (``file="GFS"``, ``"RAP"`` and
+    so on), so that asking again for the same forecast, as when a notebook
+    cell is run again, takes a couple of seconds instead of a full download.
+    When the same model, place and launch time are asked for again, it asks
+    the server which model run is current and downloads the data again only
+    if the server published something new. Each forecast takes about 50 kB of
+    memory and the 100 most recent ones are kept.
+
+    To keep forecasts between sessions, pass ``cache=True``:
+
+    .. code-block:: python
+
+        env.set_atmospheric_model(type="Forecast", file="GFS", cache=True)
+
+    The forecast is then also saved on disk, in the cache folder of your
+    system (``~/.cache/rocketpy`` on Linux), and a later session uses it while
+    the server says its model run is still the latest one. If the server
+    cannot be reached, the saved forecast is used anyway, with a warning that
+    it may not be the latest. A warning tells you every time a saved forecast
+    is used, and forecasts saved more than 7 days ago are deleted. Without
+    ``cache=True`` nothing is saved on disk.
 
 
 .. _global-forecast-system:
@@ -76,32 +108,17 @@ RocketPy supports the latest AIGFS global forecast through THREDDS.
 North American Mesoscale Forecast System (NAM)
 ----------------------------------------------
 
-NAM is a regional forecast model focused on North America. It is best suited
-for launches inside its coverage area when you want finer regional detail than
-global models typically provide.
+NAM is a regional forecast model focused on North America.
 
-You can also request the latest forecasts from NAM.
-Since this is a regional model for North America, you need to specify latitude
-and longitude points within North America.
-We will use **SpacePort America** for this, represented by coordinates
-32.988528, -106.975056 (32°59'18.7"N 106°58'30.2"W).
+.. danger::
 
-.. jupyter-execute::
+    **NAM shortcut unavailable**: UCAR THREDDS stopped publishing NAM on
+    2026-11-03, so ``file="NAM"`` now raises a ``ValueError``. Use RAP or HRRR
+    for North America, or GFS anywhere.
 
-    env_nam = Environment(
-        date=tomorrow,
-        latitude=32.988528,
-        longitude=-106.975056,
-    )
-    env_nam.set_atmospheric_model(type="forecast", file="NAM")
-    env_nam.plots.atmospheric_model()
-
-.. note::
-
-    The NAM model is updated every 6 hours, it has a resolution of 5 km (Regional CONUS Nest) \
-    and can forecast up to 21 points spaced by 3 hours, which means it can predict \
-    the weather for the next 63 hours (3 days). For more information, visit the \
-    `NAM overview page <https://www.emc.ncep.noaa.gov/emc/pages/numerical_forecast_systems/nam.php>`_.
+If you have a NAM dataset from another provider (or a local copy), you can
+still load it explicitly by passing the path/URL in ``file`` and ``"NAM"`` or
+``"NAM_LEGACY"`` in ``dictionary``.
 
 
 Rapid Refresh (RAP)
@@ -111,9 +128,10 @@ RAP is a short-range, high-frequency regional model for North America. It is
 especially useful for near-term operations, where fast update cycles are more
 important than long forecast horizon.
 
-The Rapid Refresh (RAP) model is another regional model for North America.
-It is similar to NAM, but with a higher resolution and a shorter forecast range.
-The same coordinates for SpacePort America will be used.
+Since this is a regional model for North America, you need to specify latitude
+and longitude points within North America.
+We will use **SpacePort America** for this, represented by coordinates
+32.988528, -106.975056 (32°59'18.7"N 106°58'30.2"W).
 
 .. jupyter-execute::
 
@@ -173,7 +191,7 @@ hourly updates. It is generally best for day-of-launch weather assessment and
 rapidly changing local conditions.
 
 RocketPy supports HRRR through a dedicated THREDDS shortcut.
-Like NAM and RAP, HRRR is a regional model over North America, so you need to
+Like RAP, HRRR is a regional model over North America, so you need to
 specify latitude and longitude points within its coverage area. The same
 SpacePort America coordinates used above will be reused here.
 
@@ -212,9 +230,17 @@ The following models are accepted:
 Let's see how to use Windy's data in RocketPy. First, we will set the location
 to EuRoC's launch area in Portugal.
 
+.. note::
 
-.. jupyter-execute::
+    These examples require access to Windy's forecast service. If the service is
+    unavailable, try another forecast source such as :ref:`open_meteo`.
 
+.. code-block:: python
+
+    from datetime import datetime, timedelta
+    from rocketpy import Environment
+
+    tomorrow = datetime.now() + timedelta(days=1)
     env_windy = Environment(
         date=tomorrow,
         latitude=39.3897,
@@ -231,7 +257,7 @@ you need reliable synoptic-scale forecasts several days ahead.
 
 We can use the ``ECMWF`` model from Windy.com. 
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_windy.set_atmospheric_model(type="Windy", file="ECMWF")
     env_windy_ecmwf = env_windy
@@ -255,7 +281,7 @@ models when assessing forecast uncertainty.
 The ``GFS`` model is also available on Windy.com. This is the same model as
 described in the :ref:`global-forecast-system` section.
 
-.. jupyter-execute::
+.. code-block:: python
     
     env_windy.set_atmospheric_model(type="Windy", file="GFS")
     env_windy_gfs = env_windy
@@ -271,7 +297,7 @@ wind and temperature trends against GFS or ECMWF.
 
 The ICON model is a global weather forecasting model already available on Windy.com.
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_windy.set_atmospheric_model(type="Windy", file="ICON")
     env_windy_icon = env_windy

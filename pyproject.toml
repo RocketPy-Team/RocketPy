@@ -1,6 +1,6 @@
 [project]
 name = "rocketpy"
-version = "1.13.0"
+version = "1.14.0"
 description="Advanced 6-DOF trajectory simulation for High-Power Rocketry."
 dynamic = ["dependencies"]
 readme = "README.md"
@@ -68,7 +68,7 @@ monte-carlo = [
     "multiprocess>=0.70",
     "statsmodels",
     "prettytable",
-    "contextily>=1.0.0; python_version < '3.14'",
+    "contextily>=1.0.0",
 ]
 
 animation = [
@@ -77,7 +77,16 @@ animation = [
     "imageio-ffmpeg>=0.5"
 ]
 
-all = ["rocketpy[env-analysis]", "rocketpy[monte-carlo]", "rocketpy[animation]"]
+maps = [
+    "folium>=0.14",
+]
+
+all = [
+    "rocketpy[env-analysis]",
+    "rocketpy[monte-carlo]",
+    "rocketpy[animation]",
+    "rocketpy[maps]",
+]
 
 
 [tool.coverage.report]

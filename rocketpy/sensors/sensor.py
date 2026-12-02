@@ -58,7 +58,7 @@ class Sensor(ABC):
         random_walk_density=0,
         random_walk_variance=1,
         constant_bias=0,
-        operating_temperature=25,
+        operating_temperature=298.15,
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Sensor",
@@ -112,20 +112,34 @@ class Sensor(ABC):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Default is None, meaning the noise is
-            seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
         None
 
+        Raises
+        ------
+        TypeError
+            If ``seed`` is a random generator object.
+
         See Also
         --------
         TODO link to documentation on noise model
         """
+        if isinstance(
+            seed, (np.random.Generator, np.random.BitGenerator, np.random.RandomState)
+        ):
+            raise TypeError(
+                "A sensor seed must be an int, a list of ints or a numpy "
+                "SeedSequence. Random generator objects are not accepted because "
+                "they cannot be saved."
+            )
         warnings.warn(
             "The Sensor class (and all its subclasses) is still under "
             "experimental development. Some features may be changed in future "
@@ -151,11 +165,7 @@ class Sensor(ABC):
         self._random_walk_drift = 0
         self.normal_vector = Vector([0, 0, 0])
 
-        # Per-instance RNG, seeded deterministically when a seed is given, so
-        # the measurement noise is reproducible and independent of the
-        # process-global NumPy RNG (and therefore safe under parallel or
-        # forked evaluation). seed=None keeps the noise random but still
-        # drawn from this instance's generator.
+        # Each sensor draws its noise from its own generator
         self._seed = seed
         self._rng = np.random.default_rng(seed)
 
@@ -357,7 +367,7 @@ class InertialSensor(Sensor):
         temperature drift.
     """
 
-    def __init__(  # pylint: disable=too-many-arguments
+    def __init__(
         self,
         sampling_rate,
         orientation=(0, 0, 0),
@@ -460,11 +470,12 @@ class InertialSensor(Sensor):
             no cross-axis sensitivity is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Default is None, meaning the noise is
-            seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -678,7 +689,7 @@ class ScalarSensor(Sensor):
         random_walk_density=0,
         random_walk_variance=1,
         constant_bias=0,
-        operating_temperature=25,
+        operating_temperature=298.15,
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Sensor",
@@ -732,11 +743,12 @@ class ScalarSensor(Sensor):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Default is None, meaning the noise is
-            seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
