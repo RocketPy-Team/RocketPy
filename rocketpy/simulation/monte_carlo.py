@@ -79,6 +79,25 @@ def _study_seed(random_seed):
     return int(random_seed)
 
 
+def _in_simulation_order(rows):
+    """``rows`` by simulation index when every row records one: parallel
+    workers write them as they finish. Otherwise in the order given."""
+    if isinstance(rows, list) and all(
+        isinstance(row, dict)
+        and isinstance(row.get(_SIMULATION_INDEX_KEY), int)
+        and not isinstance(row.get(_SIMULATION_INDEX_KEY), bool)
+        for row in rows
+    ):
+        return sorted(rows, key=lambda row: row[_SIMULATION_INDEX_KEY])
+    return rows
+
+
+def _bootstrap_seed(study_seed):
+    """32-bit seed, as SciPy requires, spawned off the study seed so no
+    simulation's ``[seed, index]`` stream shares it."""
+    return int(np.random.SeedSequence(study_seed, spawn_key=(0,)).generate_state(1)[0])
+
+
 def _checkpoint_rows(path):
     """Read validated checkpoint metadata without retaining physical results."""
     rows = []
@@ -249,9 +268,11 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         A dictionary whose keys are the names of the additional
         exported variables and the values are callback functions.
     inputs_log : list
-        List of dictionaries with the inputs used in each simulation.
+        List of dictionaries with the inputs used in each simulation, in
+        simulation order when every row records its index.
     outputs_log : list
-        List of dictionaries with the outputs of each simulation.
+        List of dictionaries with the outputs of each simulation, in
+        simulation order when every row records its index.
     errors_log : list
         List of dictionaries with the errors of each simulation.
     num_of_loaded_sims : int
@@ -278,6 +299,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         The total CPU time spent running the simulation, excluding the time
         spent waiting for I/O operations or other processes to complete.
     """
+
+    # Settled by simulate. None until then, so that a class overriding simulate
+    # can still run simulate_convergence.
+    __study_seed = None
 
     def __init__(
         self,
@@ -980,6 +1005,11 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         random_seed : int, optional
             Non-negative study seed passed to every batch. If omitted, an existing
             study keeps its recorded seed; a new study generates and prints one.
+            The bootstrap behind each width is seeded from it too, so the same
+            study run again with the same seed stops after the same batch,
+            in parallel or not. Runs with the same seed draw a common prefix of
+            one stream of samples; where the study stops can still depend on
+            ``batch_size``.
 
         Returns
         -------
@@ -987,6 +1017,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             History of confidence interval widths, one value per batch of simulations.
             The last element corresponds to the width when the simulation stopped for
             either meeting the tolerance or reaching the maximum number of simulations.
+            Empty, with a warning, when the logs already hold at least
+            ``max_simulations`` rows: nothing runs and ``random_seed`` is not
+            compared with the seed they record, so reproducing a study needs a
+            fresh ``filename``.
         """
 
         # Validate inputs up-front. Without this, a non-positive batch_size makes
@@ -1009,8 +1043,18 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 "'target_confidence' must be between 0 and 1 (exclusive), got "
                 f"{target_confidence!r}."
             )
+        # Here as well as in simulate, which a finished study never reaches.
+        if random_seed is not None:
+            _study_seed(random_seed)
 
         self.import_outputs(self.filename.with_suffix(".outputs.txt"))
+        if self.num_of_loaded_sims >= max_simulations:
+            warnings.warn(
+                f"The logs already hold {self.num_of_loaded_sims} simulations, at "
+                f"least max_simulations={max_simulations}, so nothing was run and "
+                "no confidence interval width was computed.",
+                stacklevel=2,
+            )
         confidence_interval_history = []
 
         while self.num_of_loaded_sims < max_simulations:
@@ -1025,11 +1069,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 random_seed=random_seed,
             )
 
-            self.import_outputs(self.filename.with_suffix(".outputs.txt"))
-
             ci = self.estimate_confidence_interval(
                 attribute=target_attribute,
                 confidence_level=target_confidence,
+                random_state=_bootstrap_seed(self.__study_seed),
             )
 
             width = float(ci.high - ci.low)
@@ -1516,24 +1559,26 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
     def set_inputs_log(self):
         """
         Sets inputs_log from a file into an attribute for easy access.
-        Supports .txt (JSONL), .csv, and .json file formats.
+        Supports .txt (JSONL), .csv, and .json file formats. When every row
+        records a simulation index, the rows are sorted by it.
 
         Returns
         -------
         None
         """
-        self.inputs_log = self._read_log_file(self.input_file)
+        self.inputs_log = _in_simulation_order(self._read_log_file(self.input_file))
 
     def set_outputs_log(self):
         """
         Sets outputs_log from a file into an attribute for easy access.
-        Supports .txt (JSONL), .csv, and .json file formats.
+        Supports .txt (JSONL), .csv, and .json file formats. When every row
+        records a simulation index, the rows are sorted by it.
 
         Returns
         -------
         None
         """
-        self.outputs_log = self._read_log_file(self.output_file)
+        self.outputs_log = _in_simulation_order(self._read_log_file(self.output_file))
 
     def set_errors_log(self):
         """
