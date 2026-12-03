@@ -14,6 +14,7 @@ from rocketpy.rocket.multistage import (
     after_burnout,
     at_altitude,
     at_apogee,
+    at_time,
 )
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import Mission
@@ -1531,3 +1532,122 @@ def test_mission_timeline_includes_apogee_for_an_apogee_terminated_flight(
     assert carrier_flight.solution[-1][6] <= 0  # already at/past apogee by the end
     event_names = [name for _, name in mission.timeline]
     assert f"apogee:{carrier_flight.name}" in event_names
+
+
+def _carrier_with_two_deployables(ejection_a, ejection_b):
+    """The single carrier stage of _single_stage_with_deployable_vehicle,
+    with two payloads aboard, each ejecting on its own Event.
+    """
+    vehicle, stage, _ = _single_stage_with_deployable_vehicle()
+    vehicle.deployables.clear()
+    for name, ejection in (("payload_a", ejection_a), ("payload_b", ejection_b)):
+        vehicle.add_deployable(
+            name=name,
+            mass=0.5,
+            inertia=(0.001, 0.001, 0.0001),
+            position=1.0,
+            free_rocket=Rocket(
+                radius=0.02,
+                mass=0.5,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            ejection=ejection,
+        )
+    return vehicle, stage
+
+
+def _mission(vehicle, environment):
+    return Mission(
+        vehicle=vehicle,
+        environment=environment,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        max_time=20,
+    )
+
+
+def test_an_ejection_that_fires_first_beats_a_pending_separation(
+    example_plain_env,
+):
+    # The payload rides the sustainer, but its ejection condition comes true
+    # during the stack's climb, before the booster separates: it leaves the
+    # full stack there, not after the separation.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=1.5,
+        stage=sustainer,
+        free_rocket=Rocket(
+            radius=0.02,
+            mass=0.2,
+            inertia=(0.001, 0.001, 0.0001),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.0,
+        ),
+        ejection=at_altitude(5.0),
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ejection:payload"] < event_times["separation:booster"]
+    stack_flight = mission.flights["payload"][0]
+    assert stack_flight is mission.flights["booster"][0]
+    assert stack_flight.t_final == pytest.approx(event_times["ejection:payload"])
+    final_height = stack_flight.solution[-1][3] - example_plain_env.elevation
+    assert final_height == pytest.approx(5.0, abs=1e-6)
+    # The stack, the stack without the payload, then the booster alone.
+    assert len(mission.flights["booster"]) == 3
+
+
+def test_two_deployables_eject_on_their_own_events_in_order(example_plain_env):
+    vehicle, _ = _carrier_with_two_deployables(at_altitude(10.0), at_apogee())
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ejection:payload_a"] < event_times["ejection:payload_b"]
+    carrier_flights = mission.flights["carrier"]
+    # carrier+payload_a+payload_b, carrier+payload_b, carrier alone.
+    assert len(carrier_flights) == 3
+    assert carrier_flights[1] is mission.flights["payload_b"][1]
+    assert event_times["ejection:payload_b"] == pytest.approx(
+        carrier_flights[1].apogee_time
+    )
+
+
+def test_deployables_whose_events_fire_together_eject_at_the_same_instant(
+    example_plain_env,
+):
+    vehicle, _ = _carrier_with_two_deployables(at_time(2.0), at_time(2.0))
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ejection:payload_a"] == pytest.approx(2.0, abs=1e-9)
+    assert event_times["ejection:payload_b"] == pytest.approx(2.0, abs=1e-9)
+    # No zero-length flight of the carrier with payload_b alone aboard.
+    assert len(mission.flights["carrier"]) == 2
+    assert len(mission.all_flights) == 4
+    # Both payloads leave from the same state.
+    payload_a_start = mission.flights["payload_a"][1].solution[0]
+    payload_b_start = mission.flights["payload_b"][1].solution[0]
+    assert payload_a_start[0] == payload_b_start[0]
+    assert payload_a_start[3] == pytest.approx(payload_b_start[3])
+
+
+def test_mission_raises_naming_every_event_that_never_fired(example_plain_env):
+    vehicle, _ = _carrier_with_two_deployables(
+        at_altitude(1.0e6), at_altitude(2.0e6)
+    )
+
+    with pytest.raises(ValueError, match="payload_a.*payload_b.*never"):
+        _mission(vehicle, example_plain_env)
