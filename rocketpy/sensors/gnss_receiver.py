@@ -3,8 +3,9 @@ import math
 from rocketpy.tools import inverted_haversine
 
 from ..mathutils.vector_matrix import Matrix, Vector
+from ..plots.sensors_plots import _GnssReceiverPlots
 from ..prints.sensors_prints import _GnssReceiverPrints
-from .sensor import ScalarSensor, SeedLike
+from .sensor import ScalarSensor
 
 
 class GnssReceiver(ScalarSensor):
@@ -31,6 +32,9 @@ class GnssReceiver(ScalarSensor):
     """
 
     units = "°, m"
+    channels = [("latitude", "°"), ("longitude", "°"), ("altitude", "m")]
+
+    _reads_state_derivative = False
 
     def __init__(
         self,
@@ -38,7 +42,7 @@ class GnssReceiver(ScalarSensor):
         position_accuracy=0,
         altitude_accuracy=0,
         name="GnssReceiver",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """Initialize the Gnss Receiver sensor.
 
@@ -54,20 +58,19 @@ class GnssReceiver(ScalarSensor):
             position in meters. Default is 0.
         name : str
             The name of the sensor. Default is "GnssReceiver".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Only seeds that describe a stream are
-            taken: live ``Generator``, ``BitGenerator`` and ``RandomState``
-            objects are rejected, because their state advances as noise is
-            drawn and so cannot be represented in ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
         """
         super().__init__(sampling_rate=sampling_rate, name=name, seed=seed)
         self.position_accuracy = position_accuracy
         self.altitude_accuracy = altitude_accuracy
 
         self.prints = _GnssReceiverPrints(self)
+        self.plots = _GnssReceiverPlots(self)
 
     def measure(self, time, **kwargs):
         """Measure the position of the rocket in latitude, longitude and
@@ -82,8 +85,9 @@ class GnssReceiver(ScalarSensor):
 
             - u : np.array
                 State vector of the rocket.
-            - u_dot : np.array
-                Derivative of the state vector of the rocket.
+            - u_dot : np.array or None
+                Derivative of the state vector of the rocket. Not read by this
+                sensor, and ``None`` during a flight.
             - relative_position : np.array
                 Position of the sensor relative to the rocket center of mass.
             - environment : Environment

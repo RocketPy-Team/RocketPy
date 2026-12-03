@@ -17,6 +17,8 @@ import re
 import time
 import warnings
 from bisect import bisect_left
+from copy import deepcopy
+from numbers import Real
 
 import dill
 import matplotlib.pyplot as plt
@@ -178,6 +180,18 @@ def find_roots_cubic_function(a, b, c, d):
         Note that the roots may be complex numbers. The roots are ordered
         in the tuple as x1, x2, x3.
 
+        Always three values, so that a caller can unpack them without checking
+        the shape of the function first. When the function is not really cubic
+        (``a`` is zero, so it is a quadratic, a line, or a constant), the
+        positions with no root to report hold ``nan``.
+
+    Notes
+    -----
+    A cubic Hermite fit over a step where the quantity changes at a constant
+    rate, a rocket descending at its terminal speed for example, has no cubic
+    term at all. The degenerate cases below are the ordinary way that shows up,
+    not an error.
+
     References
     ----------
     - Cardano's method: https://en.wikipedia.org/wiki/Cubic_function#Cardano's_method
@@ -197,10 +211,47 @@ def find_roots_cubic_function(a, b, c, d):
     number.
     >>> x1.real, x2.real, x3.real
     (-1.0, 3.0, 1.0)
+
+    A straight line only has one root, so the other two are ``nan``:
+    >>> x1, x2, x3 = find_roots_cubic_function(0, 0, 2, -4)
+    >>> x1.real
+    2.0
     """
+    no_root = complex(float("nan"), float("nan"))
+
+    if a == 0:
+        # Not a cubic. Fall back to the quadratic, linear or constant case.
+        if b == 0:
+            if c == 0:
+                return no_root, no_root, no_root
+            return complex(-d / c), no_root, no_root
+        # The textbook formula subtracts two nearly equal numbers when b is
+        # tiny next to c, which ruins the root near -d / c. Adding terms of
+        # the same sign instead keeps both roots accurate.
+        discriminant = complex(c**2 - 4 * b * d) ** 0.5
+        if c * discriminant.real >= 0:
+            q = -(c + discriminant) / 2
+        else:
+            q = -(c - discriminant) / 2
+        if q == 0:
+            # c and d are both zero: b * x**2 has a double root at zero
+            return complex(0), complex(0), no_root
+        return q / b, d / q, no_root
+
     delta_0 = b**2 - 3 * a * c
     delta_1 = 2 * b**3 - 9 * a * b * c + 27 * d * a**2
-    c1 = ((delta_1 + (delta_1**2 - 4 * delta_0**3) ** (0.5)) / 2) ** (1 / 3)
+
+    if delta_0 == 0 and delta_1 == 0:
+        # The cubic is a perfect cube, so all three roots sit at the same place.
+        triple_root = complex(-b / (3 * a))
+        return triple_root, triple_root, triple_root
+
+    root_term = (delta_1**2 - 4 * delta_0**3) ** 0.5
+    c1 = ((delta_1 + root_term) / 2) ** (1 / 3)
+    if c1 == 0:
+        # The two terms cancelled. The other sign of the square root gives a
+        # usable cube root, and either one solves the same cubic.
+        c1 = ((delta_1 - root_term) / 2) ** (1 / 3)
 
     c2_0 = c1
     x1 = -(1 / (3 * a)) * (b + c2_0 + delta_0 / c2_0)
@@ -444,6 +495,47 @@ def inverted_haversine(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
     lon1_deg = np.rad2deg(lon1_rad)
 
     return lat1_deg, lon1_deg
+
+
+def inverted_haversine_array(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
+    """Array-capable inverse haversine. Identical to :func:`inverted_haversine`
+    but uses numpy ufuncs so ``distance`` and ``bearing`` may be numpy arrays.
+
+    Parameters
+    ----------
+    lat0 : float
+        Origin latitude coordinate, in degrees.
+    lon0 : float
+        Origin longitude coordinate, in degrees.
+    distance : float or np.ndarray
+        Distance from the origin point, in meters.
+    bearing : float or np.ndarray
+        Azimuth (or bearing compass) from the origin point, in degrees.
+    earth_radius : float, optional
+        Earth radius, in meters. Default value is 6.3781e6.
+
+    Returns
+    -------
+    lat1 : float or np.ndarray
+        New latitude coordinate(s), in degrees.
+    lon1 : float or np.ndarray
+        New longitude coordinate(s), in degrees.
+    """
+    lat0_rad = np.deg2rad(lat0)
+    lon0_rad = np.deg2rad(lon0)
+    bearing_rad = np.deg2rad(bearing)
+
+    lat1_rad = np.arcsin(
+        np.sin(lat0_rad) * np.cos(distance / earth_radius)
+        + np.cos(lat0_rad) * np.sin(distance / earth_radius) * np.cos(bearing_rad)
+    )
+
+    lon1_rad = lon0_rad + np.arctan2(
+        np.sin(bearing_rad) * np.sin(distance / earth_radius) * np.cos(lat0_rad),
+        np.cos(distance / earth_radius) - np.sin(lat0_rad) * np.sin(lat1_rad),
+    )
+
+    return np.rad2deg(lat1_rad), np.rad2deg(lon1_rad)
 
 
 def mercator_to_wgs84(x, y, earth_radius=6.3781e6):
@@ -1203,7 +1295,7 @@ def exponential_backoff(max_attempts, base_delay=1, max_delay=60):
             for i in range(max_attempts):
                 try:
                     return func(*args, **kwargs)
-                # pylint: disable=broad-except
+                # pylint: disable-next=broad-exception-caught
                 except Exception as e:  # pragma: no cover
                     if i == max_attempts - 1:
                         raise e from None
@@ -1240,6 +1332,38 @@ def parallel_axis_theorem_from_com(com_inertia_moment, mass, distance):
     https://en.wikipedia.org/wiki/Parallel_axis_theorem
     """
     return com_inertia_moment + mass * distance**2
+
+
+def point_around(position, angular_position, radius, csys=1):
+    """Find the point placed around the rocket's axis.
+
+    This is where a fin, a rail button or an effector sits when it is given by
+    its position along the rocket, its distance from the rocket's axis and its
+    angle around the rocket.
+
+    Parameters
+    ----------
+    position : float
+        Position of the point along the rocket's axis, in meters, in the
+        rocket's user coordinate system.
+    angular_position : float
+        Angle of the point around the rocket's axis, in degrees, measured
+        from the y axis. See :ref:`Angular Position Inputs <angular_position>`.
+    radius : float
+        Distance from the rocket's axis to the point, in meters.
+    csys : int, optional
+        Orientation of the rocket's coordinate system: ``1`` for
+        ``"tail_to_nose"`` and ``-1`` for ``"nose_to_tail"``. The x coordinate
+        changes sign with it, the y coordinate does not. Default is ``1``.
+
+    Returns
+    -------
+    tuple of float
+        The ``(x, y, z)`` coordinates of the point, in meters, in the rocket's
+        user coordinate system.
+    """
+    angle = math.radians(angular_position)
+    return (-radius * math.sin(angle) * csys, radius * math.cos(angle), position)
 
 
 # Flight
@@ -1477,6 +1601,98 @@ def find_obj_from_hash(obj, hash_, depth_limit=None):
             stack.extend((item, current_depth + 1) for item in current_obj)
 
     return None
+
+
+# Name boundaries in a CamelCase name: "AirBrakes" -> "Air_Brakes",
+# "TVCGimbal" -> "TVC_Gimbal"
+_LOWER_TO_UPPER = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_ACRONYM_END = re.compile(r"(?<=[A-Z])(?=[A-Z][a-z])")
+_NOT_ALPHANUMERIC = re.compile(r"[^0-9a-zA-Z]+")
+
+
+def snake_case_key(name):
+    """Return ``name`` in snake_case, as the control inputs of a controllable,
+    the readings of a sensor and the records of an event are named:
+    ``"Canards"`` gives
+    ``canards``, ``"AirBrakes"`` gives ``air_brakes``, ``"Nose IMU"`` gives
+    ``nose_imu`` and ``"calisto_nose_cone"`` stays as it is.
+
+    Parameters
+    ----------
+    name : str
+        The name of the controllable, sensor or event.
+
+    Returns
+    -------
+    str
+    """
+    text = _ACRONYM_END.sub("_", _LOWER_TO_UPPER.sub("_", str(name)))
+    key = _NOT_ALPHANUMERIC.sub("_", text).strip("_").lower()
+    if not key:
+        key = "controllable"
+    if key[0].isdigit():
+        key = f"controllable_{key}"
+    return key
+
+
+def unique_names(names):
+    """Return ``names`` with repeats numbered from 2, so that no two give the
+    same name in snake_case: ``["Event", "Event"]`` gives ``["Event", "Event
+    2"]``."""
+    used = set()
+    unique = []
+    for name in names:
+        candidate, number = name, 1
+        while snake_case_key(candidate) in used:
+            number += 1
+            candidate = f"{name} {number}"
+        used.add(snake_case_key(candidate))
+        unique.append(candidate)
+    return unique
+
+
+def history_function(points, name):
+    """Return a sampled history as a Function of time that holds each value
+    until the next sample.
+
+    Parameters
+    ----------
+    points : sequence of (float, float)
+        ``(time, value)`` pairs, in time order. A later pair at the same time
+        replaces an earlier one, since it is what held from that time on.
+    name : str
+        Name of the value, for the Function's output.
+
+    Returns
+    -------
+    Function
+    """
+    # Imported here: the function module imports this one
+    # pylint: disable-next=import-outside-toplevel,cyclic-import
+    from rocketpy.mathutils.function import Function
+
+    held = {}
+    for t, value in points:
+        held[float(t)] = float(value)
+    return Function(
+        [[t, value] for t, value in held.items()],
+        inputs="Time (s)",
+        outputs=name,
+        interpolation="previous",
+        extrapolation="constant",
+    )
+
+
+def copied_value(value):
+    """Return a number as it is and anything else as a copy, so a later change
+    to the object does not change the value kept. An object that cannot be
+    copied is returned as it is."""
+    if isinstance(value, Real):
+        return value
+    try:
+        return deepcopy(value)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return value
 
 
 def _seed_sequence_from(seed):

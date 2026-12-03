@@ -1,36 +1,11 @@
 """Defines the StochasticParachute class."""
 
+import warnings
+
+from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.rocket import Parachute
-from rocketpy.rocket.parachute import _is_a_height_trigger
 
 from .stochastic_model import StochasticModel, _sampler_seed
-
-
-def _is_a_trigger(member):
-    """One of the forms ``Parachute`` accepts, and no more.
-
-    The numeric forms defer to ``Parachute``'s own predicate instead of
-    restating it. Both were written out separately before and drifted: this one
-    kept ``(int, float)`` while ``Parachute`` widened to ``numbers.Real``, so a
-    ``numpy.int64`` height was refused here even though the ``Parachute`` it
-    would have built accepts it. Calling the same function is what keeps the
-    promise that what this accepts is what a parachute accepts.
-
-    That applies to the delay of a ``("time", t_deploy)`` trigger too, so a
-    string is refused rather than quietly coerced by ``float()``.
-    """
-    if callable(member):
-        return True
-    if isinstance(member, str):
-        return member.lower() == "apogee"
-    if (
-        isinstance(member, (tuple, list))
-        and len(member) == 2
-        and isinstance(member[0], str)
-        and member[0].lower() == "time"
-    ):
-        return bool(_is_a_height_trigger(member[1]) and member[1] >= 0)
-    return _is_a_height_trigger(member)
 
 
 class StochasticParachute(StochasticModel):
@@ -53,9 +28,6 @@ class StochasticParachute(StochasticModel):
         Sampling rate of the parachute in seconds.
     lag : tuple, list, int, float
         Lag of the parachute in seconds.
-    noise : list[tuple]
-        List of tuples in the form of (mean, standard deviation,
-        time-correlation).
     name : list[str]
         List with the name of the parachute object. This cannot be randomized.
     radius : tuple, list, int, float
@@ -104,8 +76,12 @@ class StochasticParachute(StochasticModel):
             the lag will not assume negative values based on its mean and
             standard deviation.
         noise : list
-            List of tuples in the form of (mean, standard deviation,
-            time-correlation).
+            Deprecated, will be removed in v1.16. A list of tuples in the form
+            of (mean, standard deviation, time-correlation), one of which is
+            picked for each parachute that is created. A warning is raised
+            when it is given. To trigger a parachute from a measurement with
+            noise, add a Sensor such as a :class:`rocketpy.Barometer` to the
+            rocket.
         radius : tuple, list, int, float
             Radius of the parachute in meters.
         drag_coefficient : tuple, list, int, float
@@ -130,6 +106,14 @@ class StochasticParachute(StochasticModel):
 
         self._validate_trigger(trigger)
         self._validate_noise(noise)
+        if noise is not None:
+            warnings.warn(
+                "The `noise` parameter on StochasticParachute is deprecated and "
+                "will be removed in v1.16. Use a Sensor (e.g. a Barometer) with "
+                "built-in noise instead.",
+                FutureWarning,
+                stacklevel=2,
+            )
         super().__init__(
             parachute,
             cd_s=cd_s,
@@ -165,19 +149,21 @@ class StochasticParachute(StochasticModel):
         if trigger is None:
             return
 
-        valid = (
-            isinstance(trigger, list)
-            and bool(trigger)
-            and all(_is_a_trigger(member) for member in trigger)
+        error_msg = (
+            "`trigger` must be a non-empty list whose members are "
+            "callables, the string 'apogee', heights, or ('time', t_deploy)"
         )
-        # Raised rather than asserted: `python -O` strips an assert, and this
-        # is the only thing standing between a bad trigger and a Parachute
-        # that either refuses it much later or reads True as a height of 1.
-        if not valid:
-            raise AssertionError(
-                "`trigger` must be a non-empty list whose members are "
-                "callables, the string 'apogee', heights, or ('time', t_deploy)"
-            )
+        if not isinstance(trigger, list):
+            raise StochasticTypeError(error_msg)
+        if not trigger:
+            raise StochasticValueError(error_msg)
+        # Parachute decides what a valid trigger is. Each simulation draws one
+        # member, so a bad one would otherwise fail only when it is drawn.
+        for member in trigger:
+            try:
+                Parachute(self.parachute.name, 1.0, member, 100)
+            except ValueError as error:
+                raise StochasticTypeError(f"{error_msg}. {error}") from error
 
     def _validate_noise(self, noise):
         """Validates the noise input. If the noise input argument is not
@@ -189,7 +175,7 @@ class StochasticParachute(StochasticModel):
                 isinstance(noise, list)
                 and all(isinstance(member, tuple) for member in noise)
             ):
-                raise AssertionError(
+                raise StochasticTypeError(
                     "`noise` must be a list of tuples in the form of "
                     "(mean, standard deviation, time-correlation)"
                 )
@@ -207,11 +193,20 @@ class StochasticParachute(StochasticModel):
         # Tie pressure noise into the Monte Carlo seed tree when one is set.
         # Key by parachute name so drogue and main on the same rocket do not
         # share one noise stream.
+        noise_seed = None
         if self._seed is not None:
-            generated_dict["seed"] = _sampler_seed(
+            # Cut to 63 bits: the seed is recorded in the inputs, and pandas
+            # reads JSON integers as int64.
+            noise_seed = _sampler_seed(
                 self._seed, ("pressure_noise", generated_dict["name"])
-            )
-            # Recorded after the seed is in, or the inputs describe a parachute
-            # with noise nobody can reproduce.
-            self._record_draw(generated_dict)
-        return Parachute(**generated_dict)
+            ) & (2**63 - 1)
+            # Recorded with the seed, or the inputs describe a parachute with
+            # noise nobody can reproduce. Rebuild it with Parachute.from_dict.
+            self._record_draw({**generated_dict, "seed": noise_seed})
+        with warnings.catch_warnings():
+            # The noise was already warned about, when it was first given
+            warnings.simplefilter("ignore", FutureWarning)
+            parachute = Parachute(**generated_dict)
+        if noise_seed is not None:
+            parachute._set_noise_seed(noise_seed)
+        return parachute

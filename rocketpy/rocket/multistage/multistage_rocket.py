@@ -1,5 +1,6 @@
 """The launch vehicle that stacks stages and carries deployables."""
 
+import os
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
@@ -577,33 +578,66 @@ class MultiStageRocket:
                 fontsize=8,
             )
 
-    def draw(self, vis_args=None, plane="xz", *, filename=None):
+    def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draw the stacked vehicle: every stage's aerodynamic surfaces,
         combined exactly as flight_rocket() would compose them for a
         flight with every stage and deployable attached, with each
         stage's own span and each deployable's own position marked and
-        labeled on top of the rocket's silhouette. See
-        :meth:`Rocket.plots.draw` for the "at least one aerodynamic
-        surface" requirement (on at least one stage).
+        labeled on top of the rocket's silhouette.
+
+        Accepts the same ``vis_args``, ``plane`` and ``filename`` as
+        :meth:`Rocket.plots.draw <rocketpy.plots.rocket_plots._RocketPlots.draw>`:
+        ``plane`` is ``"xz"`` (or ``"yaw"``), ``"yz"`` (or ``"pitch"``) or
+        ``None``, which draws ``"xz"`` for an axisymmetric stack and both
+        planes, one figure each, otherwise. At least one stage must have an
+        aerodynamic surface.
         """
+        plane = {"pitch": "yz", "yaw": "xz"}.get(plane, plane)
+        if plane not in (None, "xz", "yz"):
+            raise ValueError(
+                "The plane must be 'xz' (or 'yaw') or 'yz' (or 'pitch'), "
+                f"got {plane!r}."
+            )
         stack = self.flight_rocket(
             active_stages=tuple(self.stages),
             carried_deployables=tuple(self.deployables),
         )
-        ax = stack.plots.draw(vis_args, plane, return_axes=True)
-        effective_vis_args = vis_args if vis_args is not None else _default_vis_args()
-        self._draw_other_stages_motors(ax, effective_vis_args)
+        if not stack.aerodynamic_surfaces:
+            raise ValueError(
+                "At least one stage must have an aerodynamic surface to be drawn."
+            )
+        if vis_args is None:
+            vis_args = _default_vis_args()
+
+        if plane is not None:
+            planes = [plane]
+        elif stack.is_axisymmetric:
+            planes = ["xz"]
+        else:
+            planes = ["xz", "yz"]
 
         stage_spans, deployable_positions = self._stage_and_deployable_positions(
             self.stages, self.deployables
         )
+        for draw_plane in planes:
+            _, ax = plt.subplots(figsize=(8, 6), facecolor=vis_args["background"])
+            stack.plots._draw_on_plane(ax, vis_args, draw_plane)
+            self._annotate_stack(ax, stack, vis_args, stage_spans, deployable_positions)
+            plt.tight_layout()
+            show_or_save_plot(_plane_filename(filename, draw_plane, planes))
+
+    def _annotate_stack(self, ax, stack, vis_args, stage_spans, deployable_positions):
+        """Add what the composed Rocket's own drawing cannot show: the
+        inert upper-stage motors, each stage's span and each deployable's
+        position."""
+        self._draw_other_stages_motors(ax, vis_args)
         self._remove_cross_stage_tube_lines(stage_spans, ax)
-        self._draw_stage_spans(stage_spans, ax, stack.radius, effective_vis_args)
+        self._draw_stage_spans(stage_spans, ax, stack.radius, vis_args)
         self._draw_deployable_markers(deployable_positions, ax, stack.radius)
 
         # The stage/deployable labels above are centered on their own
         # point and can extend past whatever xlim the underlying
-        # Rocket.plots.draw() auto-computed from the drawn geometry alone
+        # Rocket drawing auto-computed from the drawn geometry alone
         # (text extents aren't included in that autoscale) - widen it so
         # labels near either end aren't clipped by the axes edge.
         annotated_x = [
@@ -617,4 +651,12 @@ class MultiStageRocket:
             margin = 0.12 * (xmax - xmin)
             ax.set_xlim(xmin - margin, xmax + margin)
 
-        show_or_save_plot(filename)
+
+def _plane_filename(filename, plane, planes):
+    """``filename`` with ``_<plane>`` inserted before its extension when
+    more than one plane is drawn, so each figure is saved to its own file
+    (the same naming as Rocket.plots.draw())."""
+    if filename is None or len(planes) == 1:
+        return filename
+    root, ext = os.path.splitext(filename)
+    return f"{root}_{plane}{ext}"

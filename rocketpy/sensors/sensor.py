@@ -1,55 +1,15 @@
 import json
 import logging
-import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from copy import deepcopy
 
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 
+from ..simulation.events.event import Event
+
 logger = logging.getLogger(__name__)
-
-# The seed kinds that describe a stream, and so survive a to_dict() round trip.
-# Named once because every concrete sensor repeats it in its signature; it is a
-# union, so help() and inspect.signature() still show the members in full.
-SeedLike = int | np.integer | Sequence[int] | np.ndarray | np.random.SeedSequence
-
-
-def _is_int_array_like(value):
-    """Whether ``value`` is an int or a flat sequence of ints.
-
-    This is the half of ``numpy.random.default_rng``'s seed contract that
-    ``RocketPyEncoder`` can write out: integers keep their value across a JSON
-    round trip, so a seed read back names the same stream it named before.
-
-    Flat, because that is all ``SeedSequence`` takes as entropy: a nested
-    sequence raises ``TypeError`` and a multi-dimensional array ``ValueError``,
-    neither of them naming the seed. Older NumPy let some of those through,
-    and RocketPy pins no upper bound, so they are refused here to keep one
-    answer across versions.
-    """
-    if isinstance(value, (int, np.integer)):
-        return True
-    if isinstance(value, np.ndarray):
-        return np.issubdtype(value.dtype, np.integer) and value.ndim <= 1
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return all(isinstance(item, (int, np.integer)) for item in value)
-    return False
-
-
-def _is_seed_descriptor(seed):
-    """Whether ``seed`` describes a random stream rather than being one.
-
-    ``SeedSequence`` counts because it is defined by its entropy and spawn key,
-    and #1124 taught ``RocketPyEncoder`` to serialize it, so it still names the
-    same stream after a round trip.
-    """
-    return (
-        seed is None
-        or isinstance(seed, np.random.SeedSequence)
-        or _is_int_array_like(seed)
-    )
 
 
 # pylint: disable=too-many-statements
@@ -90,6 +50,12 @@ class Sensor(ABC):
         temperature drift.
     """
 
+    # Whether ``measure`` reads ``u_dot``, the derivative of the state with
+    # respect to time. Working it out takes an evaluation of the equations of
+    # motion at every reading, so a sensor that never reads it sets this to
+    # ``False`` and is given ``u_dot=None`` during a flight.
+    _reads_state_derivative = True
+
     def __init__(
         self,
         sampling_rate,
@@ -104,7 +70,7 @@ class Sensor(ABC):
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Sensor",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -154,17 +120,12 @@ class Sensor(ABC):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. A ``numpy.random.SeedSequence`` is
-            also accepted and round trips through ``RocketPyEncoder``. Only
-            seeds that describe a stream are taken: the live ``Generator``,
-            ``BitGenerator`` and ``RandomState`` objects that
-            ``numpy.random.default_rng`` also accepts are rejected here,
-            because their state advances as noise is drawn and so cannot be
-            represented in the dictionary returned by ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -173,21 +134,22 @@ class Sensor(ABC):
         Raises
         ------
         TypeError
-            If ``seed`` is not an int, an array_like of ints, a
-            ``SeedSequence`` or None -- in particular if it is a live
-            ``Generator``, ``BitGenerator`` or ``RandomState``.
+            If ``seed`` is a random generator object.
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
-        warnings.warn(
-            "The Sensor class (and all its subclasses) is still under "
-            "experimental development. Some features may be changed in future "
-            "versions, although we will try to keep the changes to a minimum.",
-            UserWarning,
-        )
-
+        if sampling_rate is None or sampling_rate <= 0:
+            raise ValueError("Sensor sampling_rate must be a positive number.")
+        if isinstance(
+            seed, (np.random.Generator, np.random.BitGenerator, np.random.RandomState)
+        ):
+            raise TypeError(
+                "A sensor seed must be an int, a list of ints or a numpy "
+                "SeedSequence. Random generator objects are not accepted because "
+                "they cannot be saved."
+            )
         self.sampling_rate = sampling_rate
         self.resolution = resolution
         self.operating_temperature = operating_temperature
@@ -204,47 +166,10 @@ class Sensor(ABC):
         self._counter = 0
         self._save_data = self._save_data_single
         self._random_walk_drift = 0
+        self._drift_log = []
         self.normal_vector = Vector([0, 0, 0])
 
-        # default_rng() takes two different kinds of argument. One describes a
-        # stream -- an int, an array_like of ints, a SeedSequence -- and can be
-        # written down and read back. The other is a stream already in
-        # progress: Generator, BitGenerator, and, since NumPy 2.2, RandomState.
-        # Their state advances on every draw, so what to_dict() writes is a
-        # snapshot of the moment it ran rather than the stream the sensor used.
-        # #1124 taught RocketPyEncoder to serialize a SeedSequence, which stays
-        # reproducible because it is defined by its entropy and spawn key; a
-        # live generator has no such description to write.
-        #
-        # The check names the descriptors instead of the live types because the
-        # descriptors are the stable half of that contract: a seed kind numpy
-        # starts accepting later is refused here rather than reaching
-        # json.dumps(). Without it the sensor builds fine and only fails at
-        # serialization, far from the call that caused it.
-        if isinstance(
-            seed,
-            (np.random.Generator, np.random.BitGenerator, np.random.RandomState),
-        ):
-            raise TypeError(
-                f"Invalid seed type '{type(seed).__name__}'. The seed must be "
-                "an int, an array_like of ints, a numpy.random.SeedSequence or "
-                "None. numpy.random.default_rng also accepts Generator, "
-                "BitGenerator and RandomState objects, but their state advances "
-                "as noise is drawn, so they cannot be represented in the "
-                "dictionary to_dict() returns."
-            )
-        if not _is_seed_descriptor(seed):
-            raise TypeError(
-                f"Invalid seed type '{type(seed).__name__}'. The seed must be "
-                "an int, an array_like of ints, a numpy.random.SeedSequence or "
-                "None, so that to_dict() can write it out."
-            )
-
-        # Per-instance RNG, seeded deterministically when a seed is given, so
-        # the measurement noise is reproducible and independent of the
-        # process-global NumPy RNG (and therefore safe under parallel or
-        # forked evaluation). seed=None keeps the noise random but still
-        # drawn from this instance's generator.
+        # Each sensor draws its noise from its own generator
         self._seed = seed
         self._rng = np.random.default_rng(seed)
 
@@ -267,11 +192,111 @@ class Sensor(ABC):
     def __call__(self, *args, **kwargs):
         return self.measure(*args, **kwargs)
 
-    def _reset(self, simulated_rocket):
-        """Reset the sensor data for a new simulation."""
-        self._random_walk_drift = (
-            Vector([0, 0, 0]) if isinstance(self._random_walk_drift, Vector) else 0
+    def info(self):
+        """Prints the sensor specifications and a summary of measured data."""
+        self.prints.all()
+
+    def all_info(self):
+        """Prints the sensor specifications and plots all measured data."""
+        self.info()
+        self.plots.all()
+
+    def to_event(self, position, index=0):
+        """Create a simulation event for this sensor.
+
+        Parameters
+        ----------
+        position : Vector
+            The position of the sensor in the rocket frame of reference. This is
+            used to calculate the relative position of the sensor with respect to
+            the rocket's center of mass, which is needed for some sensor
+            measurements (e.g. accelerometers). The position should be given as
+            a Vector object representing the x, y and z coordinates of the
+            sensor in meters.
+        index : int, optional
+            Which of the sensor's positions on the rocket this is, counted
+            from 0 in the order they were added. A sensor added more than once
+            keeps the measurements of each position in its own list of
+            ``measured_data``, at this index. Default is 0.
+
+        Returns
+        -------
+        Event
+            Event object with an always-true trigger that delegates runtime
+            execution to this sensor. Each reading goes into the flight's
+            solution, which drops the readings the flight goes back over and
+            keeps the rest with its other results.
+        """
+
+        def sensor_callback(context):
+            time = context["time"]
+            state = context["canonical_state"]
+            # Asked for only when the sensor reads it: the context works it
+            # out with an evaluation of the equations of motion
+            state_dot = (
+                context["canonical_state_dot"] if self._reads_state_derivative else None
+            )
+            rocket = context["rocket"]
+            environment = context["environment"]
+
+            relative_position = position - rocket._csys * Vector(
+                [0, 0, rocket.center_of_dry_mass_position]
+            )
+            # The list of measured_data this position's measurement goes to
+            self._counter = index
+
+            self.measure(
+                time,
+                u=state,
+                u_dot=state_dot,
+                relative_position=relative_position,
+                environment=environment,
+                gravity=environment.gravity.get_value_opt(state[2]),
+                pressure=environment.pressure,
+                earth_radius=environment.earth_radius,
+                initial_coordinates=(environment.latitude, environment.longitude),
+            )
+            self._drift_log.append((time, self._random_walk_drift))
+            reading = self.measurement
+            if not isinstance(reading, tuple):
+                reading = (reading,)
+            # Kept with the flight's other results, under the name the
+            # flight gives this position
+            context._solution._add_reading(  # pylint: disable=protected-access
+                context["event"]._position_name,  # pylint: disable=protected-access
+                time,
+                {label: value for (label, _), value in zip(self.channels, reading)},
+            )
+
+        return Event(
+            callback=sensor_callback,
+            name=f"{self.name} Measurement",
+            sampling_rate=self.sampling_rate,
+            trigger_only_once=False,
+            priority=1,
+            time_overshootable=True,
         )
+
+    def _detached_copy(self):
+        """Return a copy of the sensor with the same settings, attached to no
+        rocket and holding no measurements."""
+        # The copy starts with these empty, instead of copying the rockets the
+        # sensor is on and what it measured
+        return deepcopy(
+            self,
+            {
+                id(self._attached_rockets): {},
+                id(self.measured_data): [],
+                id(self._drift_log): [],
+            },
+        )
+
+    def _reset(self, simulated_rocket):
+        """Reset the sensor data for a new simulation: no measurement yet, and
+        the noise drift back at zero."""
+        self._random_walk_drift = self._no_drift()
+        self._drift_log = []
+        self.measurement = None
         self.measured_data = []
         if self._attached_rockets[simulated_rocket] > 1:
             self.measured_data = [
@@ -280,6 +305,21 @@ class Sensor(ABC):
             self._save_data = self._save_data_multiple
         else:
             self._save_data = self._save_data_single
+
+    def _no_drift(self):
+        """The drift of the random walk before any reading."""
+        return Vector([0, 0, 0]) if isinstance(self._random_walk_drift, Vector) else 0
+
+    def _drop_drift_after(self, time):
+        """Take the random walk back to ``time``: its drift is again the one
+        after the last reading up to ``time``, without the steps of the
+        readings made after it, which the flight went back over."""
+        log = self._drift_log
+        if not log or log[-1][0] <= time:
+            return
+        while log and log[-1][0] > time:
+            log.pop()
+        self._random_walk_drift = log[-1][1] if log else self._no_drift()
 
     def _save_data_single(self, data):
         """Save the measured data to the sensor data list for a sensor that is
@@ -398,7 +438,7 @@ class Sensor(ABC):
         }
 
 
-class InertialSensor(Sensor):
+class InertialSensor(Sensor):  # pylint: disable=abstract-method
     """Model of an inertial sensor (accelerometer, gyroscope, magnetometer).
     Inertial sensors measurements are handled as vectors. The measurements are
     affected by the sensor's orientation in the rocket.
@@ -462,7 +502,7 @@ class InertialSensor(Sensor):
         temperature_scale_factor=0,
         cross_axis_sensitivity=0,
         name="Sensor",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -549,14 +589,12 @@ class InertialSensor(Sensor):
             no cross-axis sensitivity is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Only seeds that describe a stream are
-            taken: live ``Generator``, ``BitGenerator`` and ``RandomState``
-            objects are rejected, because their state advances as noise is
-            drawn and so cannot be represented in ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -564,7 +602,7 @@ class InertialSensor(Sensor):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
         super().__init__(
             sampling_rate=sampling_rate,
@@ -676,9 +714,15 @@ class InertialSensor(Sensor):
         ) & (self.noise_density * self.sampling_rate**0.5)
 
         # random walk
-        self._random_walk_drift = self._random_walk_drift + Vector(
-            [self._rng.normal(0, self.random_walk_variance[i] ** 0.5) for i in range(3)]
-        ) & (self.random_walk_density / self.sampling_rate**0.5)
+        self._random_walk_drift = self._random_walk_drift + (
+            Vector(
+                [
+                    self._rng.normal(0, self.random_walk_variance[i] ** 0.5)
+                    for i in range(3)
+                ]
+            )
+            & (self.random_walk_density / self.sampling_rate**0.5)
+        )
 
         # add noise
         value += white_noise + self._random_walk_drift + self.constant_bias
@@ -721,7 +765,7 @@ class InertialSensor(Sensor):
         return data
 
 
-class ScalarSensor(Sensor):
+class ScalarSensor(Sensor):  # pylint: disable=abstract-method
     """Model of a scalar sensor (e.g. Barometer). Scalar sensors are used
     to measure a single scalar value. The measurements are not affected by the
     sensor's orientation in the rocket.
@@ -774,7 +818,7 @@ class ScalarSensor(Sensor):
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Sensor",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -824,14 +868,12 @@ class ScalarSensor(Sensor):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Only seeds that describe a stream are
-            taken: live ``Generator``, ``BitGenerator`` and ``RandomState``
-            objects are rejected, because their state advances as noise is
-            drawn and so cannot be represented in ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -839,7 +881,7 @@ class ScalarSensor(Sensor):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
         super().__init__(
             sampling_rate=sampling_rate,

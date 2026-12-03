@@ -1,3 +1,5 @@
+.. _airbrakes:
+
 Air Brakes
 ==========
 
@@ -15,7 +17,7 @@ First, lets define everything we need for the simulation up to the rocket:
 
 .. jupyter-execute::
 
-    from rocketpy import Environment, SolidMotor, Rocket, Flight
+    from rocketpy import AirBrakes, Controller, Environment, SolidMotor, Rocket, Flight
 
     env = Environment(latitude=32.990254, longitude=-106.974998, elevation=1400)
 
@@ -89,34 +91,52 @@ To create an air brakes model, we essentially need to define the following:
   specific deployment level and Mach number.
 
 - The **controller function**, which takes in as argument information about the
-  simulation up to the current time step, and the ``AirBrakes`` instance being
-  defined, and sets the desired air brakes' deployment level. The air brakes'
-  deployment level must be between 0 and 1, and is set using the
-  ``deployment_level`` attribute. Inside this function, any controller logic,
-  filters, and apogee prediction can be implemented.
+  simulation up to the current time step and sets the desired air brakes'
+  deployment level. The air brakes' deployment level must be between 0 and 1,
+  and is set by writing ``context.controls.air_brakes.deployment_level``.
+  Inside this function, any controller logic, filters, and apogee prediction
+  can be implemented.
 
-- The **sampling rate** of the controller function, in Hertz. This is how often
-  the controller function is called in simulation time (a **discrete**
-  controller). It can also be set to ``None`` to create a **continuous**
-  controller that is called at every solver step (see
-  :ref:`discrete-vs-continuous-controllers` below).
+- The **sampling rate** of the controller function, in Hertz (Hz): how many
+  times per second of simulation time the controller function is called.
 
 Defining the Controller Function
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Lets start by defining a very simple controller function.
 
-The ``controller_function`` receives information about the simulation at the
-current time step and sets the air brakes' deployment level. See
-:ref:`controllers` for the full description of its arguments and call signature.
-For air brakes, the controlled object (the ``air_brakes`` argument) is the
-:class:`rocketpy.AirBrakes` instance, whose ``deployment_level`` the function
-sets.
+The ``controller_function`` takes one argument, ``context``, which holds what
+the flight computer knows at the current time step:
+
+- ``context.time``: the current simulation time, in seconds.
+- ``context.sampling_rate``: the rate at which the controller function is
+  called, in Hertz (Hz).
+- ``context.state``: the state of the rocket, read by name: ``state.z``
+  (altitude above sea level, in meters), ``state.vx``, ``state.vy``,
+  ``state.vz`` (velocity, in m/s), ``state.e0`` to ``state.e3`` (the
+  quaternion of the attitude) and ``state.w1`` to ``state.w3`` (angular
+  velocity, in rad/s).
+- ``context.controls``: the control inputs of the rocket, such as
+  ``context.controls.air_brakes.deployment_level``.
+- ``context.record(...)``: keeps named values with their time, to look at
+  after the flight.
+- ``context.memory``: a dictionary the controller keeps from one call to the
+  next, for what the next call needs (a filter state, an integral, a
+  counter). It starts again from its initial values at every flight.
+- ``context.environment``, ``context.rocket``, ``context.sensors`` and
+  ``context.height_agl``, among others. See :ref:`eventusage` for the full
+  list.
 
 Our example ``controller_function`` will deploy the air brakes when the rocket
 reaches 1500 meters above the ground. The deployment level will be function of the
 vertical velocity at the current time step and of the vertical velocity at the
 previous time step.
+
+To read the vertical velocity from the previous controller call, use
+``context.previous_state``. That is the state from the previous run of
+*this controller*, so it is always exactly one control step back. Reading the
+flight solution instead would give you the last stored trajectory point, which
+advances on the solver's schedule rather than the controller's.
 
 Also, the controller function will check for the burnout of the rocket's motor
 and only deploy the air brakes if the rocket has reached burnout.
@@ -129,13 +149,19 @@ Lets define the controller function:
 
 .. jupyter-execute::
 
-    def controller_function(
-        time, sampling_rate, state, state_history, observed_variables, air_brakes, sensors, environment
-    ):
-        # state = [x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]
-        altitude_ASL = state[2]
-        altitude_AGL = altitude_ASL - environment.elevation
-        vx, vy, vz = state[3], state[4], state[5]
+    def controller_function(context):
+        time = context.time
+        state = context.state  # the states, by name
+        sampling_rate = context.sampling_rate
+        motor = context.rocket.motor
+        environment = context.environment
+        air_brakes = context.controls.air_brakes  # the air brakes' controls
+        altitude_ASL = state.z
+        altitude_AGL = context.height_agl
+        vx, vy, vz = state.vx, state.vy, state.vz
+
+        # The deployment level in force since the previous call
+        deployment_level = air_brakes.deployment_level
 
         # Get winds in x and y directions
         wind_x, wind_y = environment.wind_velocity_x(altitude_ASL), environment.wind_velocity_y(altitude_ASL)
@@ -146,60 +172,74 @@ Lets define the controller function:
         ) ** 0.5
         mach_number = free_stream_speed / environment.speed_of_sound(altitude_ASL)
 
-        # Get previous state from state_history
-        previous_state = state_history[-1]
-        previous_vz = previous_state[5]
-
-        # If we wanted to we could get the returned values from observed_variables:
-        # returned_time, deployment_level, drag_coefficient = observed_variables[-1]
+        # Get the state from the previous controller call
+        previous_state = context.previous_state
+        previous_vz = previous_state.vz if previous_state is not None else vz
 
         # Check if the rocket has reached burnout
-        if time < Pro75M1670.burn_out_time:
-            return None
+        if time < motor.burn_out_time:
+            deployment_level = 0
 
         # If below 1500 meters above ground level, air_brakes are not deployed
         if altitude_AGL < 1500:
-            air_brakes.deployment_level = 0
+            deployment_level = 0
 
         # Else calculate the deployment level
         else:
             # Controller logic
-            new_deployment_level = (
-                air_brakes.deployment_level + 0.1 * vz + 0.01 * previous_vz**2
-            )
+            new_deployment_level = deployment_level + 0.1 * vz + 0.01 * previous_vz**2
 
             # Limiting the speed of the air_brakes to 0.2 per second
             # Since this function is called every 1/sampling_rate seconds
             # the max change in deployment level per call is 0.2/sampling_rate
             max_change = 0.2 / sampling_rate
-            lower_bound = air_brakes.deployment_level - max_change
-            upper_bound = air_brakes.deployment_level + max_change
-            new_deployment_level = min(max(new_deployment_level, lower_bound), upper_bound)
+            lower_bound = deployment_level - max_change
+            upper_bound = deployment_level + max_change
+            deployment_level = min(max(new_deployment_level, lower_bound), upper_bound)
 
-            air_brakes.deployment_level = new_deployment_level
+        air_brakes.deployment_level = deployment_level
 
-        # Return variables of interest to be saved in the observed_variables list
-        return (
-            time,
-            air_brakes.deployment_level,
-            air_brakes.drag_coefficient(air_brakes.deployment_level, mach_number),
-        )
+        # Keep the Mach number with its time, to look at after the flight
+        context.record(mach_number=mach_number)
 
 .. note::
+
+    - The ``context`` gives access to atmospheric conditions through
+      ``context.environment`` (wind, temperature, pressure, elevation), such
+      as ``context.environment.wind_velocity_x(altitude)`` or
+      ``context.environment.speed_of_sound(altitude)``, without relying on
+      global variables.
+
+    - The positional form of v1.13,
+      ``controller_function(time, sampling_rate, state, state_history,
+      observed_variables, air_brakes[, sensors[, environment]])``, still
+      works but is deprecated and will be removed in v1.16. Write the
+      function as ``controller_function(context)`` instead.
 
     - The code inside the ``controller_function`` can be as complex as needed.
       Anything can be implemented inside the function, including filters,
       apogee prediction, and any controller logic.
 
-    - The ``air_brakes`` instance ``deployment_level`` is clamped between 0 and 1.
-      This means that the deployment level will never be set to a value lower than
-      0 or higher than 1. If you want to disable this feature, set ``clamp`` to
-      ``False`` when defining the air brakes.
+    - The deployment level written to
+      ``context.controls.air_brakes.deployment_level`` is kept between 0
+      and 1: a value outside that range is moved to the nearest end. To put
+      no limit on it, set ``clamp`` to ``False`` when defining the air
+      brakes. The control input is named
+      after the air brakes, in snake_case: ``name="AirBrakes"`` (the default)
+      gives ``context.controls.air_brakes``, and ``name="Main Brakes"`` gives
+      ``context.controls.main_brakes``, or as given,
+      ``context.controls["Main Brakes"]``. To skip the name, use the air brakes
+      returned by ``rocket.add_air_brakes``:
+      ``context.controls[air_brakes].deployment_level``.
 
-    - See :ref:`controllers` for the controller-function signature (including the
-      6/7/8-parameter forms and the ``environment`` argument), how returned
-      values are stored in ``observed_variables``, and discrete vs. continuous
-      controllers.
+    - What the ``controller_function`` passes to ``context.record`` is kept
+      at every call and can be read after the flight in ``flight.records``.
+      Each record is a list of ``(time, value)`` pairs, with the value as it
+      was given. This is useful for debugging and for plotting the results.
+
+    - The ``controller_function`` can also be defined in a separate file and
+      imported into the simulation script. This includes importing a ``c`` or
+      ``cpp`` code into Python.
 
 
 Defining the Drag Coefficient
@@ -256,85 +296,98 @@ Part of the data from the CSV can be seen in the code block below.
     1.0, 0.8, 0.218
 
 .. note::
-  The air brakes' drag coefficient curve can represent either the air brakes
-  alone or both the air brakes and the rocket. This is determined by the
-  ``override_rocket_drag`` argument. If set to True, the drag
-  coefficient curve will include both the air brakes and the rocket. If set to
-  False, the curve will exclusively represent the air brakes.
+  The air brakes' drag coefficient curve can be of the air brakes alone or of
+  the whole rocket at each deployment level. This is set by the
+  ``override_rocket_drag`` argument.
 
-  When the curve represents only the air brakes, its drag coefficient will be
-  added to the rocket's existing drag coefficient. Conversely, if the curve
-  represents both the air brakes and the rocket, the drag coefficient will be
-  set to match that of the curve. This feature is particularly useful when you
-  have a drag coefficient curve for the entire rocket with the air brakes
-  deployed, such as data from a wind tunnel test, and you want to incorporate
-  it into the simulation.
+  With ``override_rocket_drag=False`` (the default) the curve is of the air
+  brakes alone, and their drag is added to the rocket's.
+
+  With ``override_rocket_drag=True`` the curve is of the whole rocket, as
+  measured in a wind tunnel or computed for the complete rocket at several
+  deployment levels. The air brakes then add the difference between the curve
+  and its value at deployment level 0, at the same Mach number, to the
+  rocket's own drag. The curve must include deployment level 0, and the
+  rocket's ``power_off_drag`` should be those retracted values: the total drag
+  is then the curve. A warning is shown when the two differ by more than 5%.
+
+  The whole-rocket curve is taken as the rocket with its motor off. The rocket
+  keeps switching between its two drag curves, and open air brakes add the
+  same difference to either one:
+
+  - Motor off: ``power_off_drag`` + (curve at the deployment level − curve at
+    deployment level 0)
+  - Motor burning: ``power_on_drag`` + the same difference
+
+  To have the air brakes add no drag while the motor burns, build the
+  :class:`rocketpy.AirBrakes` with ``active_during="power_off"``.
+
+  In both cases retracted air brakes add no drag, and the rocket flies with its
+  own drag curves.
 
 Adding the Air Brakes to the Rocket
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Now we can add the air brakes to the rocket.
+The air brakes are an aerodynamic surface with one control, and the controller
+is a :class:`rocketpy.Controller` that writes it. Build each and add both to
+the rocket, as for any other controllable:
 
-We will set the ``reference_area`` to ``None``. This means that the reference
-area for the calculation of the drag force from the coefficient will be the
-rocket's reference area (the area of the cross section of the rocket). If we
-wanted to set a different reference area, we would set ``reference_area`` to
-the desired value.
+- ``reference_area`` is the area the drag coefficient was made with. Here it
+  is the rocket's cross section, ``calisto.area``.
+- ``clamp=True`` (the default) keeps the deployment level between 0 and 1: a
+  controller asking for more gets the limit. With ``clamp=False`` there is no
+  limit and the drag curve is extrapolated.
+- ``positions`` is where the air brakes are on the rocket, in meters, in the
+  rocket's coordinate system, as for any surface. The drag acts along the
+  rocket's axis, so the position only matters while the rocket turns.
 
-Also, we will set ``clamp`` to ``True``. This means that the deployment level will
-be clamped between 0 and 1. This means that the deployment level will never be set
-to a value lower than 0 or higher than 1. This can alter the behavior of the
-controller function. If you want to disable this feature, set ``clamp`` to
-``False``.
+``air_brakes.info()`` prints the settings and the drag coefficient at a few
+deployment levels and Mach numbers; ``air_brakes.plots.drag_coefficient()``
+draws the curve, one line per deployment level.
 
 .. jupyter-execute::
+
+    air_brakes = AirBrakes(
+        drag_coefficient_curve="../data/rockets/calisto/air_brakes_cd.csv",
+        reference_area=calisto.area,
+        clamp=True,
+        override_rocket_drag=False,
+        name="Air Brakes",
+    )
+    calisto.add_surfaces(air_brakes, positions=-0.5)  # where they are, in meters
+
+    controller = Controller(
+        controller_function,
+        sampling_rate=10,
+        name="AirBrakes Controller",
+    )
+    calisto.add_controller(controller)
+
+    air_brakes.all_info()
+
+``rocket.add_air_brakes`` does the same in one call, building the air brakes
+and the controller together. It is kept for scripts written that way:
+
+.. code-block:: python
 
     air_brakes = calisto.add_air_brakes(
         drag_coefficient_curve="../data/rockets/calisto/air_brakes_cd.csv",
         controller_function=controller_function,
         sampling_rate=10,
-        reference_area=None,
-        clamp=True,
-        initial_observed_variables=[0, 0, 0],
-        override_rocket_drag=False,
         name="Air Brakes",
+        position=-0.5,
     )
-
-    air_brakes.all_info()
-
-.. note::
-
-    The ``initial_observed_variables`` argument is optional. It is used as
-    the initial value for the ``observed_variables`` list passed on the
-    ``controller_function`` at the first time step. If not given, the
-    ``observed_variables`` list will be initialized as an empty list.
 
 .. seealso::
 
     For more information on the :class:`rocketpy.AirBrakes` class
     initialization, see  :class:`rocketpy.AirBrakes.__init__` section.
 
-.. note::
-
-    Because our controller uses ``sampling_rate=10``, it is a **discrete**
-    controller and adds its sampling instants as time nodes to the simulation.
-    Remember to set ``time_overshoot=False`` in the ``Flight`` (see below) so the
-    integrator stops exactly at those instants. See
-    :ref:`discrete-vs-continuous-controllers` for the difference between discrete
-    and continuous controllers.
-
 Simulating a Flight
 -------------------
 
-.. important::
-
-    To simulate the air brakes successfully, we must set ``time_overshoot`` to
-    ``False``. This way the simulation will run at the time step defined by our
-    controller sampling rate. Be aware that this will make the simulation run
-    **much** slower.
-
 We will be terminating the simulation at apogee, by setting
-``terminate_at_apogee`` to ``True``. This way the simulation will stop when the
+``terminate_on_apogee`` to ``True``. This way the simulation will stop when the
 rocket reaches apogee, and we will save some time.
 
 .. jupyter-execute::
@@ -345,51 +398,38 @@ rocket reaches apogee, and we will save some time.
         rail_length=5.2,
         inclination=85,
         heading=0,
-        time_overshoot=False,
         terminate_on_apogee=True,
     )
 
 Analyzing the Results
 ---------------------
 
-Now we can create some plots to analyze the results. We rely on the
-``observed_variables`` list to get the data we want to plot. Since we returned
-the ``time``, ``deployment_level`` and the ``drag_coefficient`` in the
-``controller_function``, the ``observed_variables`` list will contain these
-values at every time step.
-
-We can retrieve the ``observed_variables`` list by calling the
-``get_controller_observed_variables`` method of the ``Flight`` instance.
-Then we can plot the data we want.
+Now we can create some plots to analyze the results. The deployment level
+the air brakes flew with is stored with the flight:
+``flight.solution.controls.air_brakes.deployment_level`` is the array of
+time and value, and ``flight.controls.air_brakes.deployment_level`` the same
+as a function of time. What the ``controller_function`` recorded is in
+``flight.records``, named after the controller, exactly as it was recorded:
+the default ``controller_name="AirBrakes Controller"`` gives
+``flight.records["AirBrakes Controller"].mach_number``, a list of
+``(time, value)`` pairs.
 
 .. jupyter-execute::
 
-    import matplotlib.pyplot as plt
+    test_flight.plots.controls()
 
-    time_list, deployment_level_list, drag_coefficient_list = [], [], []
+    deployment_level = test_flight.controls["Air Brakes"].deployment_level
+    mach_number = test_flight.records["AirBrakes Controller"].mach_number
+    print(f"Deployment level at 10 s: {deployment_level(10):.3f}")
+    time, mach = mach_number[-1]
+    print(f"Last Mach number recorded, at {time:.1f} s: {mach:.3f}")
 
-    obs_vars = test_flight.get_controller_observed_variables()
+The drag the air brakes made during the flight, from the air they met and the
+deployment level they flew with, next to the rocket's total drag:
 
-    for time, deployment_level, drag_coefficient in obs_vars:
-        time_list.append(time)
-        deployment_level_list.append(deployment_level)
-        drag_coefficient_list.append(drag_coefficient)
+.. jupyter-execute::
 
-    # Plot deployment level by time
-    plt.plot(time_list, deployment_level_list)
-    plt.xlabel("Time (s)")
-    plt.ylabel("Deployment Level")
-    plt.title("Deployment Level by Time")
-    plt.grid()
-    plt.show()
-
-    # Plot drag coefficient by time
-    plt.plot(time_list, drag_coefficient_list)
-    plt.xlabel("Time (s)")
-    plt.ylabel("Drag Coefficient")
-    plt.title("Drag Coefficient by Time")
-    plt.grid()
-    plt.show()
+    air_brakes.plots.drag(test_flight)
 
 .. seealso::
 

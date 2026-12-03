@@ -319,6 +319,32 @@ def test_draw_raises_when_no_stage_has_aerodynamic_surfaces():
         vehicle.draw(filename=None)
 
 
+@pytest.mark.parametrize("plane", ["xz", "yz", "pitch", "yaw"])
+def test_draw_accepts_the_planes_rocket_draw_accepts(calisto_robust, plane):
+    stage = Stage(name="only", rocket=calisto_robust)
+    vehicle = MultiStageRocket(stages=[stage])
+
+    assert vehicle.draw(plane=plane, filename=None) is None
+
+
+def test_draw_raises_for_an_unknown_plane(calisto_robust):
+    stage = Stage(name="only", rocket=calisto_robust)
+    vehicle = MultiStageRocket(stages=[stage])
+
+    with pytest.raises(ValueError, match="plane"):
+        vehicle.draw(plane="xy", filename=None)
+
+
+def test_draw_saves_a_single_file_for_an_axisymmetric_stack(calisto_robust, tmp_path):
+    stage = Stage(name="only", rocket=calisto_robust)
+    vehicle = MultiStageRocket(stages=[stage])
+    filename = tmp_path / "stack.png"
+
+    vehicle.draw(filename=str(filename))
+
+    assert [path.name for path in tmp_path.iterdir()] == ["stack.png"]
+
+
 def test_axial_extent_matches_hand_computed_bounds(calisto_robust):
     # calisto_robust: nose cone (length=0.55829) tip at 1.160, trapezoidal
     # fins (root_chord=0.120) leading edge at -1.168, tail (length=0.060)
@@ -915,17 +941,6 @@ def test_draw_generalizes_to_five_stages():
         for stage in stages
     )
     assert grains_positions == pytest.approx(expected)
-
-
-def test_rocket_plots_draw_can_return_axes_instead_of_showing(calisto_robust):
-    # MultiStageRocket.draw() needs to add stage/deployable markers onto
-    # the SAME axes Rocket.plots.draw() already builds, rather than a
-    # separate picture - this is the minimal, additive hook that makes
-    # that possible without changing draw()'s default behavior at all.
-    ax = calisto_robust.plots.draw(filename=None, return_axes=True)
-
-    assert ax is not None
-    assert ax.get_title() == "Rocket Representation"
 
 
 def test_stage_and_deployable_positions_matches_hand_computed_values():

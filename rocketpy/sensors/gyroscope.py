@@ -1,8 +1,9 @@
 import numpy as np
 
 from ..mathutils.vector_matrix import Vector
+from ..plots.sensors_plots import _GyroscopePlots
 from ..prints.sensors_prints import _GyroscopePrints
-from ..sensors.sensor import InertialSensor, SeedLike
+from ..sensors.sensor import InertialSensor
 
 # pylint: disable=too-many-arguments
 
@@ -60,6 +61,7 @@ class Gyroscope(InertialSensor):
     """
 
     units = "rad/s"
+    channels = [("wx", "rad/s"), ("wy", "rad/s"), ("wz", "rad/s")]
 
     def __init__(
         self,
@@ -78,7 +80,7 @@ class Gyroscope(InertialSensor):
         cross_axis_sensitivity=0,
         acceleration_sensitivity=0,
         name="Gyroscope",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the gyroscope sensor
@@ -172,14 +174,12 @@ class Gyroscope(InertialSensor):
             length 3.
         name : str, optional
             The name of the sensor. Default is "Gyroscope".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Only seeds that describe a stream are
-            taken: live ``Generator``, ``BitGenerator`` and ``RandomState``
-            objects are rejected, because their state advances as noise is
-            drawn and so cannot be represented in ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -187,7 +187,7 @@ class Gyroscope(InertialSensor):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
         super().__init__(
             sampling_rate,
@@ -210,6 +210,12 @@ class Gyroscope(InertialSensor):
             acceleration_sensitivity, "acceleration_sensitivity"
         )
         self.prints = _GyroscopePrints(self)
+        self.plots = _GyroscopePlots(self)
+
+    @property
+    def _reads_state_derivative(self):
+        # Only the acceleration sensitivity reads the acceleration
+        return self.acceleration_sensitivity != Vector.zeros()
 
     def measure(self, time, **kwargs):
         """Measure the angular velocity of the rocket
@@ -223,8 +229,10 @@ class Gyroscope(InertialSensor):
 
             - u : np.array
                 State vector of the rocket.
-            - u_dot : np.array
-                Derivative of the state vector of the rocket.
+            - u_dot : np.array or None
+                Derivative of the state vector of the rocket. Read only when
+                the gyroscope has an acceleration sensitivity, and ``None``
+                during a flight otherwise.
             - relative_position : np.array
                 Position of the sensor relative to the rocket center of mass.
             - environment : Environment
