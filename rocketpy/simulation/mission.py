@@ -1,5 +1,6 @@
 """Mission – orchestrates one Flight per vehicle configuration."""
 
+import warnings
 from copy import deepcopy
 from typing import NamedTuple
 
@@ -73,7 +74,7 @@ class Mission:
     """Simulate a complete mission: a vehicle that splits into multiple
     bodies, each simulated to impact (or until max_time).
 
-    Walks the vehicle's separation/ejection timing, runs one Flight per
+    Walks the vehicle's staging Events, runs one Flight per
     vehicle configuration with correct state handoff between them, and
     groups the resulting Flight objects per physical body along with a
     global event timeline.
@@ -83,16 +84,15 @@ class Mission:
     combination - e.g. a deployable riding the second of three stages,
     ejecting after the first stage separates but before the second does.
 
-    Separation and ignition timing are deterministic, computed ahead of
-    time from motor burn_time and the delays given on each Stage - there
-    is no generic mid-flight trigger/event solver (Flight only exposes
-    max_time and terminate_on_apogee for early termination). A Stage's
-    ``separation`` is therefore a plain float: the delay, in seconds,
-    after that stage's own motor burns out. Deployable ejection is
-    either ``None`` (never) or the string ``"apogee"`` (via Flight's own
-    terminate_on_apogee). Event-triggered separation/ignition/ejection
-    beyond that is not supported yet, nor is more than one deployable
-    ejecting from the same configuration simultaneously.
+    Every staging moment is a :class:`rocketpy.Event`: a Stage's
+    ``separation`` and ``ignition`` and a Deployable's ``ejection`` (see
+    ``after_burnout``, ``at_altitude``, ``at_time`` and ``at_apogee`` in
+    ``rocketpy.rocket.multistage``). Each configuration flies until the first
+    of its pending Events fires, and splits there; Events that fire in the
+    same step are applied together, separation or ignition first, then
+    deployables in the order they were added. Mission flies a copy of each
+    Event and never modifies the user's own; ``fired_events`` records which
+    one caused each split.
 
     Parameters
     ----------
@@ -114,6 +114,10 @@ class Mission:
         (time, event_name) tuples sorted by time. Canonical names:
         "ignition:<stage>", "liftoff", "rail_departure",
         "separation:<stage>", "ejection:<deployable>", "impact:<body>".
+    fired_events : list of (float, str, Event)
+        (time, event_name, event) for every split a staging Event caused,
+        sorted by time. ``event`` is the user's own Event, as given to the
+        Stage or Deployable, and ``event_name`` matches the timeline's.
     """
 
     def __init__(
@@ -150,6 +154,7 @@ class Mission:
 
         self.flights = {}
         self.timeline = []
+        self.fired_events = []
         self._all_flights = []
         self._recorded_burnouts = set()
         self._simulate()
@@ -406,6 +411,8 @@ class Mission:
                     "surfaces is not yet implemented."
                 )
 
+        self._warn_about_inexact_events()
+
         self.timeline.append((0.0, f"ignition:{self.vehicle.stages[0].name}"))
         self.timeline.append((0.0, "liftoff"))
         self._walk(
@@ -415,6 +422,40 @@ class Mission:
             is_root=True,
         )
         self.timeline.sort(key=lambda entry: entry[0])
+        self.fired_events.sort(key=lambda entry: entry[0])
+
+    def _warn_about_inexact_events(self):
+        """Warn about each staging Event the Flight cannot locate exactly.
+
+        Mission never changes a user's Event, so it warns instead: without
+        an exact_time_function (or the "apogee" trigger), an event fires at
+        the end of the solver step in which its trigger turned true.
+        """
+        stages = self.vehicle.stages
+        staging_events = [
+            *(_PendingEvent("separation", s, s.separation) for s in stages[:-1]),
+            *(_PendingEvent("ignition", s, s.ignition) for s in stages[1:]),
+            *(
+                _PendingEvent("ejection", d, d.ejection)
+                for d in self.vehicle.deployables
+            ),
+        ]
+        for staging_event in staging_events:
+            event = staging_event.event
+            if (
+                event is not None
+                and event.exact_time_function is None
+                and not _is_apogee_event(event)
+            ):
+                warnings.warn(
+                    f"The {_describe(staging_event)} has no "
+                    "exact_time_function, so it fires at the end of the "
+                    "solver step in which its trigger turned true, not at "
+                    "the moment it did. The ready-made events in "
+                    "rocketpy.rocket.multistage fire exactly.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
     def _walk(
         self,
@@ -471,6 +512,9 @@ class Mission:
             fired_at_handoff,
         )
         first, *fired_with_it = fired
+        self.fired_events.append(
+            (ending_state[0], f"{first.kind}:{first.body.name}", first.event)
+        )
         if first.kind == "separation":
             self._separate(
                 active_stages, carried_deployables, rocket, ending_state, fired_with_it

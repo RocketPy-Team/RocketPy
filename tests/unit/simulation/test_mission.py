@@ -1,9 +1,10 @@
 import math
+import warnings
 
 import matplotlib.pyplot as plt
 import pytest
 
-from rocketpy import Flight
+from rocketpy import Event, Flight
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
@@ -1763,3 +1764,84 @@ def test_stage_ignition_event_and_ignition_delay_are_exclusive():
             ignition=at_time(2.0),
             ignition_delay=1.0,
         )
+
+
+def _staging_warnings(vehicle, environment):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        mission = _mission(vehicle, environment)
+    messages = [
+        str(w.message) for w in caught if "exact_time_function" in str(w.message)
+    ]
+    return mission, messages
+
+
+def test_mission_warns_when_a_staging_event_cannot_be_located_exactly(
+    example_plain_env,
+):
+    booster, sustainer = _two_stage_vehicle()
+    booster.separation = Event(lambda context: None, trigger=lambda c: c.time >= 1.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    _, messages = _staging_warnings(vehicle, example_plain_env)
+
+    assert len(messages) == 1
+    assert "booster" in messages[0] and "separation" in messages[0]
+
+
+def test_mission_does_not_warn_for_events_that_fire_exactly(example_plain_env):
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=1.5,
+        free_rocket=Rocket(
+            radius=0.02,
+            mass=0.2,
+            inertia=(0.001, 0.001, 0.0001),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.0,
+        ),
+        ejection=at_apogee(),
+    )
+
+    _, messages = _staging_warnings(vehicle, example_plain_env)
+
+    assert not messages
+
+
+def test_mission_records_which_event_fired_for_each_split(example_plain_env):
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(1.8))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=1.5,
+        free_rocket=Rocket(
+            radius=0.02,
+            mass=0.2,
+            inertia=(0.001, 0.001, 0.0001),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.0,
+        ),
+        ejection=at_apogee(),
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    recorded = [(name, event) for _, name, event in mission.fired_events]
+    assert recorded == [
+        ("separation:booster", booster.separation),
+        ("ignition:sustainer", sustainer.ignition),
+        ("ejection:payload", vehicle.deployables[0].ejection),
+    ]
+    times = [time for time, _, _ in mission.fired_events]
+    assert times == sorted(times)
+    event_times = dict((name, t) for t, name in mission.timeline)
+    for time, name, _ in mission.fired_events:
+        assert time == event_times[name]
