@@ -311,6 +311,24 @@ def test_draw_combines_surfaces_of_every_stage(calisto_nose_cone):
     assert vehicle.draw(filename=None) is None
 
 
+def test_flight_rocket_refuses_controllables_whose_names_clash_across_stages():
+    # flight_rocket() adds every stage's surfaces through Rocket.add_surfaces,
+    # so the stack gets the same checks as any Rocket: two air brakes with
+    # the same name would both read the controls "air_brakes.<control>".
+    booster, sustainer = _two_stage_vehicle()
+    for stage in (booster, sustainer):
+        stage.rocket.add_air_brakes(
+            drag_coefficient_curve=0.8,
+            controller_function=lambda *_args, **_kwargs: None,
+            sampling_rate=10,
+            reference_area=0.01,
+        )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="different names"):
+        vehicle.flight_rocket(active_stages=(booster, sustainer))
+
+
 def test_draw_raises_when_no_stage_has_aerodynamic_surfaces():
     booster, sustainer = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer])

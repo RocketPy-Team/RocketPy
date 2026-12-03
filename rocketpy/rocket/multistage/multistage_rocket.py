@@ -328,15 +328,12 @@ class MultiStageRocket:
                     if offset == 0.0
                     else Vector([position.x, position.y, position.z + offset])
                 )
-                composed_rocket.aerodynamic_surfaces.add(surface, shifted_position)
-        composed_rocket.evaluate_center_of_pressure()
-        composed_rocket.evaluate_stability_margin()
-        composed_rocket.evaluate_static_margin()
-        # add_motor() already populated surfaces_cp_to_cdm, but from
-        # before these surfaces were copied in above (it was empty at
-        # that point) - Flight.u_dot_generalized needs this dict to
-        # apply aerodynamic forces during a real 6DOF simulation.
-        composed_rocket.evaluate_surfaces_cp_to_cdm()
+                # add_surfaces, not aerodynamic_surfaces.add, so the stack
+                # gets every check a Rocket makes (e.g. controllables whose
+                # names clash across stages). The center of pressure, the
+                # margins and surfaces_cp_to_cdm are rebuilt by the Rocket
+                # itself whenever its surfaces change.
+                composed_rocket.add_surfaces(surface, shifted_position)
 
         return composed_rocket
 
