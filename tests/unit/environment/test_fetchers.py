@@ -361,3 +361,51 @@ def test_fetch_open_elevation_error_payload_raises_runtime_error(monkeypatch):
     monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
     with pytest.raises(RuntimeError, match="Open-Elevation"):
         fetchers.fetch_open_elevation(48.858844, 2.294351)
+
+
+def test_windy_posts_the_key_and_levels_to_the_point_forecast_api(monkeypatch):
+    calls = []
+
+    def fake_post(url, json, timeout):  # pylint: disable=redefined-outer-name
+        calls.append((url, json, timeout))
+        return _FakeResponse({"ts": [0]})
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+
+    response = fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
+
+    assert response == {"ts": [0]}
+    url, body, _ = calls[0]
+    assert url == "https://api.windy.com/api/point-forecast/v2"
+    assert body["key"] == "k"
+    assert body["model"] == "gfs"
+    assert set(body["parameters"]) == {"temp", "wind", "gh", "pressure"}
+    assert "surface" in body["levels"] and "850h" in body["levels"]
+
+
+def test_windy_rejected_key_raises_value_error_without_retrying(monkeypatch):
+    calls = []
+
+    def fake_post(*_, **__):
+        calls.append(1)
+        return _FakeResponse(
+            {"message": "Invalid API key", "error": "Bad Request"}, status_code=400
+        )
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+    monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
+
+    with pytest.raises(ValueError, match="Invalid API key"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "bad")
+    assert len(calls) == 1
+
+
+def test_windy_unreachable_raises_runtime_error(monkeypatch):
+    def fake_post(*_, **__):
+        raise fetchers.requests.exceptions.ConnectionError("down")
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+    monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="Windy"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
