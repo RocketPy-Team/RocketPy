@@ -181,7 +181,7 @@ def test_the_callback_context_describes_the_moment_the_event_fired(
             seen.update(
                 time=context.time,
                 vz=context.state.vz,
-                vz_dot=context.state_dot.vz,
+                az=context.state_dot.az,
                 mach=context.mach,
                 phase=context.phase_name,
             )
