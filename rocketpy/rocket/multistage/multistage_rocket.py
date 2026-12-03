@@ -7,6 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Vector
+from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.plots.rocket_plots import _default_vis_args
 from rocketpy.rocket.aero_surface.fins.fins import Fins
@@ -253,7 +254,7 @@ class MultiStageRocket:
             return 0.0
         return self._stack_position_of(stage)
 
-    def flight_rocket(self, active_stages, carried_deployables=()):
+    def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
         """Build the single-body Rocket for one part of the mission.
 
         Composes mass, inertia and CoM of the listed stages and
@@ -281,6 +282,11 @@ class MultiStageRocket:
             the currently firing stage.
         carried_deployables : tuple of Deployable
             Deployables still aboard.
+        unlit : bool, optional
+            Whether the bottom stage has not ignited yet, e.g. a stage that
+            coasts after a separation until its ignition Event fires. It is
+            then inert cargo like every other stage, at its full mass, and
+            the composed Rocket gets an EmptyMotor. Default False.
 
         Returns
         -------
@@ -290,10 +296,10 @@ class MultiStageRocket:
         bottom_offset = self._stack_position_of(active_stages[0])
 
         total_mass, center_of_mass = self._compose_mass_and_center_of_mass(
-            active_stages, carried_deployables
+            active_stages, carried_deployables, unlit
         )
         inertia_11, inertia_22, inertia_33 = self._compose_inertia(
-            active_stages, carried_deployables, center_of_mass
+            active_stages, carried_deployables, center_of_mass, unlit
         )
 
         radius = max(stage.rocket.radius for stage in active_stages)
@@ -318,7 +324,8 @@ class MultiStageRocket:
             coordinate_system_orientation=bottom_rocket.coordinate_system_orientation,
         )
         composed_rocket.add_motor(
-            bottom_rocket.motor, bottom_rocket.motor_position + bottom_offset
+            EmptyMotor() if unlit else bottom_rocket.motor,
+            bottom_rocket.motor_position + bottom_offset,
         )
         for stage in active_stages:
             offset = self._stack_position_of(stage)
@@ -337,20 +344,23 @@ class MultiStageRocket:
 
         return composed_rocket
 
-    def _compose_mass_and_center_of_mass(self, active_stages, deployables):
+    def _compose_mass_and_center_of_mass(self, active_stages, deployables, unlit=False):
         """Total structural mass and its center, without the bottom
-        stage's motor (attached separately by the caller). Every
-        position is shifted by its own stack offset (0.0 unless
-        interstage_lengths is set - see _stack_position_of).
+        stage's motor (attached separately by the caller) unless the
+        stack is ``unlit``. Every position is shifted by its own stack
+        offset (0.0 unless interstage_lengths is set - see
+        _stack_position_of).
         """
-        bottom_rocket = active_stages[0].rocket
-        bottom_offset = self._stack_position_of(active_stages[0])
-
-        total_mass = bottom_rocket.mass
-        weighted_com = bottom_rocket.mass * (
-            bottom_rocket.center_of_mass_without_motor + bottom_offset
-        )
-        for stage in active_stages[1:]:
+        total_mass = 0.0
+        weighted_com = 0.0
+        if not unlit:
+            bottom_rocket = active_stages[0].rocket
+            bottom_offset = self._stack_position_of(active_stages[0])
+            total_mass = bottom_rocket.mass
+            weighted_com = bottom_rocket.mass * (
+                bottom_rocket.center_of_mass_without_motor + bottom_offset
+            )
+        for stage in _inert_stages(active_stages, unlit):
             offset = self._stack_position_of(stage)
             stage_mass = stage.rocket.total_mass(0)
             total_mass += stage_mass
@@ -361,25 +371,26 @@ class MultiStageRocket:
             weighted_com += deployable.mass * (deployable.position + offset)
         return total_mass, weighted_com / total_mass
 
-    def _compose_inertia(self, active_stages, deployables, center_of_mass):
+    def _compose_inertia(self, active_stages, deployables, center_of_mass, unlit=False):
         """I_11/I_22/I_33 about ``center_of_mass``, via the parallel axis
         theorem, matching the mass composition in
         ``_compose_mass_and_center_of_mass`` (including stack offsets).
         """
-        bottom_rocket = active_stages[0].rocket
-        bottom_offset = self._stack_position_of(active_stages[0])
-
-        bottom_distance = center_of_mass - (
-            bottom_rocket.center_of_mass_without_motor + bottom_offset
-        )
-        inertia_11 = parallel_axis_theorem_from_com(
-            bottom_rocket.I_11_without_motor, bottom_rocket.mass, bottom_distance
-        )
-        inertia_22 = parallel_axis_theorem_from_com(
-            bottom_rocket.I_22_without_motor, bottom_rocket.mass, bottom_distance
-        )
-        inertia_33 = bottom_rocket.I_33_without_motor
-        for stage in active_stages[1:]:
+        inertia_11 = inertia_22 = inertia_33 = 0.0
+        if not unlit:
+            bottom_rocket = active_stages[0].rocket
+            bottom_offset = self._stack_position_of(active_stages[0])
+            bottom_distance = center_of_mass - (
+                bottom_rocket.center_of_mass_without_motor + bottom_offset
+            )
+            inertia_11 = parallel_axis_theorem_from_com(
+                bottom_rocket.I_11_without_motor, bottom_rocket.mass, bottom_distance
+            )
+            inertia_22 = parallel_axis_theorem_from_com(
+                bottom_rocket.I_22_without_motor, bottom_rocket.mass, bottom_distance
+            )
+            inertia_33 = bottom_rocket.I_33_without_motor
+        for stage in _inert_stages(active_stages, unlit):
             offset = self._stack_position_of(stage)
             stage_mass = stage.rocket.total_mass(0)
             distance = center_of_mass - (stage.rocket.center_of_mass(0) + offset)
@@ -657,3 +668,10 @@ def _plane_filename(filename, plane, planes):
         return filename
     root, ext = os.path.splitext(filename)
     return f"{root}_{plane}{ext}"
+
+
+def _inert_stages(active_stages, unlit):
+    """The stages riding along not yet ignited: all of them when the stack
+    is unlit, otherwise every stage above the firing bottom one.
+    """
+    return active_stages if unlit else active_stages[1:]

@@ -1645,9 +1645,121 @@ def test_deployables_whose_events_fire_together_eject_at_the_same_instant(
 
 
 def test_mission_raises_naming_every_event_that_never_fired(example_plain_env):
-    vehicle, _ = _carrier_with_two_deployables(
-        at_altitude(1.0e6), at_altitude(2.0e6)
-    )
+    vehicle, _ = _carrier_with_two_deployables(at_altitude(1.0e6), at_altitude(2.0e6))
 
     with pytest.raises(ValueError, match="payload_a.*payload_b.*never"):
         _mission(vehicle, example_plain_env)
+
+
+def _two_stage_vehicle_igniting_on(ignition):
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    sustainer = Stage(name="sustainer", rocket=sustainer.rocket, ignition=ignition)
+    return booster, sustainer
+
+
+def test_stage_ignites_when_its_ignition_event_fires(example_plain_env):
+    # The booster separates at 1.5 s; the sustainer coasts unlit until its
+    # ignition Event fires at 2.5 s, then burns for its 1 s burn time.
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["separation:booster"] == pytest.approx(1.5)
+    assert event_times["ignition:sustainer"] == pytest.approx(2.5, abs=1e-9)
+    assert event_times["burnout:sustainer"] == pytest.approx(3.5, abs=1e-9)
+    # The stack, the unlit coast, then the burning sustainer.
+    stack, coast, burning = mission.flights["sustainer"]
+    assert coast.solution[0][0] == pytest.approx(1.5)
+    assert coast.t_final == pytest.approx(2.5, abs=1e-9)
+    assert burning.solution[0][0] == pytest.approx(2.5, abs=1e-9)
+    assert stack is mission.flights["booster"][0]
+
+
+def test_an_unlit_stage_coasts_at_its_full_mass_without_thrust(example_plain_env):
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    _, coast, burning = mission.flights["sustainer"]
+    full_mass = sustainer.rocket.total_mass(0)
+    assert coast.rocket.total_mass(1.6) == pytest.approx(full_mass)
+    assert coast.rocket.total_mass(2.4) == pytest.approx(full_mass)
+    assert coast.rocket.motor.thrust(2.0) == 0
+    # No jump in mass at ignition.
+    assert burning.rocket.total_mass(2.5) == pytest.approx(full_mass)
+    assert burning.rocket.motor.thrust(3.0) > 0
+
+
+def test_a_deployable_can_eject_while_its_stage_coasts_unlit(example_plain_env):
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=1.5,
+        stage=sustainer,
+        free_rocket=Rocket(
+            radius=0.02,
+            mass=0.2,
+            inertia=(0.001, 0.001, 0.0001),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.0,
+        ),
+        ejection=at_time(2.0),
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ejection:payload"] == pytest.approx(2.0, abs=1e-9)
+    assert event_times["ignition:sustainer"] == pytest.approx(2.5, abs=1e-9)
+    # The stack, the coast with the payload, the coast without, burning.
+    assert len(mission.flights["sustainer"]) == 4
+    coast_alone = mission.flights["sustainer"][2]
+    assert coast_alone.rocket.total_mass(2.2) == pytest.approx(
+        sustainer.rocket.total_mass(0)
+    )
+
+
+def test_mission_raises_when_an_ignition_never_fires(example_plain_env):
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(1.0e4))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="sustainer.*ignition.*never"):
+        _mission(vehicle, example_plain_env)
+
+
+def test_the_first_stage_cannot_ignite_on_an_event(example_plain_env):
+    booster, sustainer = _two_stage_vehicle()
+    booster = Stage(
+        name="booster",
+        rocket=booster.rocket,
+        separation=booster.separation,
+        ignition=at_time(1.0),
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="booster.*liftoff"):
+        _mission(vehicle, example_plain_env)
+
+
+def test_stage_ignition_must_be_an_event():
+    booster, _ = _two_stage_vehicle()
+    with pytest.raises(TypeError, match="ignition"):
+        Stage(name="sustainer", rocket=booster.rocket, ignition=2.0)
+
+
+def test_stage_ignition_event_and_ignition_delay_are_exclusive():
+    booster, _ = _two_stage_vehicle()
+    with pytest.raises(ValueError, match="ignition_delay"):
+        Stage(
+            name="sustainer",
+            rocket=booster.rocket,
+            ignition=at_time(2.0),
+            ignition_delay=1.0,
+        )
