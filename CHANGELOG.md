@@ -36,6 +36,8 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: fetch Windy forecasts from the official Point Forecast API, which requires an API key [#1254](https://github.com/RocketPy-Team/RocketPy/pull/1254)
+
 ## [v1.14.0] - 2026-11-29
 
 ### Breaking changes
