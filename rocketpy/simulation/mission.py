@@ -799,3 +799,39 @@ class Mission:
 
 def _configuration_name(active_stages, carried_deployables):
     return "+".join(body.name for body in (*active_stages, *carried_deployables))
+
+
+def _wrap_event(event):
+    """A copy of a user's staging Event that also ends the Flight it fires in.
+
+    This is the only place Mission builds on the Event system, so a change to
+    Events upstream is absorbed here. The copy runs the user's own callback,
+    inside the Flight and at the event's time, then asks the Flight to stop
+    there so Mission can split the vehicle at that state. The user's Event is
+    never modified: its ``triggered_times`` stay empty, and the copy's record
+    the firing instead.
+
+    The Flight ends exactly at the event only when the event can be located
+    within a solver step: it has an ``exact_time_function``, or its trigger is
+    ``"apogee"`` and the Flight runs with ``terminate_on_apogee=True``.
+    Otherwise it ends at the end of the step in which the trigger became true.
+
+    Parameters
+    ----------
+    event : rocketpy.Event
+        The user's Event, e.g. a Stage's ``separation``.
+
+    Returns
+    -------
+    rocketpy.Event
+        A deep copy whose callback also terminates the Flight.
+    """
+    staging_event = deepcopy(event)
+    user_callback = staging_event.callback
+
+    def callback(context):
+        user_callback(context)
+        context.commands.terminate_flight()
+
+    staging_event.callback = callback
+    return staging_event
