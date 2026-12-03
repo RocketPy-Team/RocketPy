@@ -5,13 +5,16 @@ from copy import deepcopy
 from typing import NamedTuple
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 from rocketpy.mathutils.function import Function
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
+from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.simulation.events.event import PRESETS, Event
+from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
 
 # Colors for plot_timeline()'s event markers, keyed by the event name's
@@ -555,9 +558,7 @@ class Mission:
         """
         if initial_solution is not None:
             due = [
-                event
-                for event in pending
-                if _fires_at_handoff(event, initial_solution, fired_at_handoff)
+                event for event in pending if _fires_at_handoff(event, fired_at_handoff)
             ]
             if due:
                 return due, initial_solution
@@ -568,20 +569,25 @@ class Mission:
             rocket,
             name=name,
             initial_solution=initial_solution,
-            terminate_on_apogee=any(_is_apogee_event(e.event) for e in pending),
+            terminate_on_apogee=_ends_on_apogee(pending, initial_solution),
             custom_events=staging_events,
         )
-        fired = [
-            event
+        fired_pairs = [
+            (event, staging_event)
             for event, staging_event in zip(pending, staging_events)
             if staging_event.triggered_times
         ]
+        fired = [event for event, _ in fired_pairs]
         if not fired:
             described = ", ".join(_describe(event) for event in pending)
             raise ValueError(
                 f"The {described} never fired; the flight of '{name}' ended at "
                 f"t={flight.t_final:.3f} s with the vehicle still whole."
             )
+        # Only now is it known which events the flight really ended on: run
+        # their callbacks, each once, in the order they are applied.
+        for _, staging_event in fired_pairs:
+            staging_event.run_user_callback()
         self._register_flight((*active_stages, *carried_deployables), flight)
         if is_root:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
@@ -599,7 +605,9 @@ class Mission:
         separation_time = ending_state[0]
         self.timeline.append((separation_time, f"separation:{bottom.name}"))
 
-        split = self._split_at_separation(active_stages, carried_deployables, bottom)
+        split = self._split_at_separation(
+            active_stages, carried_deployables, bottom, separation_time
+        )
         (
             departing_deployables,
             remaining_stages,
@@ -621,8 +629,8 @@ class Mission:
         )
 
         if remaining_stages[0].ignition is not None:
-            unlit_rocket = self.vehicle.flight_rocket(
-                remaining_stages, remaining_deployables, unlit=True
+            unlit_rocket = self._unlit_rocket(
+                remaining_stages, remaining_deployables, bottom.burn_out_time
             )
             remaining_initial = self._handoff_state(
                 ending_state, rocket, unlit_rocket, remaining_delta_v
@@ -678,16 +686,35 @@ class Mission:
             fired_at_handoff=fired_with_it,
         )
 
-    def _split_at_separation(self, active_stages, carried_deployables, bottom):
+    def _unlit_rocket(self, active_stages, carried_deployables, last_burn_out_time):
+        """The composed Rocket of a stack coasting unlit, whose EmptyMotor
+        reports the burnout of the stage that fired last.
+
+        An Event reads the burnout from ``context.rocket.motor``, e.g.
+        ``after_burnout``. During the coast that is the burnout of the stage
+        that last fired, not the EmptyMotor's own placeholder.
+        """
+        rocket = self.vehicle.flight_rocket(
+            active_stages, carried_deployables, unlit=True
+        )
+        rocket.motor.burn_out_time = last_burn_out_time
+        return rocket
+
+    def _split_at_separation(
+        self, active_stages, carried_deployables, bottom, separation_time
+    ):
         """Everything _separate needs about the two children of a
         separation: which deployables go with which body, the departing
         body's own composed Rocket, and the momentum-conserving
-        separation_delta_v split between the two (the departing stage is
-        spent - dry_mass; the remaining stack hasn't ignited its new
+        separation_delta_v split between the two (the departing stage at
+        its mass at ``separation_time``, its dry mass unless it separates
+        before burning out; the remaining stack hasn't ignited its new
         bottom stage yet - full total_mass at that stage's own t=0).
         """
+        # By name: after an earlier separation the bottom stage is a copy
+        # with its motor time-shifted, not the Stage the deployable names.
         departing_deployables = tuple(
-            d for d in carried_deployables if d.stage is bottom
+            d for d in carried_deployables if d.stage.name == bottom.name
         )
         remaining_deployables = tuple(
             d for d in carried_deployables if d not in departing_deployables
@@ -699,7 +726,7 @@ class Mission:
             remaining_stages, remaining_deployables
         )
         departing_delta_v, remaining_delta_v = self._momentum_split(
-            departing_rocket.dry_mass,
+            departing_rocket.total_mass(separation_time),
             remaining_rocket.total_mass(0),
             bottom.separation_delta_v,
         )
@@ -732,8 +759,12 @@ class Mission:
         remaining_deployables = tuple(
             d for d in carried_deployables if d is not deployable
         )
-        carrier_rocket = self.vehicle.flight_rocket(
-            active_stages, remaining_deployables, unlit=unlit
+        carrier_rocket = (
+            self._unlit_rocket(
+                active_stages, remaining_deployables, rocket.motor.burn_out_time
+            )
+            if unlit
+            else self.vehicle.flight_rocket(active_stages, remaining_deployables)
         )
         carrier_delta_v, deployable_delta_v = self._momentum_split(
             carrier_rocket.total_mass(ejection_time),
@@ -915,6 +946,9 @@ class Mission:
         motor.burn_out_time += ignition_time
 
         shifted_rocket = deepcopy(bottom.rocket)
+        # Swapping in the shifted copy of the stage's own motor: clear the
+        # old one first, as Rocket warns when a motor replaces another.
+        shifted_rocket.motor = EmptyMotor()
         shifted_rocket.add_motor(motor, bottom.rocket.motor_position)
         shifted_stage = Stage(
             name=bottom.name,
@@ -964,21 +998,27 @@ def _pending_events(active_stages, carried_deployables, unlit=False):
     return pending
 
 
-def _fires_at_handoff(pending_event, initial_solution, fired_at_handoff):
-    """Whether ``pending_event`` fires at a configuration's first instant.
-
-    It does when it fired together with the event that split the parent
-    configuration. An apogee event also does when the body is handed off
-    at or past its apogee, e.g. a departing stage slowed by its
-    separation_delta_v: Flight's apogee search needs the flight to start
-    out ascending, and there is no time spent climbing left to represent.
+def _fires_at_handoff(pending_event, fired_at_handoff):
+    """Whether ``pending_event`` fired together with the event that split
+    the parent configuration, so it applies at this one's first instant.
     """
-    if any(
+    return any(
         pending_event.kind == fired.kind and pending_event.body is fired.body
         for fired in fired_at_handoff
-    ):
-        return True
-    return _is_apogee_event(pending_event.event) and initial_solution[6] <= 0
+    )
+
+
+def _ends_on_apogee(pending, initial_solution):
+    """Whether the Flight racing ``pending`` runs with terminate_on_apogee,
+    so that an apogee event among them fires at the exact apogee.
+
+    Not when the flight starts at or past its apogee, e.g. a departing stage
+    slowed by its separation_delta_v: Flight's apogee search needs the
+    flight to start out ascending. The apogee event then fires after the
+    first solver step, like any condition already true at a handoff.
+    """
+    starts_descending = initial_solution is not None and initial_solution[6] <= 0
+    return not starts_descending and any(_is_apogee_event(e.event) for e in pending)
 
 
 def _describe(pending_event):
@@ -990,11 +1030,17 @@ def _wrap_event(event):
     """A copy of a user's staging Event that also ends the Flight it fires in.
 
     This is the only place Mission builds on the Event system, so a change to
-    Events upstream is absorbed here. The copy runs the user's own callback,
-    inside the Flight and at the event's time, then asks the Flight to stop
-    there so Mission can split the vehicle at that state. The user's Event is
-    never modified: its ``triggered_times`` stay empty, and the copy's record
-    the firing instead.
+    Events upstream is absorbed here. When the copy fires, it keeps a snapshot
+    of the context and asks the Flight to stop there, so Mission can split the
+    vehicle at that state. The user's Event is never modified: its
+    ``triggered_times`` stay empty, and the copy's record the firing instead.
+
+    The user's callback is not run inside the Flight. Events found true in
+    the same solver step each run at their own exact time, in order of
+    priority, and one that ends the Flight earlier undoes the others, but
+    cannot undo what their callbacks did. So the copy's
+    ``run_user_callback()`` runs it, with the snapshot, once Mission knows the
+    event really ended the Flight.
 
     The Flight ends exactly at the event only when the event can be located
     within a solver step: it has an ``exact_time_function``, or its trigger is
@@ -1011,19 +1057,50 @@ def _wrap_event(event):
     Returns
     -------
     rocketpy.Event
-        A deep copy whose callback also terminates the Flight.
+        A deep copy whose callback terminates the Flight, with a
+        ``run_user_callback()`` method.
     """
     staging_event = deepcopy(event)
     if _is_apogee_event(event):
         staging_event.trigger = _at_root_found_apogee
     user_callback = staging_event.callback
+    fired_at = {}
 
     def callback(context):
-        user_callback(context)
+        fired_at["context"] = _snapshot(context)
         context.commands.terminate_flight()
 
+    def run_user_callback():
+        user_callback(fired_at["context"])
+
     staging_event.callback = callback
+    staging_event.run_user_callback = run_user_callback
     return staging_event
+
+
+def _snapshot(context):
+    """A copy of an Event's context that keeps describing its moment.
+
+    The Flight rewrites the context it gives every event as the solver step
+    goes on. The copy keeps the values of this moment, works out now the
+    derivatives that need the flight's current phase, and works out again
+    from the copied values those that need only them (``state``,
+    ``conditions``). The flight's solution and phase it points to stay
+    valid: the copy is only used when the Flight ended at this moment.
+    """
+    context.get("canonical_state_dot")
+    context.get("phase_name")
+    values = {
+        key: deepcopy(value) if isinstance(value, (np.ndarray, dict)) else value
+        for key, value in context.items()
+        if key not in ("state", "state_dot", "conditions")
+    }
+    return EventContext(
+        values,
+        solution=context._solution,
+        phase=context._phase,
+        output_events=context._output_events,
+    )
 
 
 def _is_apogee_event(event):

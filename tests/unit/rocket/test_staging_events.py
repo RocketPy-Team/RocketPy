@@ -91,10 +91,18 @@ def test_at_apogee_fires_exactly_at_apogee_with_terminate_on_apogee(
 def test_a_factory_runs_the_callback_it_is_given(example_plain_env):
     times = []
 
-    flight = _flight_ended_by(
-        example_plain_env,
-        at_time(2.0, callback=lambda context: times.append(context.time)),
+    staging_event = _wrap_event(
+        at_time(2.0, callback=lambda context: times.append(context.time))
     )
+    flight = Flight(
+        rocket=_rocket(),
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        custom_events=[staging_event],
+    )
+    staging_event.run_user_callback()
 
     assert times == [pytest.approx(flight.t_final)]
 

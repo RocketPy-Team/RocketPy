@@ -99,7 +99,7 @@ fixed order:
 1. the stage's separation or ignition,
 2. deployables, in the order they were added.
 
-Every callback of an Event that fired runs.
+The callback of every Event that fired runs once, in that same order.
 
 When a configuration starts, its first instant is never checked. An Event whose
 condition is already true then fires after the first solver step, e.g. an upper
@@ -110,18 +110,20 @@ Ignition
 
 A stage with an ``ignition`` Event coasts after the stage below separates. Until
 the Event fires, the stage flies as inert cargo at its full mass, with no
-thrust. Then its motor starts from its own time zero. Nothing burns during the
-coast, so ``after_burnout`` does not apply to an ignition. For an ignition a
-fixed time after the separation, use the stage's ``ignition_delay`` instead. A
-stage takes one or the other, not both.
+thrust. Then its motor starts from its own time zero. During the coast,
+``after_burnout`` counts from the burnout of the stage that fired last, e.g.
+``ignition=after_burnout(4.0)`` ignites 4 s after the stage below burned out.
+For an ignition a fixed time after the separation, use the stage's
+``ignition_delay`` instead. A stage takes an ignition Event or an
+``ignition_delay``, not both.
 
 The first stage ignites at liftoff and cannot take an ignition Event.
 
 What Mission does with your Event
 ---------------------------------
 
-``Mission`` never modifies your Event. It flies a deep copy whose callback runs
-yours and then ends the flight. So:
+``Mission`` never modifies your Event. It flies a deep copy that ends the flight
+where it fires. So:
 
 - your Event's ``triggered_times`` stay empty. ``Mission.fired_events`` lists
   ``(time, event_name, event)`` for each split, with your own Event, and
@@ -129,6 +131,10 @@ yours and then ends the flight. So:
 - anything the copy shares with your Event, such as an object its callback
   closes over, is shared, and changes made to it in the callback are seen
   outside,
+- your callback runs once for each split your Event causes, as soon as the
+  flight ends there and before the next flights start. Its ``context`` describes
+  the moment the Event fired, as it would inside the flight. The flight is
+  already over, so requests made through ``context.commands`` change nothing,
 - a stage or deployable that never sees its Event fire makes ``Mission`` raise
   a ``ValueError`` that names it, rather than finishing the flight with it still
   attached.

@@ -94,9 +94,22 @@ class MultiStageRocket:
             ejection=ejection,
             separation_delta_v=separation_delta_v,
         )
-        deployable.stage = stage if stage is not None else self.stages[-1]
+        deployable.stage = self._carrying_stage(stage)
         self.deployables.append(deployable)
         return deployable
+
+    def _carrying_stage(self, stage):
+        """The Stage of this vehicle that ``stage`` names: a Stage, a stage
+        name, or None for the top stage.
+        """
+        if stage is None:
+            return self.stages[-1]
+        if isinstance(stage, str):
+            for candidate in self.stages:
+                if candidate.name == stage:
+                    return candidate
+            raise ValueError(f"No stage named {stage!r} in this MultiStageRocket.")
+        return self.stages[self._index_of_stage(stage)]
 
     def _index_of_stage(self, stage):
         """Index of ``stage`` within ``self.stages``, matched by name

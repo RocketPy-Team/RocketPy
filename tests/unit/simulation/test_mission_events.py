@@ -69,17 +69,21 @@ def test_wrapped_event_ends_the_flight_exactly_where_its_exact_time_function_is_
 def test_wrapped_event_runs_the_users_callback_once_and_leaves_the_event_untouched(
     example_plain_env,
 ):
+    # The callback runs when Mission asks, after the Flight, with the context
+    # of the moment the event fired.
     calls = []
     user_event = Event(
-        lambda context: calls.append(context.time),
+        lambda context: calls.append((context.time, context.height_agl)),
         trigger=lambda context: context.height_agl >= 20.0,
         exact_time_function=lambda context: context.height_agl - 20.0,
     )
     staging_event = _wrap_event(user_event)
 
     flight = _flight(example_plain_env, [staging_event])
+    assert not calls
+    staging_event.run_user_callback()
 
-    assert calls == [pytest.approx(flight.t_final)]
+    assert calls == [(pytest.approx(flight.t_final), pytest.approx(20.0, abs=1e-6))]
     assert staging_event is not user_event
     assert not user_event.triggered_times
 
@@ -101,6 +105,7 @@ def test_wrapped_apogee_event_fires_at_the_exact_apogee_with_terminate_on_apogee
     )
 
     flight = _flight(example_plain_env, [staging_event], terminate_on_apogee=True)
+    staging_event.run_user_callback()
 
     assert staging_event.triggered_times == [pytest.approx(reference.apogee_time)]
     assert flight.t_final == pytest.approx(reference.apogee_time)
@@ -138,3 +143,85 @@ def test_wrapped_apogee_event_fires_from_a_handoff_state(example_plain_env):
     )
 
     assert staging_event.triggered_times == [pytest.approx(flight.apogee_time)]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Upstream Event bug: when a solver step also holds the apogee, the "
+    "exact-time search starts at the apogee row, so an event due earlier in "
+    "that step fires at the end of the step instead.",
+)
+def test_an_exact_event_due_just_before_apogee_fires_at_its_moment(
+    example_plain_env,
+):
+    reference = _flight(example_plain_env, [])
+    times = [row[0] for row in reference.solution]
+    step_start = max(t for t in times if t < reference.apogee_time - 1e-9)
+    target = (step_start + reference.apogee_time) / 2
+    staging_event = _wrap_event(
+        Event(
+            lambda context: None,
+            trigger=lambda context: context.time - target >= 0,
+            exact_time_function=lambda context: context.time - target,
+        )
+    )
+
+    _flight(example_plain_env, [staging_event])
+
+    assert staging_event.triggered_times == [pytest.approx(target, abs=1e-6)]
+
+
+def test_the_callback_context_describes_the_moment_the_event_fired(
+    example_plain_env,
+):
+    # Run after the Flight, the callback reads what a callback run inside an
+    # identical Flight, at the event, reads.
+    def reader(seen):
+        def read_context(context):
+            seen.update(
+                time=context.time,
+                vz=context.state.vz,
+                vz_dot=context.state_dot.vz,
+                mach=context.mach,
+                phase=context.phase_name,
+            )
+
+        return read_context
+
+    def height_past_20(context):
+        return context.height_agl - 20.0
+
+    after_flight = {}
+    staging_event = _wrap_event(
+        Event(
+            reader(after_flight),
+            trigger=lambda context: height_past_20(context) >= 0,
+            exact_time_function=height_past_20,
+        )
+    )
+    _flight(example_plain_env, [staging_event])
+    staging_event.run_user_callback()
+
+    in_flight = {}
+    read_in_flight = reader(in_flight)
+
+    def read_then_stop(context):
+        read_in_flight(context)
+        context.commands.terminate_flight()
+
+    _flight(
+        example_plain_env,
+        [
+            Event(
+                read_then_stop,
+                trigger=lambda context: height_past_20(context) >= 0,
+                exact_time_function=height_past_20,
+            )
+        ],
+    )
+
+    assert in_flight["phase"] == "free_flight"
+    for key, value in in_flight.items():
+        assert after_flight[key] == (
+            value if isinstance(value, str) else pytest.approx(value)
+        )

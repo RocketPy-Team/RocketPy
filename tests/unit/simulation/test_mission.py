@@ -4,7 +4,7 @@ import warnings
 import matplotlib.pyplot as plt
 import pytest
 
-from rocketpy import Event, Flight
+from rocketpy import Environment, Event, Flight
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
@@ -1845,3 +1845,209 @@ def test_mission_records_which_event_fired_for_each_split(example_plain_env):
     event_times = dict((name, t) for t, name in mission.timeline)
     for time, name, _ in mission.fired_events:
         assert time == event_times[name]
+
+
+def _small_payload_rocket():
+    return Rocket(
+        radius=0.02,
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+
+
+@pytest.mark.parametrize("stage_given_as", ["object", "name"])
+def test_a_deployable_riding_the_middle_stage_departs_with_it(
+    example_plain_env, stage_given_as
+):
+    booster, sustainer, kick = _three_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer, kick])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=1.5,
+        stage=sustainer if stage_given_as == "object" else "sustainer",
+        free_rocket=_small_payload_rocket(),
+        ejection=at_apogee(),
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    flown_with = [flight.name for flight in mission.flights["payload"]]
+    assert flown_with[:3] == [
+        "booster+sustainer+kick+payload",
+        "sustainer+kick+payload",
+        "sustainer+payload",
+    ]
+
+
+def test_add_deployable_resolves_a_stage_given_by_name():
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    deployable = vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=0.5,
+        stage="booster",
+    )
+
+    assert deployable.stage is booster
+
+
+def test_add_deployable_refuses_a_stage_that_is_not_in_the_vehicle():
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="kick"):
+        vehicle.add_deployable(
+            name="payload",
+            mass=0.2,
+            inertia=(0.001, 0.001, 0.0001),
+            position=0.5,
+            stage="kick",
+        )
+
+
+def test_an_apogee_ejection_already_due_at_handoff_runs_its_callback(
+    example_plain_env,
+):
+    # The booster's big separation kick leaves it descending at once, so the
+    # payload it carries ejects at its apogee right after the separation.
+    calls = []
+    booster, sustainer = _two_stage_vehicle(
+        booster_separation=0.5, booster_separation_delta_v=1000.0
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=0.5,
+        stage=booster,
+        free_rocket=_small_payload_rocket(),
+        ejection=at_apogee(callback=lambda context: calls.append(context.time)),
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert calls == [pytest.approx(event_times["ejection:payload"])]
+    assert event_times["ejection:payload"] == pytest.approx(
+        event_times["separation:booster"], abs=0.05
+    )
+
+
+def test_shifting_a_motor_ignition_logs_no_motor_overwrite_warning(
+    example_plain_env, caplog
+):
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    _mission(vehicle, example_plain_env)
+
+    assert "Overwriting previous motor" not in caplog.text
+
+
+def test_a_stage_separating_mid_burn_splits_momentum_with_its_unburnt_propellant(
+    example_plain_env,
+):
+    delta_v = 10.0
+    booster, sustainer = _two_stage_vehicle(booster_separation_delta_v=delta_v)
+    booster.separation = at_time(0.6)  # the booster burns until 1.0 s
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    booster_mass = booster.rocket.total_mass(0.6)
+    assert booster_mass > booster.rocket.dry_mass
+    sustainer_mass = sustainer.rocket.total_mass(0)
+    total_mass = booster_mass + sustainer_mass
+    ending_vz = mission.flights["booster"][0].solution[-1][6]
+    assert mission.flights["booster"][-1].solution[0][6] == pytest.approx(
+        ending_vz - (sustainer_mass / total_mass) * delta_v
+    )
+    assert mission.flights["sustainer"][-1].solution[0][6] == pytest.approx(
+        ending_vz + (booster_mass / total_mass) * delta_v
+    )
+
+
+def test_after_burnout_during_an_unlit_coast_counts_from_the_last_burnout(
+    example_plain_env,
+):
+    # The booster burns for 1.5 s and separates 0.2 s later; the sustainer
+    # coasts unlit until 3.0 s. Its payload ejects 0.9 s after the last
+    # burnout, the booster's: at 2.4 s, during the coast.
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(3.0))
+    booster.rocket.add_motor(
+        PointMassMotor(
+            thrust_source=400,
+            dry_mass=1.0,
+            propellant_initial_mass=2.0,
+            burn_time=1.5,
+        ),
+        position=0.0,
+    )
+    booster.separation = after_burnout(0.2)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        position=1.5,
+        stage=sustainer,
+        free_rocket=_small_payload_rocket(),
+        ejection=after_burnout(0.9),
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["separation:booster"] == pytest.approx(1.7, abs=1e-9)
+    assert event_times["ejection:payload"] == pytest.approx(2.4, abs=1e-9)
+
+
+def test_ignition_after_burnout_counts_from_the_burnout_of_the_stage_below(
+    example_plain_env,
+):
+    # The booster burns out at 1.0 s and separates at 1.5 s.
+    booster, sustainer = _two_stage_vehicle_igniting_on(after_burnout(0.8))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ignition:sustainer"] == pytest.approx(1.8, abs=1e-9)
+    assert event_times["burnout:sustainer"] == pytest.approx(2.8, abs=1e-9)
+
+
+def test_each_staging_callback_runs_once_at_its_own_moment():
+    # Both ejections come true in the same solver step, the one listed first
+    # later than the other. The flight ends at the earlier one, so the later
+    # one must not run its callback there as well as in the next flight.
+    calls = []
+
+    def recorded(name, time):
+        return at_time(time, callback=lambda c: calls.append((name, c.time)))
+
+    vehicle, _ = _carrier_with_two_deployables(
+        recorded("payload_a", 2.0), recorded("payload_b", 1.9)
+    )
+
+    Mission(
+        vehicle=vehicle,
+        environment=Environment(),
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        max_time=60,
+    )
+
+    assert calls == [
+        ("payload_b", pytest.approx(1.9, abs=1e-9)),
+        ("payload_a", pytest.approx(2.0, abs=1e-9)),
+    ]
