@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 from pytest import approx
 
-from rocketpy.exceptions import InvalidParameterError
 from rocketpy import Accelerometer, Environment
+from rocketpy.exceptions import InvalidParameterError
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.sensors.magnetometer import Magnetometer
 from rocketpy.tools import euler313_to_quaternions
@@ -449,12 +449,12 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     inertial_acceleration = Vector(U_DOT[3:6]) - Vector([0, 0, -gravity])
     omega = Vector(U[10:13])
     omega_dot = Vector(U_DOT[10:13])
-    body_acceleration = Matrix.transformation(U[6:10]).transpose @ inertial_acceleration
-    a_body = (
-        body_acceleration
+    acceleration = (
+        inertial_acceleration
         + Vector.cross(omega_dot, relative_position)
         + Vector.cross(omega, Vector.cross(omega, relative_position))
     )
+
     # calculate total rotation matrix
     cross_axis_sensitivity = Matrix(
         [
@@ -466,12 +466,13 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     sensor_rotation = Matrix.transformation(
         euler313_to_quaternions(*np.deg2rad([60, 60, 60]))
     )
-    total_rotation_sensor_to_body = sensor_rotation @ cross_axis_sensitivity
-    # expected measurement without noise in sensor frame
-    ax, ay, az = total_rotation_sensor_to_body.transpose @ a_body
+    total_rotation = sensor_rotation @ cross_axis_sensitivity
+    rocket_rotation = Matrix.transformation(U[6:10]).transpose
+    # expected measurement without noise
+    ax, ay, az = total_rotation @ (rocket_rotation @ acceleration)
     # expected measurement with constant bias
-    ax += 0
-    ay += 0.3
+    ax += 0.5
+    ay += 0.5
     az += 0.5
 
     # A twin with the same RNG state but no gravity draws the same noise, so

@@ -31,13 +31,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 Attention: The newest changes should be on top -->
 
 ### Added
+
 - ENH: Creation of the magnetometer sensor [#1190](https://github.com/RocketPy-Team/RocketPy/pull/1190)
   Adds the `Magnetometer` sensor, which models Earth's geomagnetic field with the World Magnetic Model (via the new `pywmm` dependency) and the magnetic distortions a rocket imposes on it: hard iron as a constant offset, soft iron through the new `Plate` class, and power interference through the new `Wire` class. `Rocket.add_plate`, `Rocket.add_wire` and `Rocket.general_radius` are added to support them, together with plots and prints for both new classes.
+
 ### Changed
 
 ### Fixed
-- BUG: Correct the accelerometer's frame changes [#1190](https://github.com/RocketPy-Team/RocketPy/pull/1190)
-  `Accelerometer.measure` added the lever-arm terms, which are body frame quantities, straight onto the inertial frame acceleration before rotating, and then applied `_total_rotation_sensor_to_body` in the sensor-to-body direction to reach the sensor frame rather than its transpose. Readings from an accelerometer mounted off the center of dry mass, or with a non-identity `orientation`, change as a result. `Gyroscope` applies the same rotation in the same direction and is left untouched here, so that its own change can be reviewed on its own.
+
 ## [v1.14.0] - 2026-11-29
 
 ### Breaking changes

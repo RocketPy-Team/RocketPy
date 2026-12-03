@@ -5,8 +5,8 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from rocketpy.environment import Environment
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
-from rocketpy import Environment, Flight
 from rocketpy.rocket.components import Components
 from rocketpy.sensors.accelerometer import Accelerometer
 from rocketpy.sensors.barometer import Barometer
@@ -248,6 +248,8 @@ def test_magnetometer_with_wires_and_plates_in_flight(
     # The plates and wires must actually have moved the reading.
     assert magnetometer._soft_iron_distortion_matrix != Matrix.identity()
     assert magnetometer.magnetic_interference != [0, 0, 0]
+
+
 def test_accelerometer_gravity_in_flight(
     calisto, calisto_nose_cone, calisto_tail, calisto_trapezoidal_fins
 ):

@@ -1322,6 +1322,8 @@ def test_general_radius(calisto_robust):
             assert 0 <= current_radius <= calisto_robust.radius
             assert current_radius < prev
             prev = current_radius
+
+
 def test_static_margin_follows_surface_radius_changed_after_adding(
     calisto_motorless,
 ):

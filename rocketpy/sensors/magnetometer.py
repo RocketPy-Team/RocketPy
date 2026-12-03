@@ -684,7 +684,7 @@ class Magnetometer(InertialSensor):
             self.initial_soft_iron_distortion_matrix == "plates"
             and not self.total_soft_iron_distortion_matrix_computed
         ):
-            for plate, _, _ in rocket.plates:
+            for plate, _ in rocket.plates:
                 # Computing the matrix is what is cached on the plate; the
                 # contribution of every plate has to be summed in either way,
                 # otherwise a plate whose matrix happened to be computed

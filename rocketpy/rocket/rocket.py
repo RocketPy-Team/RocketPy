@@ -1227,16 +1227,10 @@ class Rocket:
             self.rail_buttons = Components()
             self.rail_buttons.add(surface, position)
         else:
-            # ref_factor corrects lift for different reference areas
-            if getattr(surface, "rocket_radius", None) is not None:
-                ref_factor = (surface.rocket_radius / self.radius) ** 2
-            else:
-                ref_factor = 1.0
-            self.aerodynamic_surfaces.add(surface, position, ref_factor=ref_factor)
+            self.aerodynamic_surfaces.add(surface, position)
             if isinstance(surface, NoseCone):
                 self.nose_cone = surface
                 self._nose_tip_from_ucs = position[2]
-            self.aerodynamic_surfaces.add(surface, position)
         self.__evaluate_single_surface_cp_to_cdm(surface, position)
 
     def add_surfaces(self, surfaces, positions):
@@ -2689,10 +2683,10 @@ class Rocket:
                         )
             rocket._add_controllers(controller)
 
-        for wire, position_endpoints, _ in data.get("wires", []):
+        for wire, position_endpoints in data.get("wires", []):
             rocket.add_wire(wire, position_endpoints)
 
-        for plate, [position, height], _ in data.get("plates", []):
+        for plate, [position, height] in data.get("plates", []):
             rocket.add_plate(plate, position, height)
 
         return rocket
