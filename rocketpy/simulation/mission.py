@@ -650,22 +650,17 @@ class Mission:
     def _register_flight(self, bodies, flight):
         for body in bodies:
             self.flights.setdefault(body.name, []).append(flight)
-        # Flight.apogee_time defaults to 0 (not some "not found" sentinel)
-        # when the flight ends - via separation, or max_time - before it
-        # ever reaches a genuine local-altitude-maximum: this phase's
-        # vehicle was still ascending the whole time, and its true
-        # apogee happens later, in a subsequent configuration's own
-        # flight (which will get its own, correctly-timed apogee entry).
-        # Whether THIS flight actually reached one is settled by its own
-        # physics, not by comparing apogee_time against its time bounds
-        # (an ejection flight runs with terminate_on_apogee=True and so
-        # ends EXACTLY at its own apogee, by design - apogee_time then
-        # sits right at this flight's own end, which a bounds check
-        # would wrongly treat the same as "never reached"): a flight
-        # that's already at or past its peak by the time it ends
-        # (vz <= 0) did reach a real apogee within it; one still
-        # ascending at the end (vz > 0) did not.
-        if flight.solution[-1][6] <= 0:
+        # Flight's built-in apogee event sets apogee_time only when vz
+        # crosses from positive to non-positive within this flight, which
+        # needs at least one step after its first instant. Otherwise
+        # apogee_time keeps its default 0. That happens to a flight cut
+        # short while still climbing (its apogee belongs to a later
+        # flight), and to a body handed off at or past the peak, e.g.
+        # after a deployable ejects at apogee. A real apogee is therefore
+        # always strictly after this flight's own start; testing that,
+        # rather than the sign of the final vz, does not depend on which
+        # side of zero the root-found apogee row lands.
+        if flight.apogee_time > flight.solution[0][0]:
             self.timeline.append((flight.apogee_time, f"apogee:{flight.name}"))
 
     def _run_flight(

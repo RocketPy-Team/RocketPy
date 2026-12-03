@@ -1346,6 +1346,36 @@ def test_plot_trajectory_events_runs_for_the_degenerate_single_flight_case(
     assert mission.plot_trajectory_events(filename=None) is None
 
 
+def test_mission_timeline_places_each_apogee_inside_its_own_flight(
+    example_plain_env,
+):
+    # After a deployable ejects at apogee, the carrier and the payload each
+    # start their own flight already at (or just past) the peak. Neither
+    # reaches an apogee of its own, so Flight leaves apogee_time at its
+    # default 0. Logging that would claim an apogee at liftoff.
+    vehicle, _stage, _deployable = _single_stage_with_deployable_vehicle()
+
+    mission = Mission(
+        vehicle=vehicle,
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        max_time=20,
+    )
+
+    flights_by_name = {flight.name: flight for flight in mission.all_flights}
+    apogees = [
+        (time, name.removeprefix("apogee:"))
+        for time, name in mission.timeline
+        if name.startswith("apogee:")
+    ]
+    assert apogees
+    for time, flight_name in apogees:
+        flight = flights_by_name[flight_name]
+        assert flight.solution[0][0] < time <= flight.t_final
+
+
 def test_mission_timeline_includes_apogee_for_an_apogee_terminated_flight(
     example_plain_env,
 ):
