@@ -9,6 +9,7 @@ from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.plots.compare.compare_flights import CompareFlights
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
+from rocketpy.simulation.events.event import PRESETS
 from rocketpy.simulation.flight import Flight
 
 # Colors for plot_timeline()'s event markers, keyed by the event name's
@@ -403,11 +404,6 @@ class Mission:
                     "building a free-flight Rocket from add_surface()-added "
                     "surfaces is not yet implemented."
                 )
-            if deployable.ejection not in (None, "apogee"):
-                raise NotImplementedError(
-                    "Deployable.ejection currently only supports None "
-                    "(never) or 'apogee'."
-                )
 
         self.timeline.append((0.0, f"ignition:{self.vehicle.stages[0].name}"))
         self.timeline.append((0.0, "liftoff"))
@@ -438,24 +434,24 @@ class Mission:
             self.timeline.append((bottom.burn_out_time, f"burnout:{bottom.name}"))
 
         pending_separation = len(active_stages) > 1 and bottom.separation is not None
-        apogee_deployables = tuple(
-            d for d in carried_deployables if d.ejection == "apogee"
+        ejecting_deployables = tuple(
+            d for d in carried_deployables if d.ejection is not None
         )
-        if len(apogee_deployables) > 1:
+        if len(ejecting_deployables) > 1:
             raise NotImplementedError(
-                "More than one deployable ejecting at apogee from the same "
-                "configuration simultaneously is not yet supported."
+                "More than one deployable with an ejection pending from the "
+                "same configuration is not yet supported."
             )
 
         if pending_separation:
             self._walk_separation(
                 active_stages, carried_deployables, rocket, initial_solution, is_root
             )
-        elif apogee_deployables:
+        elif ejecting_deployables:
             self._walk_ejection(
                 active_stages,
                 carried_deployables,
-                apogee_deployables[0],
+                ejecting_deployables[0],
                 rocket,
                 initial_solution,
                 is_root,
@@ -481,7 +477,7 @@ class Mission:
             rocket,
             name=name,
             initial_solution=initial_solution,
-            terminate_on_apogee=_is_apogee_event(separation_event),
+            terminate_on_apogee=_is_apogee_event(bottom.separation),
             custom_events=[separation_event],
         )
         if not separation_event.triggered_times:
@@ -572,39 +568,49 @@ class Mission:
         initial_solution,
         is_root,
     ):
-        """Run to apogee, then recurse into the carrier (continuing
-        without the deployable) and the deployable (on its own
-        free_rocket).
+        """Run to the deployable's ejection Event, then recurse into the
+        carrier (continuing without the deployable) and the deployable
+        (on its own free_rocket).
 
         A handoff can leave a body already at or past its own apogee -
         e.g. a departing stage given a separation_delta_v that further
-        slows an already-near-peak trajectory. Flight's own apogee
-        root-finding assumes a flight starts out ascending; handing it
-        an already-descending initial_solution with
-        terminate_on_apogee=True crashes deep inside Flight's flight-
-        phase bookkeeping instead of raising a clear error. That case
-        skips running a Flight altogether and treats the handoff
-        instant itself as the ejection moment - there is no real time
-        spent "carrying the deployable while past apogee" to represent.
+        slows an already-near-peak trajectory. An apogee ejection then
+        happens at the handoff instant itself: Flight's apogee search
+        needs the flight to start out ascending, and there is no real
+        time spent "carrying the deployable while past apogee" to
+        represent.
         """
         name = _configuration_name(active_stages, carried_deployables)
-        already_past_apogee = initial_solution is not None and initial_solution[6] <= 0
+        ejection_event = _wrap_event(deployable.ejection)
+        apogee_ejection = _is_apogee_event(deployable.ejection)
+        already_past_apogee = (
+            apogee_ejection
+            and initial_solution is not None
+            and initial_solution[6] <= 0
+        )
         if already_past_apogee:
             ending_state = initial_solution
-            apogee_time = initial_solution[0]
+            ejection_time = initial_solution[0]
         else:
             flight = self._run_flight(
                 rocket,
                 name=name,
                 initial_solution=initial_solution,
-                terminate_on_apogee=True,
+                terminate_on_apogee=apogee_ejection,
+                custom_events=[ejection_event],
             )
+            if not ejection_event.triggered_times:
+                raise ValueError(
+                    f"Deployable '{deployable.name}': its ejection event never "
+                    f"fired; the flight of '{name}' ended at "
+                    f"t={flight.t_final:.3f} s with it still aboard."
+                )
             self._register_flight((*active_stages, *carried_deployables), flight)
             if is_root:
                 self.timeline.append((flight.out_of_rail_time, "rail_departure"))
             ending_state = flight.solution[-1]
-            apogee_time = flight.apogee_time
-        self.timeline.append((apogee_time, f"ejection:{deployable.name}"))
+            ejection_time = flight.t_final
+        self.timeline.append((ejection_time, f"ejection:{deployable.name}"))
 
         remaining_deployables = tuple(
             d for d in carried_deployables if d is not deployable
@@ -613,7 +619,7 @@ class Mission:
             active_stages, remaining_deployables
         )
         carrier_delta_v, deployable_delta_v = self._momentum_split(
-            carrier_rocket.total_mass(apogee_time),
+            carrier_rocket.total_mass(ejection_time),
             deployable.free_rocket.total_mass(0),
             deployable.separation_delta_v,
         )
@@ -825,6 +831,8 @@ def _wrap_event(event):
     within a solver step: it has an ``exact_time_function``, or its trigger is
     ``"apogee"`` and the Flight runs with ``terminate_on_apogee=True``.
     Otherwise it ends at the end of the step in which the trigger became true.
+    For an ``"apogee"`` trigger the copy fires on the root-found apogee row
+    (see :func:`_at_root_found_apogee`).
 
     Parameters
     ----------
@@ -837,6 +845,8 @@ def _wrap_event(event):
         A deep copy whose callback also terminates the Flight.
     """
     staging_event = deepcopy(event)
+    if _is_apogee_event(event):
+        staging_event.trigger = _at_root_found_apogee
     user_callback = staging_event.callback
 
     def callback(context):
@@ -854,4 +864,25 @@ def _is_apogee_event(event):
     its own apogee search then ends the solver step at the exact apogee, and
     the event fires on that row instead of at the end of a later step.
     """
-    return isinstance(event.trigger, str) and event.trigger == "apogee"
+    # Event replaces the "apogee" string by its preset condition when built,
+    # and a deep copy keeps that same function object.
+    return event.trigger is PRESETS["apogee"]
+
+
+# The Flight's apogee search (brentq, rtol 1e-8) leaves the time of the exact
+# apogee row off by about 3e-8 s near t = 3 s, so the row's vz is zero only to
+# within about 3e-7 m/s, and of either sign. A threshold 30 times that still
+# fires on that row, and fires early only if a solver step ends within about
+# 1e-6 s before apogee.
+_APOGEE_VZ_TOLERANCE = 1e-5
+
+
+def _at_root_found_apogee(context):
+    """The ``"apogee"`` preset, tolerant of the sign of vz on the exact row.
+
+    The preset fires when vz <= 0 above the ground. On the row where the
+    Flight's own apogee search ends the step, vz can come out slightly
+    positive, and the preset would then miss the apogee entirely in a Flight
+    that terminates there.
+    """
+    return context.state.vz <= _APOGEE_VZ_TOLERANCE and context.height_agl > 0

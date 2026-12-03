@@ -12,7 +12,7 @@ import pytest
 from rocketpy import Event, Flight
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.rocket.rocket import Rocket
-from rocketpy.simulation.mission import _wrap_event
+from rocketpy.simulation.mission import _is_apogee_event, _wrap_event
 
 
 def _rocket():
@@ -105,3 +105,36 @@ def test_wrapped_apogee_event_fires_at_the_exact_apogee_with_terminate_on_apogee
     assert staging_event.triggered_times == [pytest.approx(reference.apogee_time)]
     assert flight.t_final == pytest.approx(reference.apogee_time)
     assert vertical_speeds == [pytest.approx(0.0, abs=1e-6)]
+
+
+def test_an_apogee_trigger_is_recognised_after_the_event_resolves_it():
+    # Event replaces the "apogee" string with its own preset condition when it
+    # is built, so Mission must recognise that condition.
+    apogee_event = Event(lambda context: None, trigger="apogee")
+    other_event = Event(lambda context: None, trigger=lambda context: True)
+
+    assert _is_apogee_event(apogee_event)
+    assert not _is_apogee_event(other_event)
+
+
+def test_wrapped_apogee_event_fires_from_a_handoff_state(example_plain_env):
+    # The exact apogee row's vz is zero only to the root-finder's tolerance and
+    # may come out slightly positive, which the "apogee" preset (vz <= 0) alone
+    # would miss. Started mid-climb, as after a stage separation, the wrapped
+    # event must still fire at that row.
+    climbing = _flight(example_plain_env, [], terminate_on_apogee=False)
+    handoff_state = list(next(row for row in climbing.solution if row[0] >= 2.0))
+    staging_event = _wrap_event(Event(lambda context: None, trigger="apogee"))
+
+    flight = Flight(
+        rocket=_rocket(),
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        initial_solution=handoff_state,
+        terminate_on_apogee=True,
+        custom_events=[staging_event],
+    )
+
+    assert staging_event.triggered_times == [pytest.approx(flight.apogee_time)]

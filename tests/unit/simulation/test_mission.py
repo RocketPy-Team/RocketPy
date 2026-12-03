@@ -8,10 +8,12 @@ from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
 from rocketpy.rocket.multistage import (
+    Deployable,
     MultiStageRocket,
     Stage,
     after_burnout,
     at_altitude,
+    at_apogee,
 )
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import Mission
@@ -329,7 +331,7 @@ def test_two_stage_mission_splits_separation_delta_v_by_momentum_conservation(
     )
 
 
-def _single_stage_with_deployable_vehicle(deployable_delta_v=0.0):
+def _single_stage_with_deployable_vehicle(deployable_delta_v=0.0, ejection=None):
     """A carrier stage with a payload that ejects at apogee, via a fully
     built free_rocket (no add_surface() aerodynamics).
     """
@@ -368,11 +370,58 @@ def _single_stage_with_deployable_vehicle(deployable_delta_v=0.0):
         inertia=(0.001, 0.001, 0.0001),
         position=1.0,
         free_rocket=payload_rocket,
-        ejection="apogee",
+        ejection=ejection if ejection is not None else at_apogee(),
         separation_delta_v=deployable_delta_v,
     )
 
     return vehicle, stage, deployable
+
+
+def test_deployable_ejects_when_its_event_fires(example_plain_env):
+    # Ejection on a condition that is not apogee: the payload leaves as the
+    # carrier climbs through 20 m above ground, located exactly.
+    vehicle, _, _ = _single_stage_with_deployable_vehicle(ejection=at_altitude(20.0))
+
+    mission = Mission(
+        vehicle=vehicle,
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        max_time=20,
+    )
+
+    carrier_flight = mission.flights["carrier"][0]
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ejection:payload"] == pytest.approx(carrier_flight.t_final)
+    final_height = carrier_flight.solution[-1][3] - example_plain_env.elevation
+    assert final_height == pytest.approx(20.0, abs=1e-6)
+    assert carrier_flight.solution[-1][6] > 0  # still climbing: not at apogee
+
+
+def test_mission_raises_when_a_deployable_ejection_never_fires(example_plain_env):
+    vehicle, _, _ = _single_stage_with_deployable_vehicle(ejection=at_altitude(1.0e6))
+
+    with pytest.raises(ValueError, match="payload.*ejection.*never"):
+        Mission(
+            vehicle=vehicle,
+            environment=example_plain_env,
+            rail_length=1.0,
+            inclination=90,
+            heading=0,
+            max_time=20,
+        )
+
+
+def test_deployable_ejection_must_be_an_event():
+    with pytest.raises(TypeError, match="at_apogee"):
+        Deployable(
+            name="payload",
+            mass=1.0,
+            inertia=(0.001, 0.001, 0.0001),
+            position=1.0,
+            ejection="apogee",
+        )
 
 
 def test_deployable_ejects_at_apogee(example_plain_env):
@@ -771,7 +820,7 @@ def test_deployable_riding_sustainer_ejects_after_booster_separation(
             power_on_drag=0.5,
             center_of_mass_without_motor=0.0,
         ),
-        ejection="apogee",
+        ejection=at_apogee(),
     )
 
     mission = Mission(
@@ -838,7 +887,7 @@ def test_deployable_ejection_handles_handoff_already_past_apogee(example_plain_e
             power_on_drag=0.5,
             center_of_mass_without_motor=0.0,
         ),
-        ejection="apogee",
+        ejection=at_apogee(),
     )
 
     mission = Mission(
@@ -1158,7 +1207,7 @@ def test_deployable_with_powered_free_rocket(example_plain_env):
         inertia=(0.01, 0.01, 0.001),
         position=1.0,
         free_rocket=kick_rocket,
-        ejection="apogee",
+        ejection=at_apogee(),
     )
 
     mission = Mission(
@@ -1383,6 +1432,26 @@ def test_stage_separates_when_its_event_fires(example_plain_env):
     assert event_times["separation:booster"] == pytest.approx(stack_flight.t_final)
     final_height = stack_flight.solution[-1][3] - example_plain_env.elevation
     assert final_height == pytest.approx(8.0, abs=1e-6)
+
+
+def test_stage_separates_at_the_exact_apogee(example_plain_env):
+    booster, sustainer = _two_stage_vehicle()
+    booster.separation = at_apogee()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = Mission(
+        vehicle=vehicle,
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        max_time=20,
+    )
+
+    stack_flight = mission.flights["booster"][0]
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["separation:booster"] == pytest.approx(stack_flight.apogee_time)
+    assert stack_flight.t_final == pytest.approx(stack_flight.apogee_time)
 
 
 def test_mission_raises_when_a_stage_separation_never_fires(example_plain_env):
