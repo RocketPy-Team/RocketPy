@@ -1,6 +1,7 @@
 """One stage of a multistage rocket."""
 
 from rocketpy.rocket.multistage.separable_body import SeparableBody
+from rocketpy.simulation.events import Event
 
 
 class Stage(SeparableBody):
@@ -15,9 +16,11 @@ class Stage(SeparableBody):
         Stage name, e.g. "booster", "sustainer".
     rocket : Rocket
         This stage flying by itself, motor attached.
-    separation : Event, optional
+    separation : rocketpy.Event, optional
         When this stage (and everything below it) is jettisoned from the
-        stages above. Top stage: None.
+        stages above. Top stage: None. Any Event works; the ready-made ones
+        in this package fire exactly, e.g. ``after_burnout(0.5)`` or
+        ``at_altitude(3000)``. The Event's callback runs at the separation.
     separation_delta_v : float, optional
         See SeparableBody.
     ignition : Event, optional
@@ -50,6 +53,12 @@ class Stage(SeparableBody):
     ):
         super().__init__(name=name, separation_delta_v=separation_delta_v)
         self.rocket = rocket
+        if separation is not None and not isinstance(separation, Event):
+            raise TypeError(
+                f"Stage '{name}': separation must be a rocketpy Event or None, "
+                f"got {separation!r}. For a delay after burnout, use "
+                f"after_burnout({separation!r})."
+            )
         self.separation = separation
         self.ignition = ignition
         self.ignition_delay = ignition_delay

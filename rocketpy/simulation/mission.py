@@ -474,15 +474,23 @@ class Mission:
         ignition time-shifted).
         """
         bottom = active_stages[0]
-        separation_time = bottom.burn_out_time + bottom.separation
         name = _configuration_name(active_stages, carried_deployables)
 
+        separation_event = _wrap_event(bottom.separation)
         flight = self._run_flight(
             rocket,
             name=name,
             initial_solution=initial_solution,
-            max_time=separation_time,
+            terminate_on_apogee=_is_apogee_event(separation_event),
+            custom_events=[separation_event],
         )
+        if not separation_event.triggered_times:
+            raise ValueError(
+                f"Stage '{bottom.name}': its separation event never fired; "
+                f"the flight of '{name}' ended at t={flight.t_final:.3f} s "
+                "with the stage still attached."
+            )
+        separation_time = flight.t_final
         self._register_flight((*active_stages, *carried_deployables), flight)
         if is_root:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
@@ -670,6 +678,7 @@ class Mission:
         initial_solution=None,
         max_time=None,
         terminate_on_apogee=False,
+        custom_events=None,
     ):
         """Run one Flight in absolute mission time.
 
@@ -694,6 +703,7 @@ class Mission:
             ode_solver=self.ode_solver,
             verbose=self.verbose,
             name=name,
+            custom_events=custom_events,
         )
         self._all_flights.append(flight)
         return flight
@@ -835,3 +845,13 @@ def _wrap_event(event):
 
     staging_event.callback = callback
     return staging_event
+
+
+def _is_apogee_event(event):
+    """Whether ``event`` fires at apogee through the ``"apogee"`` trigger.
+
+    The Flight carrying such an event runs with ``terminate_on_apogee=True``:
+    its own apogee search then ends the solver step at the exact apogee, and
+    the event fires on that row instead of at the end of a later step.
+    """
+    return isinstance(event.trigger, str) and event.trigger == "apogee"

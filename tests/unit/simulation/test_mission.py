@@ -7,7 +7,12 @@ from rocketpy import Flight
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
-from rocketpy.rocket.multistage import MultiStageRocket, Stage
+from rocketpy.rocket.multistage import (
+    MultiStageRocket,
+    Stage,
+    after_burnout,
+    at_altitude,
+)
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import Mission
 
@@ -41,7 +46,7 @@ def _two_stage_vehicle(
     booster = Stage(
         name="booster",
         rocket=booster_rocket,
-        separation=booster_separation,
+        separation=after_burnout(booster_separation),
         separation_delta_v=booster_separation_delta_v,
     )
 
@@ -656,7 +661,9 @@ def _three_stage_vehicle():
         ),
         position=0.0,
     )
-    booster = Stage(name="booster", rocket=booster_rocket, separation=0.5)
+    booster = Stage(
+        name="booster", rocket=booster_rocket, separation=after_burnout(0.5)
+    )
 
     sustainer_rocket = Rocket(
         radius=0.08,
@@ -675,7 +682,9 @@ def _three_stage_vehicle():
         ),
         position=2.0,
     )
-    sustainer = Stage(name="sustainer", rocket=sustainer_rocket, separation=0.5)
+    sustainer = Stage(
+        name="sustainer", rocket=sustainer_rocket, separation=after_burnout(0.5)
+    )
 
     kick_rocket = Rocket(
         radius=0.04,
@@ -941,7 +950,9 @@ def test_two_stage_mission_with_hybrid_motor_bottom_stage(
         center_of_mass_without_motor=0.0,
     )
     booster_rocket.add_motor(hybrid_motor, position=0.0)
-    booster = Stage(name="booster", rocket=booster_rocket, separation=2.0)
+    booster = Stage(
+        name="booster", rocket=booster_rocket, separation=after_burnout(2.0)
+    )
 
     sustainer = _pointmass_stage("sustainer", 0.08, 3.0, thrust=100)
 
@@ -978,7 +989,7 @@ def test_two_stage_mission_with_liquid_motor_sustainer(liquid_motor, example_pla
         0.2,
         10.0,
         thrust=3000,
-        separation=1.5,
+        separation=after_burnout(1.5),
     )
 
     sustainer_rocket = Rocket(
@@ -1023,7 +1034,9 @@ def test_two_stage_mission_with_generic_motor_sustainer(
     # first 2s of the motor's own local clock. Mirrors the liquid-motor
     # test but for GenericMotor specifically (a different Motor
     # subclass with its own Function wiring).
-    booster = _pointmass_stage("booster", 0.2, 8.0, thrust=1500, separation=1.0)
+    booster = _pointmass_stage(
+        "booster", 0.2, 8.0, thrust=1500, separation=after_burnout(1.0)
+    )
 
     sustainer_rocket = Rocket(
         radius=0.15,
@@ -1078,7 +1091,9 @@ def test_mixed_coordinate_system_orientation_across_stages(example_plain_env):
         ),
         position=0.0,
     )
-    booster = Stage(name="booster", rocket=booster_rocket, separation=0.5)
+    booster = Stage(
+        name="booster", rocket=booster_rocket, separation=after_burnout(0.5)
+    )
 
     sustainer_rocket = Rocket(
         radius=0.08,
@@ -1344,6 +1359,53 @@ def test_plot_trajectory_events_runs_for_the_degenerate_single_flight_case(
     )
 
     assert mission.plot_trajectory_events(filename=None) is None
+
+
+def test_stage_separates_when_its_event_fires(example_plain_env):
+    # Separation on a condition that is not a time: the booster lets go as
+    # the stack climbs through 8 m above ground (its apogee is about 12.8 m),
+    # located exactly.
+    booster, sustainer = _two_stage_vehicle()
+    booster.separation = at_altitude(8.0)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = Mission(
+        vehicle=vehicle,
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        max_time=20,
+    )
+
+    stack_flight = mission.flights["booster"][0]
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["separation:booster"] == pytest.approx(stack_flight.t_final)
+    final_height = stack_flight.solution[-1][3] - example_plain_env.elevation
+    assert final_height == pytest.approx(8.0, abs=1e-6)
+
+
+def test_mission_raises_when_a_stage_separation_never_fires(example_plain_env):
+    booster, sustainer = _two_stage_vehicle()
+    booster.separation = at_altitude(1.0e6)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="booster.*separation.*never"):
+        Mission(
+            vehicle=vehicle,
+            environment=example_plain_env,
+            rail_length=1.0,
+            inclination=90,
+            heading=0,
+            max_time=20,
+        )
+
+
+def test_stage_separation_must_be_an_event():
+    booster, _ = _two_stage_vehicle()
+
+    with pytest.raises(TypeError, match="after_burnout"):
+        Stage(name="booster", rocket=booster.rocket, separation=0.5)
 
 
 def test_mission_timeline_places_each_apogee_inside_its_own_flight(
