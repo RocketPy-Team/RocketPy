@@ -1,5 +1,4 @@
 import json
-import os
 
 import pytest
 from scipy.stats import norm
@@ -8,14 +7,14 @@ from rocketpy import MultivariateRejectionSampler
 from rocketpy._encoders import RocketPyEncoder
 
 
-def test_mrs_initialization():
+def test_mrs_initialization(tmp_path):
     """Tests if the MultivariateRejectionSampler initialization opens input and output
     files correctly, and if it raises errors correctly when the files are problematic.
     """
-    mrs_prefix = "mrs"
+    mrs_prefix = str(tmp_path / "mrs")
 
     # Tests if the input and output files opens correctly when the input is valid
-    valid_mc_filepath_prefix = "valid_mc"
+    valid_mc_filepath_prefix = str(tmp_path / "valid_mc")
     valid_inputs = [
         {"a": 1, "b": 2, "c": [{"d": 1}]},
         {"a": 3, "b": 4, "c": [{"d": 1}]},
@@ -34,11 +33,13 @@ def test_mrs_initialization():
 
     # tests if it raises an error when the file does not exist
     with pytest.raises(FileNotFoundError):
-        MultivariateRejectionSampler("non_existent_mc_prefix", mrs_prefix)
+        MultivariateRejectionSampler(
+            str(tmp_path / "non_existent_mc_prefix"), mrs_prefix
+        )
 
     # tests if it raises an error when the input and output file contains
     # different number of samples
-    invalid_mc_filepath_prefix = "invalid_mc"
+    invalid_mc_filepath_prefix = str(tmp_path / "invalid_mc")
     invalid_inputs = [
         {"a": 1, "b": 2},
         {"a": 3, "b": 4},
@@ -53,20 +54,15 @@ def test_mrs_initialization():
     with pytest.raises(ValueError):
         MultivariateRejectionSampler(invalid_mc_filepath_prefix, mrs_prefix)
 
-    os.remove(valid_mc_filepath_prefix + ".inputs.txt")
-    os.remove(valid_mc_filepath_prefix + ".outputs.txt")
-    os.remove(invalid_mc_filepath_prefix + ".inputs.txt")
-    os.remove(invalid_mc_filepath_prefix + ".outputs.txt")
 
-
-def test_mrs_sample():
+def test_mrs_sample(tmp_path):
     """Tests if the MultivariateRejectionSampler samples correctly and raises errors
     when a non-existing variable is used in the distribution dict.
     """
-    mrs_prefix = "mrs"
+    mrs_prefix = str(tmp_path / "mrs")
 
     # Tests if the input and output files opens correctly when the input is valid
-    mc_filepath_prefix = "valid_mc"
+    mc_filepath_prefix = str(tmp_path / "valid_mc")
     mc_inputs = [
         {"a": 0},
         {"a": 0.1},
@@ -105,8 +101,5 @@ def test_mrs_sample():
     valid_distribution_dict = {"a": (norm(0, 1).pdf, norm(0, 1).pdf)}
     mrs.sample(valid_distribution_dict)
 
-    os.remove(mc_filepath_prefix + ".inputs.txt")
-    os.remove(mc_filepath_prefix + ".outputs.txt")
-    os.remove(mrs_prefix + ".inputs.txt")
-    os.remove(mrs_prefix + ".outputs.txt")
-    os.remove(mrs_prefix + ".errors.txt")
+    for suffix in (".inputs.txt", ".outputs.txt", ".errors.txt"):
+        assert (tmp_path / f"mrs{suffix}").exists()
