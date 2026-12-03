@@ -28,7 +28,6 @@ from rocketpy.rocket.aero_surface import (
     RailButtons,
     Tail,
     TrapezoidalFins,
-    TubeFins,
 )
 from rocketpy.rocket.aero_surface.fins.elliptical_fin import EllipticalFin
 from rocketpy.rocket.aero_surface.fins.free_form_fin import FreeFormFin
@@ -510,11 +509,6 @@ class Rocket:
         return self.aerodynamic_surfaces.get_by_type(Fins)
 
     @property
-    def tube_fins(self):
-        """A list containing all tube-fin sets currently added to the rocket."""
-        return self.aerodynamic_surfaces.get_by_type(TubeFins)
-
-    @property
     def tails(self):
         """A list with all the tails currently added to the rocket"""
         return self.aerodynamic_surfaces.get_by_type(Tail)
@@ -684,10 +678,10 @@ class Rocket:
 
         # Calculate total lift coefficient derivative and center of pressure
         if len(self.aerodynamic_surfaces) > 0:
-            for aero_surface, position, ref_factor in self.aerodynamic_surfaces:
+            for aero_surface, position in self.aerodynamic_surfaces:
                 if isinstance(aero_surface, GenericSurface):
                     continue
-                # ref_factor corrects lift for different reference areas
+                ref_factor = self._reference_area_factor(aero_surface)
                 self.total_lift_coeff_der += ref_factor * aero_surface.clalpha
                 self.cp_position += (
                     ref_factor
@@ -698,6 +692,11 @@ class Rocket:
             if self.total_lift_coeff_der.get_value(0) != 0:
                 self.cp_position /= self.total_lift_coeff_der
         return self.cp_position
+
+    def _reference_area_factor(self, surface):
+        """Scales a surface's lift coefficient from its own reference area to
+        the rocket's. Computed on demand so it follows later radius changes."""
+        return (surface.rocket_radius / self.radius) ** 2
 
     def evaluate_surfaces_cp_to_cdm(self):
         """Calculates the relative position of each aerodynamic surface center
@@ -710,7 +709,7 @@ class Rocket:
             Dictionary mapping the relative position of each aerodynamic
             surface center of pressure to the rocket's center of mass.
         """
-        for surface, position, _ref_factor in self.aerodynamic_surfaces:
+        for surface, position in self.aerodynamic_surfaces:
             self.__evaluate_single_surface_cp_to_cdm(surface, position)
         return self.surfaces_cp_to_cdm
 
@@ -781,6 +780,19 @@ class Rocket:
             self.evaluate_static_margin()
         return self._static_margin
 
+    @static_margin.setter
+    @deprecated(
+        reason=(
+            "Assigning `static_margin` is deprecated and will be removed in a "
+            "future version, because the static margin is computed from the "
+            "rocket's geometry"
+        )
+    )
+    def static_margin(self, value):
+        # Kept until the next geometry/mass/surface change marks it dirty.
+        self._static_margin = value
+        self._static_margin_dirty = False
+
     def evaluate_static_margin(self):
         """Calculates the static margin of the rocket as a function of time.
 
@@ -791,6 +803,11 @@ class Rocket:
             Static margin is defined as the distance between the center of
             pressure and the center of mass, divided by the rocket's diameter.
         """
+        # An assigned non-Function value (e.g. a float) cannot be updated in place.
+        if not isinstance(self._static_margin, Function):
+            self._static_margin = Function(
+                lambda time: 0, inputs="Time (s)", outputs="Static Margin (c)"
+            )
         # Calculate static margin; fold _csys into the source so we do not
         # rebind a property when multiplying.
         self._static_margin.set_source(
@@ -835,7 +852,7 @@ class Rocket:
         """
         has_generic_surface = any(
             isinstance(aero_surface, GenericSurface)
-            for aero_surface, _position, _ref_factor in self.aerodynamic_surfaces
+            for aero_surface, _position in self.aerodynamic_surfaces
         )
         if has_generic_surface:
             return False
@@ -1219,6 +1236,7 @@ class Rocket:
             if isinstance(surface, NoseCone):
                 self.nose_cone = surface
                 self._nose_tip_from_ucs = position[2]
+            self.aerodynamic_surfaces.add(surface, position)
         self.__evaluate_single_surface_cp_to_cdm(surface, position)
 
     def add_surfaces(self, surfaces, positions):
@@ -1690,67 +1708,6 @@ class Rocket:
         self.add_surfaces(fin_set, position)
         return fin_set
 
-    def add_tube_fins(
-        self,
-        n,
-        length,
-        inner_radius,
-        outer_radius,
-        position,
-        radius=None,
-        name="Tube Fins",
-    ):
-        """Create and add a symmetric set of tube fins to the rocket.
-
-        This first-order model uses the Ribner ring-airfoil normal-force slope
-        and a fixed quarter-chord center of pressure. It is intended for Mach
-        numbers up to 0.5 and angles of attack up to 20 degrees.
-
-        Parameters
-        ----------
-        n : int
-            Number of tubes. Must be at least 3.
-        length : int, float
-            Tube length along the rocket axis, in meters.
-        inner_radius : int, float
-            Inner radius of each tube, in meters.
-        outer_radius : int, float
-            Outer radius of each tube, in meters. The current model requires
-            neighboring tubes to touch, so this must equal
-            ``radius * sin(pi / n) / (1 - sin(pi / n))``.
-        position : int, float
-            Axial position of the tube leading edges in the user-defined rocket
-            coordinate system.
-        radius : int, float, optional
-            Rocket-body radius where the tubes are mounted. If ``None``, the
-            rocket radius is used.
-        name : str, optional
-            Name of the tube-fin set. Default is ``"Tube Fins"``.
-
-        Returns
-        -------
-        TubeFins
-            Tube-fin set created and added to the rocket.
-
-        Notes
-        -----
-        Only uncanted, mutually tangent tubes are supported. Component drag,
-        roll, side-force, yaw, separated tubes, and overlapping tubes are not
-        included in this model. Tube-fin drag must be represented in the
-        rocket's power-on and power-off drag curves.
-        """
-        radius = self.radius if radius is None else radius
-        tube_fins = TubeFins(
-            n=n,
-            length=length,
-            inner_radius=inner_radius,
-            outer_radius=outer_radius,
-            rocket_radius=radius,
-            name=name,
-        )
-        self.add_surfaces(tube_fins, position)
-        return tube_fins
-
     def add_parachute(
         self,
         name,
@@ -1804,8 +1761,9 @@ class Rocket:
             - The string "apogee" which triggers the parachute at apogee, i.e., \
                 when the rocket reaches its highest point and starts descending.
             - A tuple ``("time", t_deploy)`` that triggers when flight time \
-                ``t >= t_deploy`` (seconds from flight start). For a delay \
-                charge referenced to motor burnout, use \
+                ``t >= t_deploy`` (seconds from flight start). It must be \
+                positive and after the rail exit, or ``Flight`` raises. For a \
+                delay charge referenced to motor burnout, use \
                 ``("time", motor.burn_out_time + delay)``.
 
             .. note::
@@ -2661,8 +2619,11 @@ class Rocket:
         return rocket_dict
 
     @classmethod
-    def from_dict(cls, data):
-        rocket = cls(
+    def _new_from_dict(cls, data):
+        """Build the rocket itself from a saved dictionary, before its motor,
+        surfaces and other parts are added. A subclass whose constructor takes
+        other arguments overrides this."""
+        return cls(
             radius=data["radius"],
             mass=data["mass"],
             inertia=(
@@ -2679,20 +2640,20 @@ class Rocket:
             coordinate_system_orientation=data["coordinate_system_orientation"],
         )
 
+    @classmethod
+    def from_dict(cls, data):
+        rocket = cls._new_from_dict(data)
+
         if (motor := data["motor"]) is not None:
             rocket.add_motor(
                 motor=motor,
                 position=data["motor_position"],
             )
 
-        # The trailing star reads entries of either length: files written
-        # before ref_factor was stored carry two fields and newer ones three.
-        # The factor is not read back in any case, since add_surfaces derives
-        # it from the surface's own radius.
-        for surface, position, *_ in data["aerodynamic_surfaces"]:
+        for surface, position in data["aerodynamic_surfaces"]:
             rocket.add_surfaces(surfaces=surface, positions=position)
 
-        for button, position, *_ in data["rail_buttons"]:
+        for button, position in data["rail_buttons"]:
             rocket.set_rail_buttons(
                 upper_button_position=position[2] + button.buttons_distance,
                 lower_button_position=position[2],
@@ -2703,7 +2664,7 @@ class Rocket:
         for parachute in data["parachutes"]:
             rocket.parachutes.append(parachute)
 
-        for sensor, position, *_ in data["sensors"]:
+        for sensor, position in data["sensors"]:
             rocket.add_sensor(sensor, position)
 
         for air_brake in data["air_brakes"]:
@@ -2977,6 +2938,13 @@ class Rocket:
             extrapolation="constant",
         )
         if csv_func is None:
+            warnings.warn(
+                f"{coeff_name} CSV {file_path!r} does not form a full regular "
+                "grid; using scattered interpolation. Drag coefficient values "
+                "may differ both between and outside the tabulated points.",
+                UserWarning,
+                stacklevel=4,
+            )
             csv_func = Function(
                 file_path,
                 interpolation="linear",

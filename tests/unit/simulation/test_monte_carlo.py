@@ -13,6 +13,7 @@ import pytest
 
 from rocketpy.simulation import MonteCarlo
 from rocketpy.simulation import monte_carlo as mc_module
+from rocketpy.stochastic import StochasticFlight
 from rocketpy.simulation.monte_carlo import (
     _refuse_logs_this_run_cannot_write,
 )
@@ -609,28 +610,30 @@ def test_a_monte_carlo_flight_keeps_the_configuration_it_was_given(monkeypatch):
         ode_solver="RK23",
         simulation_mode="native",
     )
-    stochastic_flight = types.SimpleNamespace(
-        obj=base,
-        max_time=123.0,
-        initial_solution=None,
-        terminate_on_apogee=True,
-        time_overshoot=False,
-        # One draw for all three, as #1090 requires: three separate calls
-        # meant the flight flew one sample and the exported row logged another.
-        _sample_flight_inputs=lambda: {
-            "rail_length": 5.0,
-            "inclination": 84.0,
-            "heading": 133.0,
-        },
-    )
+    stochastic_flight = object.__new__(StochasticFlight)
+    stochastic_flight.obj = base
+    stochastic_flight.max_time = 123.0
+    stochastic_flight.initial_solution = None
+    stochastic_flight.terminate_on_apogee = True
+    stochastic_flight.time_overshoot = False
+    # One draw for all three, as #1090 requires: three separate calls
+    # meant the flight flew one sample and the exported row logged another.
+    stochastic_flight._sample_flight_inputs = lambda: {
+        "rail_length": 5.0,
+        "inclination": 84.0,
+        "heading": 133.0,
+    }
     analysis = object.__new__(MonteCarlo)
     analysis.flight = stochastic_flight
     analysis.rocket = types.SimpleNamespace(create_object=lambda: "rocket")
     analysis.environment = types.SimpleNamespace(create_object=lambda: "environment")
-    monkeypatch.setattr("rocketpy.simulation.monte_carlo.Flight", types.SimpleNamespace)
+    monkeypatch.setattr(
+        "rocketpy.stochastic.stochastic_flight.Flight", types.SimpleNamespace
+    )
 
     flight = MonteCarlo._MonteCarlo__run_single_simulation(analysis)
 
+    assert (flight.rocket, flight.environment) == ("rocket", "environment")
     assert flight.max_time == 123.0
     assert (flight.rtol, flight.atol) == (1e-9, 1e-9)
     assert (flight.max_time_step, flight.min_time_step) == (0.5, 0.01)
@@ -797,7 +800,9 @@ class _InterruptingMonteCarlo(MonteCarlo):
 
     Only the attributes ``simulate`` and ``__run_in_serial`` touch are set, so no
     stochastic object graph or real flight is needed. The name-mangled overrides
-    stand in for the members ``MonteCarlo`` calls on itself.
+    stand in for the members ``MonteCarlo`` calls on itself, seeding included:
+    there are no models here to reseed, and what a seeded run draws is pinned
+    by ``tests/unit/simulation/test_monte_carlo_seeding.py``.
     """
 
     # pylint: disable=super-init-not-called,invalid-name,unused-argument
@@ -810,9 +815,14 @@ class _InterruptingMonteCarlo(MonteCarlo):
         self.num_of_loaded_sims = 0
         self.number_of_simulations = 0
         self._export_config = {}
-        self._initial_sim_idx = 0
         self.interrupt_after = interrupt_after
         self.completed = 0
+        self.environment = types.SimpleNamespace()
+        self.rocket = types.SimpleNamespace()
+        self.flight = types.SimpleNamespace()
+
+    def _MonteCarlo__seed_this_simulation(self, sim_idx):
+        pass
 
     def _MonteCarlo__run_single_simulation(self):
         if self.completed >= self.interrupt_after:
@@ -821,10 +831,19 @@ class _InterruptingMonteCarlo(MonteCarlo):
         return object()
 
     def _MonteCarlo__evaluate_flight_inputs(self, index):
-        return json.dumps({"index": index}) + "\n"
+        return json.dumps({"index": index, "seed": self._MonteCarlo__study_seed}) + "\n"
 
     def _MonteCarlo__evaluate_flight_outputs(self, flight, index):
-        return json.dumps({"index": index, "apogee": 1000.0 + index}) + "\n"
+        return (
+            json.dumps(
+                {
+                    "index": index,
+                    "seed": self._MonteCarlo__study_seed,
+                    "apogee": 1000.0 + index,
+                }
+            )
+            + "\n"
+        )
 
 
 def test_interrupted_serial_run_reaches_the_caller(tmp_path):
@@ -871,7 +890,7 @@ def test_interrupted_serial_run_still_reloads_the_logs(tmp_path):
     assert mc.num_of_loaded_sims == 2
     assert len(mc.inputs_log) == 2
     assert len(mc.outputs_log) == 2
-    assert mc.results["apogee"] == pytest.approx([1001.0, 1002.0])
+    assert mc.results["apogee"] == pytest.approx([1000.0, 1001.0])
 
 
 def test_an_interrupted_run_can_be_continued_with_append(tmp_path):
@@ -892,7 +911,7 @@ def test_an_interrupted_run_can_be_continued_with_append(tmp_path):
     mc.simulate(number_of_simulations=10, append=True, parallel=False)
 
     rows = pathlib.Path(stem + ".outputs.txt").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(row)["index"] for row in rows] == list(range(1, 11))
+    assert [json.loads(row)["index"] for row in rows] == list(range(10))
 
 
 def test_ctrl_c_before_the_first_simulation_is_still_the_interrupt(
@@ -900,7 +919,7 @@ def test_ctrl_c_before_the_first_simulation_is_still_the_interrupt(
 ):
     """The handler appends ``inputs_json``, which used to be unbound this early.
 
-    Ctrl-C during the first ``keep_simulating()`` call reached the handler
+    Ctrl-C during the first ``claim_next_index()`` call reached the handler
     before the loop body had bound the name, so the run died with
     ``UnboundLocalError`` from inside the cleanup instead of with the interrupt.
     """
@@ -908,7 +927,7 @@ def test_ctrl_c_before_the_first_simulation_is_still_the_interrupt(
     def interrupt(self):
         raise KeyboardInterrupt("ctrl-c before the first simulation")
 
-    monkeypatch.setattr(mc_module._SimMonitor, "keep_simulating", interrupt)
+    monkeypatch.setattr(mc_module._SimMonitor, "claim_next_index", interrupt)
     mc = _InterruptingMonteCarlo(str(tmp_path / "run"), interrupt_after=0)
 
     with pytest.raises(KeyboardInterrupt):
@@ -1131,7 +1150,7 @@ def test_ctrl_c_between_the_two_appends_rolls_the_inputs_row_back(tmp_path):
     ]
     # The simulation that was cut short is recorded where errors go, so the
     # rolled-back row is preserved rather than lost.
-    assert [json.loads(row)["index"] for row in errors] == [3]
+    assert [json.loads(row)["index"] for row in errors] == [2]
     assert mc.num_of_loaded_sims == 2
 
 
@@ -1141,7 +1160,7 @@ def test_ctrl_c_in_the_progress_print_leaves_the_error_file_empty(tmp_path):
     After ``_append_simulation_record`` returns, the pair is on disk. The
     handler used to write ``inputs_json`` to the error file anyway when the
     interrupt landed in ``print_update_status()`` — or in the next
-    ``keep_simulating()`` call — because the name still held the committed row.
+    ``claim_next_index()`` call — because the name still held the committed row.
     """
     stem = str(tmp_path / "run")
     mc = _InterruptingMonteCarlo(stem, interrupt_after=10)
@@ -1226,5 +1245,5 @@ def test_a_torn_outputs_write_rolls_both_files_back(tmp_path):
     assert len(outputs) == 2, "the torn outputs row was not rolled back"
     for row in inputs + outputs:
         json.loads(row)  # every surviving row must still parse
-    assert [json.loads(row)["index"] for row in errors] == [3]
+    assert [json.loads(row)["index"] for row in errors] == [2]
     assert mc.num_of_loaded_sims == 2

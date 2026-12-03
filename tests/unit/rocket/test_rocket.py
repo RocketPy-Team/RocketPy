@@ -1,3 +1,4 @@
+import copy
 import warnings
 from itertools import product
 from unittest.mock import patch
@@ -89,6 +90,55 @@ def test_static_margin_rebuilds_after_adding_surface(calisto):
         assert mock_set_discrete.call_count == 1
 
     assert margin_after != pytest.approx(margin_before, abs=1e-6)
+
+
+def test_static_margin_assignment_warns_and_is_returned(calisto):
+    """Assigning static_margin warns at the caller's line and sticks."""
+    with pytest.warns(DeprecationWarning, match="static_margin") as record:
+        calisto.static_margin = 2.0
+
+    assert len(record) == 1
+    assert record[0].filename == __file__
+    assert "will be removed in a future version" in str(record[0].message)
+    assert calisto.static_margin == 2.0
+
+
+def test_static_margin_assignment_is_recomputed_after_geometry_change(calisto):
+    """A later surface change discards an assigned value, as evaluate does."""
+    with pytest.warns(DeprecationWarning):
+        calisto.static_margin = 2.0
+
+    calisto.add_nose(length=0.55829, kind="ogive", position=1.160)
+
+    margin = calisto.static_margin
+    assert isinstance(margin, Function)
+    assert margin(0) != pytest.approx(2.0, abs=1e-6)
+
+
+def test_evaluate_static_margin_overwrites_assigned_value(calisto):
+    """Explicit evaluate_static_margin replaces an assigned float."""
+    expected = calisto.static_margin(0)
+    with pytest.warns(DeprecationWarning):
+        calisto.static_margin = 2.0
+
+    calisto.evaluate_static_margin()
+
+    assert calisto.static_margin(0) == pytest.approx(expected, abs=1e-8)
+
+
+def test_static_margin_internal_use_does_not_warn(calisto_motorless):
+    """Building and updating a rocket never triggers the assignment warning."""
+    rocket = calisto_motorless
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        rocket.add_nose(length=0.55829, kind="ogive", position=1.160)
+        rocket.add_trapezoidal_fins(
+            4, span=0.100, root_chord=0.120, tip_chord=0.040, position=-1.04956
+        )
+        _ = rocket.static_margin(0)
+        rocket.evaluate_static_margin()
+        rocket.static_margin.get_value_opt(0)
+        rocket.to_dict()
 
 
 @pytest.mark.parametrize(
@@ -837,6 +887,59 @@ def test_drag_csv_header_order_independent_for_multivariable_input(tmp_path):
     assert swapped_csv_function.get_interpolation_method() == "regular_grid"
 
 
+def test_load_rocket_drag_csv_missing_combination_warns_and_uses_scattered_interpolation(
+    tmp_path,
+):
+    """Non-grid drag CSVs must warn and still load with scattered interpolation.
+
+    A multi-variable CSV missing one input combination cannot form a regular
+    grid, so ``Rocket.__load_rocket_drag_csv`` falls back to interpolating
+    scattered points. The warning names the drag file and points at the
+    caller's ``Rocket(...)`` line. The rocket must still construct and
+    evaluate the table.
+    """
+    irregular_csv = tmp_path / "drag_missing_combination.csv"
+    irregular_csv.write_text(
+        "alpha,mach,cd\n0.0,0.5,0.30\n0.0,1.0,0.45\n0.1,0.5,0.32\n",
+        encoding="utf-8",
+    )
+
+    with pytest.warns(
+        UserWarning,
+        match="does not form a full regular grid.*scattered interpolation",
+    ) as caught:
+        rocket = Rocket(
+            radius=0.05,
+            mass=1.0,
+            inertia=(1.0, 1.0, 1.0),
+            power_off_drag=str(irregular_csv),
+            power_on_drag=0.3,
+            center_of_mass_without_motor=0.0,
+        )
+
+    warning = caught[0]
+    assert warning.filename == __file__
+    warning_text = str(warning.message)
+    assert irregular_csv.name in warning_text
+    path_str = str(irregular_csv)
+    assert path_str in warning_text or repr(path_str) in warning_text
+
+    closure = rocket.power_off_drag_7d.source.__closure__
+    csv_function = next(
+        cell.cell_contents
+        for cell in closure
+        if isinstance(cell.cell_contents, Function)
+    )
+
+    assert csv_function.get_interpolation_method() != "regular_grid"
+    assert rocket.power_off_drag_7d(0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0) == pytest.approx(
+        0.30
+    )
+    assert rocket.power_off_drag_7d(0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0) == pytest.approx(
+        0.45
+    )
+
+
 def test_drag_input_types_supported_for_power_on_and_power_off(tmp_path):
     """Ensure drag input processing accepts all supported input types.
 
@@ -994,9 +1097,7 @@ def test_add_trapezoidal_fins_two_fins_warns_but_succeeds(calisto):
         fins = calisto.add_trapezoidal_fins(
             2, span=0.1, root_chord=0.12, tip_chord=0.04, position=-1.0
         )
-    assert fins in [
-        surface for surface, _position, _ref_factor in calisto.aerodynamic_surfaces
-    ]
+    assert fins in [surface for surface, _ in calisto.aerodynamic_surfaces]
 
 
 def test_unstable_rocket_warning_raised(calisto):
@@ -1205,7 +1306,7 @@ def test_add_plate(request, plate, position, height, calisto_robust):
 
 
 def test_general_radius(calisto_robust):
-    """Tests the general radius funciton as well as the _calculate_radius_z_intermediate,
+    """Tests the general radius function as well as the _calculate_radius_z_intermediate,
     nose cone radius function and the tail radius function."""
     prev = 0
     for z in np.linspace(-1.313 - 0.06, 1.16, 100):
@@ -1221,3 +1322,33 @@ def test_general_radius(calisto_robust):
             assert 0 <= current_radius <= calisto_robust.radius
             assert current_radius < prev
             prev = current_radius
+def test_static_margin_follows_surface_radius_changed_after_adding(
+    calisto_motorless,
+):
+    """A surface's reference-area factor must reflect its current
+    rocket_radius, not the one it had when it was added."""
+
+    def add_aero(rocket, nose_radius):
+        nose = NoseCone(
+            length=0.55829,
+            kind="vonkarman",
+            base_radius=nose_radius,
+            rocket_radius=nose_radius,
+        )
+        rocket.add_surfaces(nose, 1.278)
+        rocket.add_trapezoidal_fins(
+            4, root_chord=0.120, tip_chord=0.060, span=0.110, position=-1.04956
+        )
+        return nose
+
+    fresh = copy.deepcopy(calisto_motorless)
+    add_aero(fresh, 0.0635)
+
+    changed = calisto_motorless
+    nose = add_aero(changed, 0.03)
+    nose.base_radius = 0.0635
+    nose.rocket_radius = 0.0635
+    changed.evaluate_center_of_pressure()
+    changed.evaluate_static_margin()
+
+    assert changed.static_margin(0) == pytest.approx(fresh.static_margin(0))

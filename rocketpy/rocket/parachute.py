@@ -9,28 +9,6 @@ from ..mathutils.function import Function
 from ..prints.parachute_prints import _ParachutePrints
 
 
-def _is_a_height_trigger(trigger):
-    """Whether ``trigger`` is a number this class will read as a height.
-
-    ``numbers.Real`` rather than ``(int, float)`` so that NumPy scalars are
-    accepted: ``numpy.float64`` happens to subclass ``float``, but
-    ``numpy.int64`` and ``numpy.float32`` subclass neither and were refused
-    even though every arithmetic use of them here works.
-
-    What that spelling leaves out is what should be left out. ``numpy.bool_``
-    and the complex types are not ``Real``, so they still fall through to the
-    error. ``bool`` is excluded by hand because it *is* an ``int``, and ``True``
-    would otherwise be taken as a height of one metre.
-
-    This is the single definition of the numeric boundary. The height form and
-    the delay of a ``("time", t_deploy)`` trigger both use it, and
-    ``StochasticParachute`` validates the same triggers before a ``Parachute``
-    is ever built and calls this rather than restating it, because the two
-    spellings drifted apart once already.
-    """
-    return isinstance(trigger, Real) and not isinstance(trigger, bool)
-
-
 class Parachute:
     """Keeps information of the parachute, which is modeled as a hemispheroid.
 
@@ -81,9 +59,10 @@ class Parachute:
 
         - A tuple ``("time", t_deploy)`` where ``t_deploy`` is the flight time
           in seconds at or after which the parachute triggers (from ``t = 0``
-          at flight start). Useful for fixed delay charges that start at
-          ignition/launch. For a motor delay charge that starts at burnout,
-          pass ``("time", motor.burn_out_time + delay)``.
+          at flight start). It must be positive and fall after the rocket leaves
+          the rail, or ``Flight`` raises. Useful for fixed delay charges that
+          start at ignition/launch. For a motor delay charge that starts at
+          burnout, pass ``("time", motor.burn_out_time + delay)``.
 
 
     Parachute.triggerfunc : function
@@ -166,7 +145,6 @@ class Parachute:
         height=None,
         porosity=0.0432,
         drag_coefficient=1.4,
-        seed=None,
     ):
         """Initializes Parachute class.
 
@@ -202,8 +180,9 @@ class Parachute:
             - The string "apogee" which triggers the parachute at apogee, i.e., \
                 when the rocket reaches its highest point and starts descending.
             - A tuple ``("time", t_deploy)`` that triggers when flight time \
-                ``t >= t_deploy`` (seconds from flight start). For a delay \
-                charge referenced to motor burnout, use \
+                ``t >= t_deploy`` (seconds from flight start). It must be \
+                positive and after the rail exit, or ``Flight`` raises. For a \
+                delay charge referenced to motor burnout, use \
                 ``("time", motor.burn_out_time + delay)``.
 
             .. note::
@@ -222,7 +201,9 @@ class Parachute:
             List in the format (mean, standard deviation, time-correlation).
             The values are used to add noise to the pressure signal which is
             passed to the trigger function. Default value is ``(0, 0, 0)``.
-            Units are in Pa.
+            Units are in Pa. The noise is reproducible only through the seed a
+            ``MonteCarlo`` run records, or with ``from_dict`` on a dict that
+            carries one; ``numpy.random.seed`` does not affect it.
         radius : float, optional
             Length of the non-unique semi-axis (radius) of the inflated
             hemispheroid parachute. If not provided, it is estimated from
@@ -251,12 +232,6 @@ class Parachute:
             - **1.5** — extended-skirt canopy
 
             Has no effect when ``radius`` is explicitly provided.
-        seed : int, array_like, SeedSequence, BitGenerator, Generator or None, optional
-            Seed for the per-instance NumPy Generator used by pressure noise.
-            A fixed seed makes the noise reproducible and independent of the
-            process-global NumPy RNG (and therefore usable under Monte Carlo).
-            ``None`` keeps the noise random but still drawn from this instance's
-            generator. Default is ``None``.
         """
 
         # Save arguments as attributes
@@ -271,8 +246,8 @@ class Parachute:
 
         # Per-instance RNG: pressure noise must not draw from the process-global
         # NumPy RNG, or Monte Carlo cannot reproduce deployment (see #1091).
-        self._seed = seed
-        self._rng = np.random.default_rng(seed)
+        self._seed = None
+        self._rng = np.random.default_rng()
 
         # Initialize derived attributes
         self.radius = self.__resolve_radius(radius, cd_s, drag_coefficient)
@@ -312,11 +287,11 @@ class Parachute:
         noise : tuple, list
             List in the format (mean, standard deviation, time-correlation).
         """
-        self.noise_signal = [[-1e-6, self._rng.normal(noise[0], noise[1])]]
         self.noisy_pressure_signal = []
         self.clean_pressure_signal = []
         self.noise_bias = noise[0]
         self.noise_deviation = noise[1]
+        self.__draw_initial_noise()
         self.noise_corr = (noise[2], (1 - noise[2] ** 2) ** 0.5)
         self.clean_pressure_signal_function = Function(0)
         self.noisy_pressure_signal_function = Function(0)
@@ -329,6 +304,19 @@ class Parachute:
                 alpha * self.noise_signal[-1][1]
                 + beta * self._rng.normal(noise[0], noise[1])
             )
+
+    def __draw_initial_noise(self):
+        """Starts the noise signal with one sample from the current RNG."""
+        self.noise_signal = [
+            [-1e-6, self._rng.normal(self.noise_bias, self.noise_deviation)]
+        ]
+
+    def _set_noise_seed(self, seed):
+        """Reseeds the noise and redraws the unseeded first sample, before any
+        Flight. Used by ``StochasticParachute`` and ``from_dict``."""
+        self._seed = seed
+        self._rng = np.random.default_rng(seed)
+        self.__draw_initial_noise()
 
     def __evaluate_trigger_function(self, trigger):  # pylint: disable=too-many-statements
         """This is used to set the triggerfunc attribute that will be used to
@@ -399,8 +387,8 @@ class Parachute:
             self.triggerfunc = _make_wrapper(trigger)
             return
 
-        # Numeric altitude trigger
-        if _is_a_height_trigger(trigger):
+        # Numeric altitude trigger. Real accepts NumPy numbers, bool is an int
+        if isinstance(trigger, Real) and not isinstance(trigger, bool):
             self._trigger_falling_only = True
 
             def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
@@ -432,21 +420,18 @@ class Parachute:
             and isinstance(trigger[0], str)
             and trigger[0].lower() == "time"
         ):
-            # Same numeric boundary as a height, so the two forms cannot
-            # disagree about what counts as a number. Notably this refuses a
-            # string delay rather than quietly coercing it: float("3.0") would
-            # otherwise make ("time", "3.0") work by accident.
-            if not _is_a_height_trigger(trigger[1]):
+            # A number, as for a height. A string delay is refused, not converted.
+            if not isinstance(trigger[1], Real) or isinstance(trigger[1], bool):
                 raise ValueError(
                     f"Unable to set the trigger function for parachute '{self.name}'. "
-                    + "Time trigger delay must be a non-negative number of seconds, "
+                    + "Time trigger delay must be a positive number of seconds, "
                     + f"got {trigger[1]!r}."
                 )
             t_deploy = float(trigger[1])
-            if t_deploy < 0:
+            if t_deploy <= 0:
                 raise ValueError(
                     f"Unable to set the trigger function for parachute '{self.name}'. "
-                    + "Time trigger delay must be non-negative, "
+                    + "Time trigger delay must be positive, "
                     + f"got {t_deploy}."
                 )
 
@@ -557,7 +542,9 @@ class Parachute:
             drag_coefficient=data.get("drag_coefficient", 1.4),
             height=data.get("height", None),
             porosity=data.get("porosity", 0.0432),
-            seed=data.get("seed", None),
         )
+        # Dicts written before the seed was recorded have none.
+        if data.get("seed") is not None:
+            parachute._set_noise_seed(data["seed"])
 
         return parachute

@@ -2,54 +2,12 @@ import json
 import logging
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 
 logger = logging.getLogger(__name__)
-
-# The seed kinds that describe a stream, and so survive a to_dict() round trip.
-# Named once because every concrete sensor repeats it in its signature; it is a
-# union, so help() and inspect.signature() still show the members in full.
-SeedLike = int | np.integer | Sequence[int] | np.ndarray | np.random.SeedSequence
-
-
-def _is_int_array_like(value):
-    """Whether ``value`` is an int or a flat sequence of ints.
-
-    This is the half of ``numpy.random.default_rng``'s seed contract that
-    ``RocketPyEncoder`` can write out: integers keep their value across a JSON
-    round trip, so a seed read back names the same stream it named before.
-
-    Flat, because that is all ``SeedSequence`` takes as entropy: a nested
-    sequence raises ``TypeError`` and a multi-dimensional array ``ValueError``,
-    neither of them naming the seed. Older NumPy let some of those through,
-    and RocketPy pins no upper bound, so they are refused here to keep one
-    answer across versions.
-    """
-    if isinstance(value, (int, np.integer)):
-        return True
-    if isinstance(value, np.ndarray):
-        return np.issubdtype(value.dtype, np.integer) and value.ndim <= 1
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return all(isinstance(item, (int, np.integer)) for item in value)
-    return False
-
-
-def _is_seed_descriptor(seed):
-    """Whether ``seed`` describes a random stream rather than being one.
-
-    ``SeedSequence`` counts because it is defined by its entropy and spawn key,
-    and #1124 taught ``RocketPyEncoder`` to serialize it, so it still names the
-    same stream after a round trip.
-    """
-    return (
-        seed is None
-        or isinstance(seed, np.random.SeedSequence)
-        or _is_int_array_like(seed)
-    )
 
 
 # pylint: disable=too-many-statements
@@ -104,7 +62,7 @@ class Sensor(ABC):
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Sensor",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -154,17 +112,12 @@ class Sensor(ABC):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. A ``numpy.random.SeedSequence`` is
-            also accepted and round trips through ``RocketPyEncoder``. Only
-            seeds that describe a stream are taken: the live ``Generator``,
-            ``BitGenerator`` and ``RandomState`` objects that
-            ``numpy.random.default_rng`` also accepts are rejected here,
-            because their state advances as noise is drawn and so cannot be
-            represented in the dictionary returned by ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -173,14 +126,20 @@ class Sensor(ABC):
         Raises
         ------
         TypeError
-            If ``seed`` is not an int, an array_like of ints, a
-            ``SeedSequence`` or None -- in particular if it is a live
-            ``Generator``, ``BitGenerator`` or ``RandomState``.
+            If ``seed`` is a random generator object.
 
         See Also
         --------
         TODO link to documentation on noise model
         """
+        if isinstance(
+            seed, (np.random.Generator, np.random.BitGenerator, np.random.RandomState)
+        ):
+            raise TypeError(
+                "A sensor seed must be an int, a list of ints or a numpy "
+                "SeedSequence. Random generator objects are not accepted because "
+                "they cannot be saved."
+            )
         warnings.warn(
             "The Sensor class (and all its subclasses) is still under "
             "experimental development. Some features may be changed in future "
@@ -206,45 +165,7 @@ class Sensor(ABC):
         self._random_walk_drift = 0
         self.normal_vector = Vector([0, 0, 0])
 
-        # default_rng() takes two different kinds of argument. One describes a
-        # stream -- an int, an array_like of ints, a SeedSequence -- and can be
-        # written down and read back. The other is a stream already in
-        # progress: Generator, BitGenerator, and, since NumPy 2.2, RandomState.
-        # Their state advances on every draw, so what to_dict() writes is a
-        # snapshot of the moment it ran rather than the stream the sensor used.
-        # #1124 taught RocketPyEncoder to serialize a SeedSequence, which stays
-        # reproducible because it is defined by its entropy and spawn key; a
-        # live generator has no such description to write.
-        #
-        # The check names the descriptors instead of the live types because the
-        # descriptors are the stable half of that contract: a seed kind numpy
-        # starts accepting later is refused here rather than reaching
-        # json.dumps(). Without it the sensor builds fine and only fails at
-        # serialization, far from the call that caused it.
-        if isinstance(
-            seed,
-            (np.random.Generator, np.random.BitGenerator, np.random.RandomState),
-        ):
-            raise TypeError(
-                f"Invalid seed type '{type(seed).__name__}'. The seed must be "
-                "an int, an array_like of ints, a numpy.random.SeedSequence or "
-                "None. numpy.random.default_rng also accepts Generator, "
-                "BitGenerator and RandomState objects, but their state advances "
-                "as noise is drawn, so they cannot be represented in the "
-                "dictionary to_dict() returns."
-            )
-        if not _is_seed_descriptor(seed):
-            raise TypeError(
-                f"Invalid seed type '{type(seed).__name__}'. The seed must be "
-                "an int, an array_like of ints, a numpy.random.SeedSequence or "
-                "None, so that to_dict() can write it out."
-            )
-
-        # Per-instance RNG, seeded deterministically when a seed is given, so
-        # the measurement noise is reproducible and independent of the
-        # process-global NumPy RNG (and therefore safe under parallel or
-        # forked evaluation). seed=None keeps the noise random but still
-        # drawn from this instance's generator.
+        # Each sensor draws its noise from its own generator
         self._seed = seed
         self._rng = np.random.default_rng(seed)
 
@@ -462,7 +383,7 @@ class InertialSensor(Sensor):
         temperature_scale_factor=0,
         cross_axis_sensitivity=0,
         name="Sensor",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -549,14 +470,12 @@ class InertialSensor(Sensor):
             no cross-axis sensitivity is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Only seeds that describe a stream are
-            taken: live ``Generator``, ``BitGenerator`` and ``RandomState``
-            objects are rejected, because their state advances as noise is
-            drawn and so cannot be represented in ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------
@@ -783,7 +702,7 @@ class ScalarSensor(Sensor):
         temperature_bias=0,
         temperature_scale_factor=0,
         name="Sensor",
-        seed: SeedLike | None = None,
+        seed=None,
     ):
         """
         Initialize the accelerometer sensor
@@ -833,14 +752,12 @@ class ScalarSensor(Sensor):
             meaning no temperature scale factor is applied.
         name : str, optional
             The name of the sensor. Default is "Sensor".
-        seed : int, array_like of ints, numpy.random.SeedSequence, optional
+        seed : int, list of ints or numpy.random.SeedSequence, optional
             Seed for the random number generator that draws the measurement
-            noise. If given, the noise becomes reproducible and independent of
-            the process-global NumPy RNG. Only seeds that describe a stream are
-            taken: live ``Generator``, ``BitGenerator`` and ``RandomState``
-            objects are rejected, because their state advances as noise is
-            drawn and so cannot be represented in ``to_dict()``. Default is
-            None, meaning the noise is seeded from fresh entropy per instance.
+            noise. If given, the noise is reproducible. Random generator
+            objects (``numpy.random.Generator``, ``BitGenerator`` or
+            ``RandomState``) are not accepted, because they cannot be saved.
+            Default is None, meaning the noise is drawn from a new random seed.
 
         Returns
         -------

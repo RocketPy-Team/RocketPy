@@ -21,8 +21,11 @@ def test_set_elevation_open_elevation(
     # either successfully gets the elevation or raises RuntimeError
     try:
         example_plain_env.set_elevation(elevation="Open-Elevation")
+        # The value depends on the elevation model behind the public API, which
+        # changes over time (e.g. 34 m -> 40.8 m at the Eiffel Tower in October
+        # 2026), so only check that it is plausible for the location.
         assert example_plain_env.elevation == pytest.approx(
-            theoretical_elevation, abs=1
+            theoretical_elevation, abs=10
         ), "The Open-Elevation API returned an unexpected value for the elevation"
     except RuntimeError:
         pass  # Ignore the error and pass the test
@@ -326,20 +329,12 @@ def test_hrrr_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=u
     assert example_spaceport_env.all_info() is None
 
 
-@pytest.mark.slow
-@patch("matplotlib.pyplot.show")
-def test_nam_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=unused-argument
-    """Tests the Forecast model with the NAM file.
-
-    Parameters
-    ----------
-    mock_show : mock
-        Mock object to replace matplotlib.pyplot.show() method.
-    example_spaceport_env : rocketpy.Environment
-        Example environment object to be tested.
-    """
-    example_spaceport_env.set_atmospheric_model(type="Forecast", file="NAM")
-    assert example_spaceport_env.all_info() is None
+def test_nam_atmosphere(example_spaceport_env):
+    """The NAM shortcut raises a clear error, since UCAR stopped publishing NAM."""
+    with pytest.raises(
+        ValueError, match="NAM latest-model shortcut is no longer available"
+    ):
+        example_spaceport_env.set_atmospheric_model(type="Forecast", file="NAM")
 
 
 @pytest.mark.slow
