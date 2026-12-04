@@ -191,6 +191,14 @@ def test_trigger_rejects_unknown_preset():
         Event(callback=_callback_record_kwargs, trigger="unknown")
 
 
+@pytest.mark.parametrize("sampling_rate", [0, -10])
+def test_sampling_rate_must_be_positive(sampling_rate):
+    """A zero or negative sampling rate cannot be checked in time."""
+
+    with pytest.raises(ValueError, match="must be a positive"):
+        Event(callback=_callback_record_kwargs, sampling_rate=sampling_rate)
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [

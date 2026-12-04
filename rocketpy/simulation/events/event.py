@@ -215,8 +215,9 @@ class Event:
             function of the context alone, if a name given to ``trigger``,
             ``enable_on`` or ``disable_on`` is not ``"apogee"`` or
             ``"burnout"``, if an output name cannot be used, if
-            ``exact_time_config`` has a key its solver does not take, or if
-            ``exact_time_function`` is given with a ``sampling_rate``.
+            ``exact_time_config`` has a key its solver does not take, if
+            ``exact_time_function`` is given with a ``sampling_rate``, or if
+            ``sampling_rate`` is zero or negative.
         TypeError
             If ``enable_on`` or ``disable_on`` is not one of the accepted
             forms.
@@ -233,7 +234,7 @@ class Event:
         self._output_defaults = self.__validate_outputs(outputs)
         self._outputs = deepcopy(self._output_defaults)
         self._output_history = {}
-        self.sampling_rate = sampling_rate
+        self.sampling_rate = self.__validate_sampling_rate(sampling_rate)
         self.trigger_only_once = trigger_only_once
         self.priority = priority
         self.time_overshootable = bool(time_overshootable)
@@ -756,6 +757,16 @@ class Event:
         # What it returns is read as true or false, so its return annotation
         # is not checked
         return self.__validate_context_function(trigger, "Trigger function")
+
+    def __validate_sampling_rate(self, sampling_rate):
+        """Check that ``sampling_rate`` is None or a positive number of Hz."""
+        if sampling_rate is not None and not sampling_rate > 0:
+            raise ValueError(
+                f"The sampling rate of the event '{self.name}' must be a "
+                f"positive number of Hz, got {sampling_rate!r}. Leave it as "
+                "None to check the event at the end of every solver step."
+            )
+        return sampling_rate
 
     def __validate_outputs(self, outputs):
         """Return the event's outputs as a dictionary of name to the value
