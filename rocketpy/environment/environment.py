@@ -33,7 +33,10 @@ from rocketpy.environment.fetchers import (
 from rocketpy.environment.fetchers.open_meteo_fetcher import (
     OPEN_METEO_PRESSURE_LEVELS,
 )
-from rocketpy.environment.fetchers.windy_fetcher import WINDY_PRESSURE_LEVELS
+from rocketpy.environment.fetchers.windy_fetcher import (
+    WINDY_MODELS,
+    WINDY_PRESSURE_LEVELS,
+)
 from rocketpy.environment.tools import (
     atmosphere_cache_path,
     calculate_wind_heading,
@@ -112,9 +115,6 @@ _FORECAST_ATTRIBUTES = (
 )
 
 
-# Windy models RocketPy accepts, mapped to the names the Point Forecast API uses.
-# Only these have geopotential height on pressure levels in that API.
-_WINDY_MODELS = {"gfs": "gfs", "iconeu": "iconEu"}
 _WINDY_RETIRED_MODELS = {
     "ecmwf": 'type="open_meteo", file="ecmwf_ifs025"',
     "icon": 'type="open_meteo", file="icon_seamless"',
@@ -1973,8 +1973,8 @@ class Environment:
         ------
         ValueError
             If ``model`` is not ``GFS`` or ``ICONEU``, if no API key is given,
-            if Windy rejects the request or if it has no data for the launch
-            site.
+            if Windy rejects the request, if it has no data for the launch
+            site or if the launch date is outside the forecast.
         """
         model_key = model.lower()
         if model_key in _WINDY_RETIRED_MODELS:
@@ -1983,7 +1983,7 @@ class Environment:
                 "pressure-level forecast RocketPy needs. Use "
                 f"{_WINDY_RETIRED_MODELS[model_key]} instead."
             )
-        if model_key not in _WINDY_MODELS:
+        if model_key not in WINDY_MODELS:
             raise ValueError(
                 f"Invalid model '{model}'. Valid options are 'GFS' or 'ICONEU'."
             )
@@ -1997,13 +1997,19 @@ class Environment:
             )
 
         response = fetch_atmospheric_data_from_windy(
-            self.latitude, self.longitude, _WINDY_MODELS[model_key], api_key
+            self.latitude, self.longitude, WINDY_MODELS[model_key], api_key
         )
 
         # Determine time index from model
         time_array = np.array(response["ts"])
         time_units = "milliseconds since 1970-01-01 00:00:00"
         launch_time_in_units = netCDF4.date2num(self.datetime_date, time_units)
+        if not time_array[0] <= launch_time_in_units <= time_array[-1]:
+            first, last = (netCDF4.num2date(time_array[i], time_units) for i in (0, -1))
+            raise ValueError(
+                f"The launch date {self.datetime_date} is outside the Windy "
+                f"'{model}' forecast, which runs from {first} to {last} UTC."
+            )
         # Find the index of the closest time in time_array to the launch time
         time_index = (np.abs(time_array - launch_time_in_units)).argmin()
 

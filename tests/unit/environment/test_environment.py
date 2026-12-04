@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 import numpy.testing as npt
@@ -1671,3 +1671,49 @@ def test_windy_without_data_at_the_launch_site_raises_value_error(
         example_euroc_env.set_atmospheric_model(
             type="Windy", file="ICONEU", api_key="k"
         )
+
+
+def _launch_ms(env):
+    return netCDF4.date2num(env.datetime_date, "milliseconds since 1970-01-01 00:00:00")
+
+
+def test_windy_keeps_the_elevation_when_the_surface_pressure_is_null(
+    example_euroc_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: _windy_point_forecast(
+            _launch_ms(example_euroc_env), surface_pressure=None
+        ),
+    )
+
+    example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+    assert example_euroc_env.elevation == 100
+
+
+def test_windy_unknown_unit_raises_value_error(example_euroc_env, monkeypatch):
+    response = _windy_point_forecast(_launch_ms(example_euroc_env))
+    response["units"]["temp-850h"] = "°F"
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: response,
+    )
+
+    with pytest.raises(ValueError, match="unknown unit"):
+        example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+
+@pytest.mark.parametrize("days", [-2, 20])
+def test_windy_launch_outside_the_forecast_raises_value_error(
+    example_euroc_env, monkeypatch, days
+):
+    response = _windy_point_forecast(_launch_ms(example_euroc_env))
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: response,
+    )
+    example_euroc_env.set_date(example_euroc_env.datetime_date + timedelta(days=days))
+
+    with pytest.raises(ValueError, match="outside the Windy"):
+        example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
