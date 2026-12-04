@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from rocketpy import (
+    ControlFins,
     Function,
     GenericSurface,
     LinearGenericSurface,
@@ -1267,6 +1268,20 @@ def test_length_can_be_given(calisto_robust):
     loaded = json.loads(json.dumps(rocket, cls=RocketPyEncoder), cls=RocketPyDecoder)
     assert loaded.length == 3.0
     assert calisto_robust.length == pytest.approx(2.533, abs=1e-3)
+
+
+def test_control_fins_count_in_the_length():
+    """Control fins end the rocket where the same fins, added one by one,
+    would."""
+    lengths = []
+    for control in (False, True):
+        rocket = _bare_rocket()
+        rocket.add_nose(length=0.55829, kind="vonkarman", position=1.278)
+        fin = TrapezoidalFin(0, 0.12, 0.04, 0.1, 0.0635)
+        rocket.add_surfaces(ControlFins(fin, n=4) if control else fin, -1.168)
+        lengths.append(rocket.length)
+    assert lengths[1] is not None
+    assert lengths[1] == pytest.approx(lengths[0])
 
 
 def test_prints_list_the_lift_slope_of_every_surface(calisto_robust, capsys):

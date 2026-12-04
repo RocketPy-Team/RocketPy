@@ -45,6 +45,7 @@ from rocketpy.rocket._helpers import (
 )
 from rocketpy.rocket.aero_surface import (
     AirBrakes,
+    ControlFins,
     EllipticalFins,
     Fin,
     Fins,
@@ -1275,6 +1276,9 @@ class Rocket:
             elif isinstance(surface, (Fins, Fin)):
                 has_aft_end = True
                 axial_extent = surface.root_chord
+            elif isinstance(surface, ControlFins):
+                has_aft_end = True
+                axial_extent = max(fin.root_chord for fin in surface.fins)
             else:
                 # Generic/controllable surfaces have no defined axial extent
                 # and say nothing about where the rocket ends.
