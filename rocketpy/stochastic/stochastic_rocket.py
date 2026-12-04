@@ -177,6 +177,7 @@ class StochasticRocket(StochasticModel):
         self.aerodynamic_surfaces = Components()
         self.rail_buttons = Components()
         self.air_brakes = []
+        self._air_brake_controllers = []
         self.parachutes = []
         self.__components_map = {}
         super().__init__(
@@ -471,9 +472,10 @@ class StochasticRocket(StochasticModel):
             call, every sampled rocket flies the rocket's air brakes as they
             are, not dispersed.
         controller : Controller
-            No longer used: every sampled rocket flies a copy of each
-            controller of the rocket, the one of the air brakes among them.
-            Kept so that existing scripts keep working.
+            The controller of the air brakes. Every sampled rocket flies a
+            copy of each controller of the rocket, so this one is only added
+            when it is not already among them, as for air brakes that are not
+            on the rocket.
         """
         if not isinstance(air_brakes, (AirBrakes, StochasticAirBrakes)):
             raise StochasticTypeError(
@@ -483,7 +485,8 @@ class StochasticRocket(StochasticModel):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
 
         self.air_brakes.append(air_brakes)
-        self.air_brake_controller = controller
+        if controller is not None:
+            self._air_brake_controllers.append(controller)
 
     def add_cp_eccentricity(self, x=None, y=None):
         """Moves line of action of aerodynamic forces to simulate an
@@ -912,6 +915,9 @@ class StochasticRocket(StochasticModel):
         # in the order they were added
         for controller in self.obj.controllers:
             rocket.add_controller(deepcopy(controller))
+        for controller in self._air_brake_controllers:
+            if controller not in self.obj.controllers:
+                rocket.add_controller(deepcopy(controller))
 
         # The sensors, each sampled rocket with its own copies. A sensor
         # added in more than one position stays one sensor
