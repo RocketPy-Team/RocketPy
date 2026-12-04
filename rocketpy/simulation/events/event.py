@@ -753,15 +753,9 @@ class Event:
         if not callable(trigger):
             raise ValueError("Trigger must be a callable, preset string, or number.")
 
-        trigger = self.__validate_context_function(trigger, "Trigger function")
-
-        return_annotation = inspect.signature(trigger).return_annotation
-        if return_annotation not in (inspect.Signature.empty, bool, "bool"):
-            raise ValueError(
-                "Trigger function return annotation must be bool when provided."
-            )
-
-        return trigger
+        # What it returns is read as true or false, so its return annotation
+        # is not checked
+        return self.__validate_context_function(trigger, "Trigger function")
 
     def __validate_outputs(self, outputs):
         """Return the event's outputs as a dictionary of name to the value

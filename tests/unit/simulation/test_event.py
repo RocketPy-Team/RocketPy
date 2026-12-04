@@ -71,8 +71,12 @@ def _callback_record_kwargs(context):
     context.record(time=context["time"], vz=context["state"][5])
 
 
-def _trigger_returns_int(_context) -> int:
-    return 1
+def _trigger_returns_numpy_bool(_context) -> np.bool_:
+    return np.bool_(True)
+
+
+def _trigger_annotated_as_text(_context) -> "np.bool_":
+    return np.bool_(True)
 
 
 def _enable_on_raises(_context):
@@ -215,10 +219,6 @@ def test_callback_validation_rejects_invalid_callbacks(kwargs, message):
             {"trigger": lambda: True, "callback": _callback_record_kwargs},
             "Trigger function must take the event context as its single",
         ),
-        (
-            {"trigger": _trigger_returns_int, "callback": _callback_record_kwargs},
-            "Trigger function return annotation must be bool when provided",
-        ),
     ],
 )
 def test_trigger_validation_rejects_invalid_triggers(kwargs, message):
@@ -226,6 +226,17 @@ def test_trigger_validation_rejects_invalid_triggers(kwargs, message):
 
     with pytest.raises(ValueError, match=message):
         Event(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "trigger", [_trigger_returns_numpy_bool, _trigger_annotated_as_text]
+)
+def test_a_trigger_return_annotation_is_not_checked(trigger):
+    """What a trigger returns is read as true or false, whatever its
+    annotation says, as with NumPy booleans or postponed annotations."""
+    event = Event(callback=_callback_record_kwargs, trigger=trigger)
+
+    assert event.trigger is trigger
 
 
 @pytest.mark.parametrize(
