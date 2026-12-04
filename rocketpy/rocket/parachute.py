@@ -39,10 +39,10 @@ class Parachute:
           it can read. The function is called according to the specified
           sampling rate.
 
-          .. deprecated:: 1.13
+          .. deprecated:: 1.15
               Defining the trigger with positional arguments
               ``(p, h, y[, sensors][, u_dot])`` is deprecated and emits a
-              ``DeprecationWarning``; use ``trigger(context)`` instead.
+              ``FutureWarning``; use ``trigger(context)`` instead.
 
         - A float value, representing an absolute height in meters. In this
           case, the parachute will be ejected when the rocket reaches this height

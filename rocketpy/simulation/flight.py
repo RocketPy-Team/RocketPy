@@ -3635,47 +3635,6 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         )
 
     @deprecated(
-        reason="This method is deprecated in version 1.13.0 and will be fully "
-        "removed by version 1.15.0",
-        alternative="rocketpy.utilities.calculate_stall_wind_velocity",
-    )
-    def calculate_stall_wind_velocity(self, stall_angle):
-        """Calculate the maximum wind velocity before the angle of attack exceeds
-        a desired angle, at the instant of departing rail launch. Can be helpful
-        if you know the exact stall angle of all aerodynamics surfaces.
-
-        .. deprecated:: 1.13.0
-           This method is deprecated and will be fully removed by version
-           1.15.0. Use :func:`rocketpy.utilities.calculate_stall_wind_velocity`
-           instead.
-
-        Parameters
-        ----------
-        stall_angle : float
-            Angle, in degrees, for which you would like to know the maximum wind
-            speed before the angle of attack exceeds it.
-
-        Return
-        ------
-        float
-            Maximum wind velocity, in m/s, at rail departure before the angle of
-            attack exceeds ``stall_angle``.
-        """
-        # Imported lazily to avoid a circular import (utilities imports Flight).
-        from rocketpy.utilities import (  # pylint: disable=import-outside-toplevel
-            calculate_stall_wind_velocity,
-        )
-
-        w_v = calculate_stall_wind_velocity(self, stall_angle)
-        # Display for interactive use, but also return the value so it is never
-        # silently lost (it was previously only logged at INFO level).
-        print(
-            "Maximum wind velocity at Rail Departure time before angle "
-            f"of attack exceeds {stall_angle:.3f}°: {w_v:.3f} m/s"
-        )
-        return w_v
-
-    @deprecated(
         reason="Prefer direct pair iteration (for example zip(seq, seq[1:]))",
         version="v1.16.0",
         alternative="Use enumerate(zip(node_list, node_list[1:])) directly",
