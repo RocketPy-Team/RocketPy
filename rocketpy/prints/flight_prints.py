@@ -313,11 +313,13 @@ class _FlightPrints:
             print("No readings were recorded.")
             return
         width = max(len(name) for name in series)
-        print(f"{'Reading':{width}s}  {'Min':>10s}  {'Max':>10s}  {'Final':>10s}")
+        # Seven significant digits, so a GNSS latitude or longitude still
+        # shows a movement of a few meters
+        print(f"{'Reading':{width}s}  {'Min':>12s}  {'Max':>12s}  {'Final':>12s}")
         for name, values in series.items():
             print(
-                f"{name:{width}s}  {min(values):10.4g}  "
-                f"{max(values):10.4g}  {values[-1]:10.4g}"
+                f"{name:{width}s}  {min(values):12.7g}  "
+                f"{max(values):12.7g}  {values[-1]:12.7g}"
             )
 
     def sensor_events(self):
