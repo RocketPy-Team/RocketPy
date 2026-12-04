@@ -343,7 +343,7 @@ class Parachute:
                     "and `context.state_dot`. See the Event documentation for "
                     "the full list of available values.",
                     FutureWarning,
-                    stacklevel=2,
+                    stacklevel=3,
                 )
                 self.triggerfunc = self.__legacy_triggerfunc(
                     trigger, parameters, positional_param_count, accepts_var_positional
