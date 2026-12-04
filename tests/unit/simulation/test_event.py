@@ -2035,3 +2035,38 @@ def test_a_context_built_by_hand_with_the_time_and_the_state_is_enough():
     )
 
     assert fired is True and seen == [12.0]
+
+
+@pytest.mark.parametrize(
+    "sampling_rate, time_overshootable",
+    [(None, True), (10, False)],
+    ids=["every step", "sampled, stopped at"],
+)
+def test_an_event_turned_off_stays_checked_for_its_enable_on(
+    sampling_rate, time_overshootable
+):
+    """An event turned off during a flight keeps its place in the schedule
+    when it has an ``enable_on``, so that condition is still checked and can
+    turn it back on. Turning it back on adds nothing and warns nothing."""
+    event = Event(
+        lambda context: None,
+        sampling_rate=sampling_rate,
+        time_overshootable=time_overshootable,
+        enable_on=6.0,
+        name="Comes back",
+    )
+    flight, phase, _ = _flight_in_a_step()
+    flight.events.append(event)
+    flight._non_overshootable_events.append(event)
+    phase.time_nodes.add_event(event, 0.0, 100.0)
+    scheduled = _schedule(flight, phase)[1:3]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _apply(flight, phase, 2.0, lambda commands, _: commands.disable(), event)
+        assert event.enabled is False
+        assert _schedule(flight, phase)[1:3] == scheduled
+
+        _apply(flight, phase, 2.0, lambda commands, _: commands.enable(), event)
+        assert event.enabled is True
+        assert _schedule(flight, phase)[1:3] == scheduled

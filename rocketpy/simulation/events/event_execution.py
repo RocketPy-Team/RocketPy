@@ -823,6 +823,10 @@ def apply_event_list_updates(flight, event_results, phase, time):
 
 def _safe_disable_time_nodes_event(phase, node_index, event, time):
     """Disable an event in the time-node schedule without raising on repeats."""
+    if event.enable_on is not None:
+        # Stays on the schedule, so its enable_on is still checked while it is
+        # off and can turn it back on
+        return
     if event.sampling_rate is None:
         if event not in phase.time_nodes.continuous_events:
             warnings.warn(
@@ -848,6 +852,9 @@ def _safe_disable_time_nodes_event(phase, node_index, event, time):
 
 def _safe_enable_time_nodes_event(phase, node_index, event, time):
     """Enable an event in the time-node schedule without duplicating nodes."""
+    if event.enable_on is not None:
+        # Never left the schedule: see _safe_disable_time_nodes_event
+        return
     if event.sampling_rate is None:
         if event in phase.time_nodes.continuous_events:
             warnings.warn(
