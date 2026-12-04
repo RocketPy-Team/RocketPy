@@ -11,6 +11,7 @@ from rocketpy.control._legacy import _PositionalController
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.events.event_execution import call_event
 from rocketpy.simulation.events.views import output_events
+from rocketpy.tools import to_hex_encode
 
 
 def _air_brakes(name="AirBrakes"):
@@ -471,6 +472,27 @@ def test_a_controller_saved_by_the_old_class_loads():
     loaded = json.loads(json.dumps(data), cls=RocketPyDecoder)
     assert isinstance(loaded, Controller)
     assert loaded.name == "Old"
+
+
+def _v113_controller(
+    time, sampling_rate, state, state_history, observed_variables, air_brakes
+):
+    return None
+
+
+def test_a_v113_controller_loads_with_its_initial_observed_variables():
+    """A positional controller saved by v1.13 starts its ``observed_variables``
+    from the ``initial_observed_variables`` it was saved with."""
+    data = {
+        "controller_function": to_hex_encode(_v113_controller),
+        "sampling_rate": 10,
+        "name": "Old",
+        "initial_observed_variables": [0.5, 1.0],
+        "signature": {"module": "rocketpy.control.controller", "name": "_Controller"},
+    }
+    with pytest.warns(DeprecationWarning):
+        loaded = json.loads(json.dumps(data), cls=RocketPyDecoder)
+    assert loaded.controller_function.observed_variables == [[0.5, 1.0]]
 
 
 def test_a_controller_can_be_copied():

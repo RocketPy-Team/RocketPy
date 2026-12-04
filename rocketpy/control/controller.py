@@ -254,7 +254,9 @@ class Controller(Event):
             )
             function, enabled = _missing_controller_function, False
         # Saved before controllers took the context
-        function = _legacy_controller(function, sampling_rate)
+        function = _legacy_controller(
+            function, sampling_rate, None, data.get("initial_observed_variables")
+        )
         gates = []
         for key in ("disable_on", "enable_on"):
             gate = data.get(key)
