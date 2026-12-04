@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 <!-- These are the changes that were not released yet, please add them correctly.
 Attention: The newest changes should be on top -->
 
+### Breaking changes
+
+- `set_atmospheric_model(type="Windy")` needs a Windy Point Forecast API key, via `api_key` or the `WINDY_API_KEY` environment variable. It accepts only `GFS` (now the default, instead of `ECMWF`) and `ICONEU`: `ECMWF` and `ICON` raise `ValueError` and point to Open-Meteo. `fetch_atmospheric_data_from_windy` takes the key as its 4th argument. [#1254](https://github.com/RocketPy-Team/RocketPy/pull/1254)
+
 ### Added
 
 ### Changed

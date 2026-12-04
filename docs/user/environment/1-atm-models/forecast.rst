@@ -217,8 +217,16 @@ Using Windy Atmosphere
 **Windy.com** is a website that provides weather and atmospheric forecasts for
 any location worldwide. RocketPy reads its forecasts through the official
 `Windy Point Forecast API <https://api.windy.com/point-forecast/docs>`_, which
-requires an API key. Get one at https://api.windy.com/keys and pass it as
-``api_key``, or set the ``WINDY_API_KEY`` environment variable.
+requires an API key. Get one at https://api.windy.com/keys and set it in the
+``WINDY_API_KEY`` environment variable, so it stays out of scripts and
+notebooks. It can also be passed as ``api_key``.
+
+.. warning::
+
+    Windy's free **Testing** key returns randomly shuffled and slightly
+    modified data, meant only for development. Only a paid **Professional**
+    key returns the real forecast. RocketPy repeats Windy's warning when the
+    response carries one: do not fly simulations built on Testing data.
 
 The following models are accepted:
 
@@ -257,11 +265,9 @@ described in the :ref:`global-forecast-system` section.
 
 .. code-block:: python
 
-    env_windy.set_atmospheric_model(type="Windy", file="GFS", api_key="your-key")
+    # Reads the key from the WINDY_API_KEY environment variable.
+    env_windy.set_atmospheric_model(type="Windy", file="GFS")
     env_windy.plots.atmospheric_model()
-
-With the ``WINDY_API_KEY`` environment variable set, ``api_key`` can be
-omitted.
 
 ICON-EU
 ^^^^^^^
@@ -274,7 +280,7 @@ The ICON-EU model is a regional weather forecasting model available on Windy.com
 
 .. code-block:: python
 
-    env_windy.set_atmospheric_model(type="Windy", file="ICONEU", api_key="your-key")
+    env_windy.set_atmospheric_model(type="Windy", file="ICONEU")
     env_windy.plots.atmospheric_model()
 
 .. important::
