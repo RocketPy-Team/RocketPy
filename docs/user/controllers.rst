@@ -107,7 +107,8 @@ A :class:`rocketpy.Controller` calls your function ``sampling_rate`` times a
 second. What the function writes stays in force until the next call. The
 function takes one argument, ``context``:
 
-- ``context.time``, and ``context.dt``, the time since the previous call.
+- ``context.time``, the simulation time in s, and ``context.dt``, the time
+  since the previous call.
 - ``context.state``: the rocket's states by name. ``state.x``, ``state.y``,
   ``state.z`` are the position, ``state.vx``, ``state.vy``, ``state.vz`` the
   velocity, ``state.e0`` to ``state.e3`` the attitude quaternion and
