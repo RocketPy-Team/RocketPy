@@ -7,7 +7,9 @@ import pytest
 from pytest import approx
 
 from rocketpy import Accelerometer, Environment
+from rocketpy.exceptions import InvalidParameterError
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
+from rocketpy.sensors.magnetometer import Magnetometer
 from rocketpy.tools import euler313_to_quaternions
 
 # calisto standard simulation no wind solution index 200
@@ -47,6 +49,8 @@ U_DOT = [
 @pytest.mark.parametrize(
     "sensor",
     [
+        "noisy_rotated_magnetometer",
+        "quantized_magnetometer",
         "noisy_rotated_accelerometer",
         "quantized_accelerometer",
         "noisy_rotated_gyroscope",
@@ -153,6 +157,7 @@ def test_quantization(sensor, input_value, expected_output, request):
 @pytest.mark.parametrize(
     "sensor",
     [
+        "ideal_magnetometer",
         "ideal_accelerometer",
         "ideal_gyroscope",
     ],
@@ -266,6 +271,170 @@ def test_scalar_measured_data(sensor, request, example_plain_env):
     assert len(sensor.measured_data[1]) == 3
 
 
+def test_noisy_rotated_magnetometer(
+    noisy_rotated_magnetometer,
+    example_plain_env,
+    calisto_robust_with_magnetometer_wires_and_plates,
+    test_communications_wire,
+    test_circular_plate,
+    test_personalized_plate,
+    calisto_main_chute,
+):
+    """
+    Test the measure method of the Magnetometer class.
+    Verifies coordinate transformations, magnetic field readings,
+    hard/soft iron distortions and power interference.
+    """
+    sensor_from_bacs_list = [
+        0.001,
+        0.002,
+        0.3,
+    ]
+    rotation_bacs_to_inertial = Matrix.transformation(U[6:10])
+
+    x_inertial, y_inertial, z_inertial = rotation_bacs_to_inertial @ Vector(
+        sensor_from_bacs_list
+    ) + Vector(U[0:3])
+    b_north, b_east, b_down = noisy_rotated_magnetometer._obtain_magnetic_field(
+        x_inertial,
+        y_inertial,
+        z_inertial,
+        example_plain_env.elevation,
+        example_plain_env.earth_radius,
+        example_plain_env.latitude,
+        example_plain_env.longitude,
+        Magnetometer._resolve_year(example_plain_env),
+    )
+    b_field_bacs = rotation_bacs_to_inertial.transpose @ Vector(
+        [b_east, b_north, -b_down]
+    )  # T
+    # apply magnetic interference:
+    # soft iron
+    soft_iron_matrix = Matrix.identity()
+    for plate in [test_circular_plate, test_personalized_plate]:
+        plate.calculate_soft_iron_distortion_matrix(
+            Vector(sensor_from_bacs_list), frame="bacs"
+        )
+        soft_iron_matrix += plate._magnetic_distortion_matrices[
+            tuple(sensor_from_bacs_list)
+        ]
+    b_field_bacs = soft_iron_matrix @ b_field_bacs
+
+    # hard iron
+    b_field_bacs += Vector([60e-6] * 3)
+
+    # communicatons interference
+    test_communications_wire.measure_magnetic_field(
+        Vector(sensor_from_bacs_list), frame="bacs"
+    )
+    b_field_bacs += test_communications_wire._magnetic_field[
+        tuple(sensor_from_bacs_list)
+    ]
+
+    # noise, temperature drift and quantize
+    cross_axis_sensitivity = Matrix(
+        [
+            [1, 0.005, 0.005],
+            [0.005, 1, 0.005],
+            [0.005, 0.005, 1],
+        ]
+    )
+    sensor_rotation = Matrix.transformation(
+        euler313_to_quaternions(*np.deg2rad([60, 60, 60]))
+    )
+    total_rotation = sensor_rotation @ cross_axis_sensitivity
+
+    # expected measurement without noise (and without temperature drift, operating temperature is 298.15)
+    b_field_sensor = total_rotation.transpose @ b_field_bacs
+    # expected measurement with constant bias
+    bx, by, bz = b_field_sensor + Vector([1e-6] * 3)
+
+    # with measure
+    noisy_rotated_magnetometer.measure(
+        time=TIME,
+        u=U,
+        u_dot=U_DOT,
+        relative_position=Vector(sensor_from_bacs_list),
+        environment=example_plain_env,
+        rocket=calisto_robust_with_magnetometer_wires_and_plates,
+        parachute_events=[[6, calisto_main_chute]],
+    )
+    # Assert that the sensor outputs the expected magnetic field
+    assert noisy_rotated_magnetometer.measurement == approx([bx, by, bz], rel=0.1)
+    assert len(noisy_rotated_magnetometer.measurement) == 3
+    assert noisy_rotated_magnetometer.measured_data[0][1:] == approx(
+        [bx, by, bz], rel=0.1
+    )
+    assert noisy_rotated_magnetometer.measured_data[0][0] == TIME
+
+
+def test_magnetometer_ned_to_sensor_transformations():
+    """Validation of the magnetometer's magnetic field readings and coordinate
+        frame rotations through three independent checks.
+
+    1. Comparing WMM reading: With the body and sensor frames aligned with the
+       inertial ENU frame (zero rotation), the reading matches the NOAA WMM2020
+       reference vector in Tesla ([B_east, B_north, -B_down]) with no unintended
+       alteration.
+    2. ENU -> BACS rotation: A +90° rotation about the z-axis rotates BACS +x
+       to north and +y to west, yielding [B_north, -B_east, -B_down] and
+       verifying the inertial-to-body transformation.
+    3. BACS -> Sensor rotation: Aligning a tilted sensor's z-axis with the
+       geomagnetic field isolates the full field magnitude along the sensor's
+       z-axis ([0, 0, ||B||]), verifying the body-to-sensor transformation.
+    """
+
+    env_2020 = Environment(date=(2020, 1, 1, 0), latitude=80, longitude=0, elevation=0)
+    # NOAA WMM2020 values for (2020.0, 0 km, 80° N, 0° E) in T
+    b_north_ref, b_east_ref, b_down_ref = 6276.4e-9, -146.3e-9, 54906.0e-9
+    relative_position, u_dot = Vector([0, 0, 0]), [0.0] * 13
+
+    # 1) Comparing WMM reading
+    ideal_mag = Magnetometer(sampling_rate=100, orientation=(0, 0, 0))
+    ideal_mag.measure(
+        time=0.0,
+        u=[0.0] * 6 + [1.0] + [0.0] * 6,
+        u_dot=u_dot,
+        relative_position=relative_position,
+        environment=env_2020,
+    )
+    b_inertial = Vector(ideal_mag.measurement)
+    assert ideal_mag.measurement == approx(
+        [b_east_ref, b_north_ref, -b_down_ref], rel=5e-2
+    )
+
+    # 2) ENU -> BACS rotation
+    ideal_mag.measure(
+        time=0.0,
+        u=[0.0] * 6 + list(euler313_to_quaternions(np.pi / 2, 0.0, 0.0)) + [0.0] * 3,
+        u_dot=u_dot,
+        relative_position=relative_position,
+        environment=env_2020,
+    )
+    assert ideal_mag.measurement == approx(
+        [b_north_ref, -b_east_ref, -b_down_ref], rel=5e-2
+    )
+
+    # 3) BACS -> Sensor rotation
+    rotated_mag = Magnetometer(sampling_rate=100, orientation=(60, 60, 60))
+    n_hat, b_hat = rotated_mag.normal_vector.unit_vector, b_inertial.unit_vector
+    dot_product = max(-1.0, min(1.0, Vector.dot(n_hat, b_hat)))
+    half_theta = np.arccos(dot_product) / 2.0
+    quat_align_b = [
+        np.cos(half_theta),
+        *(Vector.cross(n_hat, b_hat).unit_vector * np.sin(half_theta)),
+    ]
+
+    rotated_mag.measure(
+        time=0.0,
+        u=[0.0] * 6 + quat_align_b + [0.0] * 3,
+        u_dot=u_dot,
+        relative_position=relative_position,
+        environment=env_2020,
+    )
+    assert rotated_mag.measurement == approx([0.0, 0.0, abs(b_inertial)], abs=1e-12)
+
+
 def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_env):
     """Test the measure method of the Accelerometer class. Checks if saved
     measurement is (ax,ay,az) and if measured_data is [(t, (ax,ay,az)), ...]
@@ -331,6 +500,102 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
         [ax, ay, az], rel=0.1
     )
     assert noisy_rotated_accelerometer.measured_data[0][0] == TIME
+
+
+@pytest.mark.parametrize(
+    "power_interference, hard_iron_distortion, soft_iron_distortion, activation_signal_interference, communications_interference",
+    [
+        (
+            "a",
+            [10, 10, 0],
+            "plates",
+            "wires",
+            "wires",
+        ),  # wrong power_interference: not allowed str
+        (
+            "personalized",
+            [10, 10, 0],
+            "plates",
+            None,
+            None,
+        ),  # wrong personalized inputs: activaiton signal and communications interference cannot be None
+        (
+            "personalized",
+            [10, 10, 0],
+            "plates",
+            "a",
+            None,
+        ),  # wrong activaiton_signal_interference: not allowed str
+        (
+            "personalized",
+            [10, 10, 0],
+            "plates",
+            3,
+            "None",
+        ),  # wrong communications_interference: not allowed str
+        (
+            "personalized",
+            [10, 10, 0],
+            "a",
+            3,
+            "None",
+        ),  # wrong soft_iron_distortion: not allowed str
+    ],
+)
+def test_magnetometer_valid_parameters(
+    power_interference,
+    hard_iron_distortion,
+    soft_iron_distortion,
+    activation_signal_interference,
+    communications_interference,
+):
+    """
+    Validation of the input parameters of the arguments that are
+    unique of the magnetometer (not shared with parent classes).
+    """
+    # common attributes
+    with pytest.raises(InvalidParameterError):
+        Magnetometer(
+            sampling_rate=40,
+            hard_iron_distortion=hard_iron_distortion,
+            soft_iron_distortion=soft_iron_distortion,
+            power_interference=power_interference,
+            activation_signal_interference=activation_signal_interference,
+            communications_interference=communications_interference,
+        )
+
+
+def test_from_dict_magnetometer():
+    all_default_magnetometer_dict = {
+        "sampling_rate": 40,
+    }
+    all_default_magnetometer = Magnetometer.from_dict(all_default_magnetometer_dict)
+    assert isinstance(all_default_magnetometer, Magnetometer)
+
+    nothing_default_magnetometer_dict = {
+        "sampling_rate": 100.0,
+        "orientation": (0.0, 0.0, 0.0),
+        "measurement_range": 16.0,
+        "resolution": 16,
+        "hard_iron_distortion": 0.05,
+        "soft_iron_distortion": 3 * Matrix.identity(),
+        "power_interference": 0.01,
+        "activation_signal_interference": None,
+        "communications_interference": None,
+        "noise_density": 0.001,
+        "noise_variance": 0.05,
+        "random_walk_density": 0.0001,
+        "random_walk_variance": 0.01,
+        "constant_bias": 0.02,
+        "operating_temperature": 298.15,
+        "temperature_bias": 0.005,
+        "temperature_scale_factor": 0.001,
+        "cross_axis_sensitivity": 0.02,
+    }
+    nothing_default_magnetometer = Magnetometer.from_dict(
+        nothing_default_magnetometer_dict
+    )
+    assert isinstance(nothing_default_magnetometer, Magnetometer)
 
 
 def test_accelerometer_at_rest_reads_gravity_upward(example_plain_env):
@@ -552,6 +817,7 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
 @pytest.mark.parametrize(
     "sensor, file_format, expected_header",
     [
+        ("ideal_magnetometer", "csv", "t,Bx,By,Bz\n"),
         ("ideal_accelerometer", "csv", "t,ax,ay,az\n"),
         ("ideal_gyroscope", "csv", "t,wx,wy,wz\n"),
         ("ideal_barometer", "csv", "t,pressure\n"),
@@ -593,6 +859,7 @@ def test_export_data_csv(
 @pytest.mark.parametrize(
     "sensor, file_format, expected_keys",
     [
+        ("ideal_magnetometer", "json", ("Bx", "By", "Bz")),
         ("ideal_accelerometer", "json", ("ax", "ay", "az")),
         ("ideal_gyroscope", "json", ("wx", "wy", "wz")),
         ("ideal_barometer", "json", ("pressure",)),
@@ -729,3 +996,42 @@ def test_export_multiple_sensors_json(
 
     os.remove(f"{file_name}_1")
     os.remove(f"{file_name}_2")
+
+
+def test_rotated_accelerometer_reads_along_its_own_axes(example_plain_env):
+    """A rotated accelerometer resolves the acceleration onto its own axes.
+
+    ``test_noisy_rotated_accelerometer`` recomputes the expression under test,
+    so a rotation applied in the wrong direction gets mirrored into agreement
+    there instead of being caught. This one says what the instrument does: the
+    sensor's z-axis points along ``normal_vector`` by construction, so an
+    acceleration pointing that way in body coordinates must land entirely on
+    the z channel, with nothing on x and y. Applying
+    ``_total_rotation_sensor_to_body`` instead of its transpose fails here.
+
+    Every noise, bias and drift parameter is left at its default of zero and
+    the attitude is the identity, so the body and inertial frames coincide. The
+    tolerance only absorbs the rounding of the Euler angle round trip; it is
+    nine orders of magnitude below the signal, so the wrong rotation cannot
+    slip through it.
+    """
+    accelerometer = Accelerometer(
+        sampling_rate=100, orientation=(60, 60, 60), consider_gravity=False
+    )
+    normal = accelerometer.normal_vector
+
+    at_rest = [0.0] * 13
+    at_rest[6] = 1.0  # identity attitude, so body axes are the inertial ones
+    magnitude = 7.0
+    accelerating_along_normal = [0.0] * 13
+    accelerating_along_normal[3:6] = [magnitude * component for component in normal]
+
+    accelerometer.measure(
+        time=0,
+        u=at_rest,
+        u_dot=accelerating_along_normal,
+        relative_position=Vector([0, 0, 0]),
+        environment=example_plain_env,
+    )
+
+    assert accelerometer.measurement == approx([0, 0, magnitude], abs=1e-9)
