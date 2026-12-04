@@ -15,6 +15,7 @@ from rocketpy.simulation import MonteCarlo
 from rocketpy.simulation import monte_carlo as mc_module
 from rocketpy.stochastic import StochasticFlight
 from rocketpy.simulation.monte_carlo import (
+    MIN_RESULTS_FOR_CONVERGENCE,
     _refuse_logs_this_run_cannot_write,
 )
 
@@ -596,6 +597,60 @@ def test_simulate_convergence_never_estimates_from_a_single_result():
     assert mc.simulate_calls == 4
     assert mc.estimate_calls == [2, 3, 4]  # never a lone observation
     assert len(history) == 3
+
+
+def test_simulate_convergence_accepts_the_smallest_budget():
+    """max_simulations=2 is the smallest budget that yields one width."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=2,
+        batch_size=1,
+    )
+
+    assert mc.simulate_calls == 2
+    assert mc.estimate_calls == [2]
+    assert len(history) == 1
+
+
+def test_simulate_convergence_waits_for_the_minimum_number_of_results():
+    """A loose tolerance must not accept the width of a lucky pair of results.
+
+    The first width is computed at two results, and a bootstrap interval on two
+    draws is roughly the gap between them, so two flights that happen to land
+    close together would look converged (#1233). The tolerance is only accepted
+    once the study holds ``MIN_RESULTS_FOR_CONVERGENCE`` results.
+    """
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)  # always inside tolerance
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=MIN_RESULTS_FOR_CONVERGENCE,
+        batch_size=1,
+    )
+
+    assert mc.num_of_loaded_sims == MIN_RESULTS_FOR_CONVERGENCE
+    assert mc.estimate_calls == list(range(2, MIN_RESULTS_FOR_CONVERGENCE + 1))
+    assert history == [0.1] * (MIN_RESULTS_FOR_CONVERGENCE - 1)
+
+
+def test_simulate_convergence_stops_at_the_floor_of_a_single_batch():
+    """A batch that meets the floor exactly must be allowed to stop the study."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=2 * MIN_RESULTS_FOR_CONVERGENCE,
+        batch_size=MIN_RESULTS_FOR_CONVERGENCE,
+    )
+
+    assert mc.simulate_calls == 1
+    assert mc.num_of_loaded_sims == MIN_RESULTS_FOR_CONVERGENCE
+    assert history == [0.1]
 
 
 def test_simulate_convergence_runs_until_max_when_not_converging():
