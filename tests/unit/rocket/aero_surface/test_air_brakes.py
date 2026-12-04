@@ -299,6 +299,29 @@ def test_info_prints_the_settings_and_the_drag_table(capsys, tmp_path):
     assert (tmp_path / "cd_one.png").exists()
 
 
+@pytest.mark.parametrize("clamp, drawn", [(True, False), (False, True)])
+def test_the_plot_leaves_out_levels_the_air_brakes_cannot_reach(
+    monkeypatch, clamp, drawn
+):
+    """The curve has a row at level 1.1: clamped air brakes never get there,
+    so it is not drawn."""
+    labels = []
+
+    def keep_labels(_filename):
+        # pylint: disable-next=import-outside-toplevel
+        import matplotlib.pyplot as plt
+
+        labels.extend(plt.gca().get_legend_handles_labels()[1])
+        plt.close()
+
+    monkeypatch.setattr(
+        "rocketpy.plots.aero_surface_plots.show_or_save_plot", keep_labels
+    )
+    AirBrakes(CURVE, 0.01, clamp=clamp).plots.drag_coefficient()
+    assert "level 1" in labels
+    assert ("level 1.1" in labels) is drawn
+
+
 def test_a_curve_given_as_a_function_is_read_as_level_then_mach(tmp_path):
     brakes = AirBrakes(lambda level, mach: 0.5 * level + mach, 0.01)
     assert brakes.drag_coefficient(0.4, 0.3) == pytest.approx(0.5)
