@@ -342,7 +342,7 @@ class Parachute:
                     "`context.pressure`, `context.height_agl`, `context.state` "
                     "and `context.state_dot`. See the Event documentation for "
                     "the full list of available values.",
-                    DeprecationWarning,
+                    FutureWarning,
                     stacklevel=2,
                 )
                 self.triggerfunc = self.__legacy_triggerfunc(
