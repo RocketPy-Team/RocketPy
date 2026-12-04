@@ -11,6 +11,8 @@ Notes
 - The _FlightPrints is a private class, it is subjected to change without notice.
 """
 
+from rocketpy.tools import unique_names
+
 
 class _FlightPrints:
     """Class that holds prints methods for Flight class.
@@ -419,8 +421,11 @@ class _FlightPrints:
             print("No controllers were registered.")
             return
 
+        # Named as flight.records names them: repeats numbered from 2
+        events = list(getattr(self.flight, "events", ())) or self.flight.controllers
+        keys = dict(zip(map(id, events), unique_names([e.name for e in events])))
         for controller in self.flight.controllers:
-            print(f"Controller: {controller.name}")
+            print(f"Controller: {keys.get(id(controller), controller.name)}")
             print(f"\tSampling Rate: {controller.sampling_rate:.3f} Hz")
             print(f"\tEnabled at end of simulation: {controller.enabled}")
             print(f"\tRun Count: {len(controller.triggered_times)}")

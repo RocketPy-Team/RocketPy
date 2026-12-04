@@ -8,6 +8,7 @@ from rocketpy import AirBrakes, Controller, GenericSurface, Rocket
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 from rocketpy.control._helpers import initial_controls
 from rocketpy.control._legacy import _PositionalController
+from rocketpy.prints.flight_prints import _FlightPrints
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.events.event_execution import call_event
 from rocketpy.simulation.events.views import output_events
@@ -556,3 +557,19 @@ def test_enabled_set_after_the_controller_is_built_is_kept_and_saved():
 
     assert controller.enabled is False
     assert controller.to_dict()["enabled"] is False
+
+
+def test_controllers_with_the_same_name_print_as_their_records_name(capsys):
+    """Two controllers named alike print as ``flight.records`` names them."""
+    first = Controller(_saved_function, sampling_rate=10, name="Ctl")
+    second = Controller(_saved_function, sampling_rate=10, name="Ctl")
+    flight = SimpleNamespace(
+        events=[first, second],
+        controllers=[first, second],
+        rocket=SimpleNamespace(continuous_controllers=()),
+        state_history={},
+    )
+    _FlightPrints(flight).controllers()
+    out = capsys.readouterr().out
+    assert "Controller: Ctl\n" in out
+    assert "Controller: Ctl 2\n" in out
