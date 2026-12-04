@@ -853,6 +853,23 @@ def test_a_solution_read_back_from_a_file_cannot_report_them():
     assert "ax" not in solution.at(0.0)
 
 
+def test_a_solution_read_back_from_a_file_gives_the_saved_histories():
+    """A flight read back from a file saved the histories beside its solution,
+    so the solution gives those instead of working them out again."""
+    solution = Solution()
+    solution._start_phase(
+        REPLAY_DYNAMICS, t_start=0.0, start_canonical=tuple([0.0] * 13)
+    )
+    solution._append(descent_row(0))
+    saved = np.array([[0.0, -9.8], [1.0, -9.7]])
+    solution._saved_post = {"az": saved}
+
+    assert solution.az.tolist() == saved.tolist()
+    assert solution["az"].tolist() == saved.tolist()
+    with pytest.raises(KeyError, match="read back from a saved file"):
+        _ = solution["ax"]
+
+
 def test_a_flight_with_no_rows_has_nothing_to_report():
     solution = Solution()
     solution._start_phase(REPLAY_DYNAMICS.bind(None), start_canonical=tuple([0.0] * 13))

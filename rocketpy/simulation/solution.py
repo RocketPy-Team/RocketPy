@@ -405,6 +405,9 @@ class Solution:
         # and kept until the rows or their control inputs change
         self._post_tables = None
         self._post_key = None
+        # The post-process histories of a flight read back from a file, by
+        # name, used where the phases cannot work them out again
+        self._saved_post = {}
         self._validate_starts()
 
     def __repr__(self):
@@ -1029,8 +1032,8 @@ class Solution:
         integrate it), so its history covers the whole flight. A state only
         some phases integrate covers those phases, and a warning names the
         ones left out. A post-process variable covers the phases that can be
-        worked out: all of them on a live flight, none on a flight read back
-        from a file. A control input covers every row, with the value in
+        worked out: all of them on a live flight. A flight read back from a
+        file gives the history saved with it, if there is one. A control input covers every row, with the value in
         force from that row's time on, or what a continuous controller's law
         left at that row.
 
@@ -1063,7 +1066,7 @@ class Solution:
             return self.canonical_array[:, [0, slot + 1]]
         if name in self.control_names:
             return self._control_history(name)[0]
-        if name in self.post_process_names:
+        if name in self.post_process_names or name in self._saved_post:
             return self._post_series(name)
         return self._state_series(name)
 
@@ -1304,9 +1307,10 @@ class Solution:
     # moments, the net thrust. They are worked out again after the flight
     # from the stored rows, each with its control inputs and with the surface
     # switches replayed by time, the first time one is read, and kept until
-    # the rows or their control inputs change. They are not saved to file: a
-    # flight read back from one cannot report them, since that needs the
-    # equations of motion.
+    # the rows or their control inputs change. They are not saved with the
+    # rows: a flight read back from a file cannot work them out again, since
+    # that needs the equations of motion, and gives the histories the flight
+    # saved beside the solution instead (``_saved_post``).
 
     def _phase_table(self, phase, start, stop):
         """Return the post-process values of a phase holding rows ``start`` to
@@ -1390,6 +1394,8 @@ class Solution:
         """The history of one post-process variable, or a ``KeyError`` when
         the flight cannot work it out."""
         result = self._post_series_or_none(name)
+        if result is None:
+            result = self._saved_post.get(name)
         if result is None:
             raise KeyError(
                 f"The post-process variable '{name}' cannot be worked out for "
