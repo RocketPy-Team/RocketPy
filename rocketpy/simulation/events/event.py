@@ -443,7 +443,7 @@ class Event:
     def _compute_exact_time(self, context):
         """Search the last solver step for the exact event time.
 
-        The step runs from the second-to-last stored row to the last one. At
+        The step runs from the row it started at to the last stored row. At
         every candidate time the whole context is worked out again, so the
         exact-time function sees ``state``, ``height_agl`` and the rest as they
         were at that moment.
@@ -462,13 +462,16 @@ class Event:
                 "step to search."
             )
 
-        t0, *state0 = solution.raw_row(-2)
+        # From the row the step started at, not the row before its end: an
+        # event checked earlier in this step may have inserted its own row
+        start = solution._step_start  # pylint: disable=protected-access
+        t0, *state0 = solution.raw_row(start)
         t1, *state1 = solution.raw_row(-1)
         # The ends of the step were stored, so they are read rather than
         # estimated. The start row belongs to the phase before when this is the
         # first step of a phase, and its states may not match this phase's.
         stored = {t1: state1}
-        if len(solution) - 2 >= solution.phases[-1].start:
+        if start >= solution.phases[-1].start:
             stored[t0] = state0
         phase = context._phase  # pylint: disable=protected-access
         dense_output = phase.solver.dense_output()

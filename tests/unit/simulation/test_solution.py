@@ -141,7 +141,7 @@ def test_canonical_array_follows_an_edit():
     """The cached table is rebuilt after a row changes."""
     solution = build_mixed_solution()
     assert solution.canonical_array[-1][1] == 5.0
-    solution._replace_last(descent_row(5, fill=[9.0] * 6))
+    solution._cut_step(descent_row(5, fill=[9.0] * 6))
     assert solution.canonical_array[-1][1] == 9.0
     assert solution.time[-1] == 5.0
 
@@ -261,20 +261,38 @@ def test_phase_accessors_on_an_empty_solution_raise():
         _ = solution.raw_row(-1)[0]
 
 
-def test_replace_last_overwrites_the_final_row():
+def test_insert_in_step_keeps_the_final_row():
     solution = build_mixed_solution()
-    solution._replace_last(descent_row(9))
-    assert len(solution) == 6
-    assert solution.raw_row(-1)[0] == 9.0
-    assert solution["vz"][-1, 1] == 9.0
-
-
-def test_insert_before_last_keeps_the_final_row():
-    solution = build_mixed_solution()
-    solution._insert_before_last(descent_row(4.5))
+    solution._insert_in_step(descent_row(4.5))
     assert len(solution) == 7
     assert solution.time.tolist() == [0, 1, 2, 3, 4, 4.5, 5]
     assert solution.raw_row(-1)[0] == 5.0
+
+
+def test_rows_inserted_in_a_step_keep_time_order():
+    """Two events of one solver step insert their rows: the second, earlier
+    one goes before the first, not just before the step's end."""
+    solution = build_mixed_solution()
+    solution._append_step(descent_row(6))
+    assert solution._insert_in_step(descent_row(5.8)) == 6
+    assert solution._insert_in_step(descent_row(5.4)) == 6
+    assert solution.time.tolist() == [0, 1, 2, 3, 4, 5, 5.4, 5.8, 6]
+
+
+def test_cutting_a_step_drops_the_rows_inserted_after_the_cut():
+    """An event that changes the trajectory ends the step at its time: rows
+    other events inserted after it go, rows before it stay."""
+    solution = build_mixed_solution()
+    solution._append_step(descent_row(6))
+    solution._insert_in_step(descent_row(5.4))
+    solution._insert_in_step(descent_row(5.8))
+
+    solution._cut_step(descent_row(5.6))
+    assert solution.time.tolist() == [0, 1, 2, 3, 4, 5, 5.4, 5.6]
+
+    # At the step's start, which is stored: nothing is added
+    solution._cut_step(descent_row(5))
+    assert solution.time.tolist() == [0, 1, 2, 3, 4, 5]
 
 
 def test_drop_last_removes_and_returns_the_raw_row():
@@ -285,12 +303,6 @@ def test_drop_last_removes_and_returns_the_raw_row():
     assert solution.raw_row(-1)[0] == 4.0
 
 
-def test_replace_last_replaces_tail_row():
-    solution = build_mixed_solution()
-    solution._replace_last(descent_row(9))
-    assert solution[-1][0] == 9.0
-
-
 def test_insert_before_tail_first_row():
     """Exact-time insert whose time precedes the tail phase's first row."""
     solution = build_mixed_solution()
@@ -298,7 +310,7 @@ def test_insert_before_tail_first_row():
     solution._drop_last()
     solution._drop_last()
     assert solution.phase_span(1) == (3, 4)
-    solution._insert_before_last(descent_row(2.5))
+    solution._insert_in_step(descent_row(2.5))
     # inserted before the tail's only row, still in the reduced phase
     assert solution.phase_span(1) == (3, 5)
     assert solution.raw_row(3)[0] == 2.5
@@ -609,7 +621,7 @@ def test_phase_starts_follow_inserts_and_drops():
     assert [phase.start for phase in solution.phases] == [0, 3]
 
     # changes at the very end never move anything
-    solution._insert_before_last(descent_row(4.5))
+    solution._insert_in_step(descent_row(4.5))
     assert [phase.start for phase in solution.phases] == [0, 3]
     solution._drop_last()
     assert [phase.start for phase in solution.phases] == [0, 3]
@@ -653,9 +665,9 @@ def test_controls_stay_the_same_length_as_the_rows():
     solution = build_mixed_solution()
     for mutate in (
         lambda: solution._append(descent_row(6)),
-        lambda: solution._insert_before_last(descent_row(5.5)),
+        lambda: solution._insert_in_step(descent_row(5.5)),
         solution._drop_last,
-        lambda: solution._replace_last(descent_row(9)),
+        lambda: solution._cut_step(descent_row(4.5)),
     ):
         mutate()
         assert len(solution._controls) == len(solution)
@@ -1128,7 +1140,7 @@ def test_a_replayed_row_is_given_the_controls_stored_with_it():
     assert solution.ay.tolist() == [[0.0, 0.0], [1.0, 0.25], [2.0, 0.5]]
     assert solution.at(1.0)["ay"] == 0.25
     # a rolled-back row loses its controls until they are stored again
-    solution._replace_last(descent_row(1.5))
+    solution._cut_step(descent_row(1.5))
     assert solution._controls[-1] is None
 
 

@@ -408,6 +408,9 @@ class Solution:
         # The post-process histories of a flight read back from a file, by
         # name, used where the phases cannot work them out again
         self._saved_post = {}
+        # The row the current solver step started from. Rows the events of the
+        # step insert come after it, so it stays the step's start
+        self._step_start = 0
         self._validate_starts()
 
     def __repr__(self):
@@ -720,6 +723,18 @@ class Solution:
         self._controls.append(None)
         self._version += 1
 
+    def _append_step(self, row):
+        """Append the row a solver step ended at, and remember the row it
+        started from, which the events of the step search from.
+
+        Parameters
+        ----------
+        row : sequence of float
+            Time followed by the states the current phase integrates.
+        """
+        self._step_start = len(self._rows) - 1
+        self._append(row)
+
     def _set_controls(self, index, controls):
         """Store the control inputs in force from one row's time on.
 
@@ -739,35 +754,24 @@ class Solution:
         self._controls[self._normalize(int(index))] = controls
         self._post_version += 1
 
-    def _replace_last(self, row):
-        """Overwrite the most recent row with a raw state row ``[t, *state]``.
-
-        Parameters
-        ----------
-        row : sequence of float
-            Time followed by the states the row's phase integrates, in the
-            order that phase integrates them.
-
-        Raises
-        ------
-        IndexError
-            If the flight has no rows yet.
-        """
-        self._rows[-1] = row
-        self._controls[-1] = None
-        self._version += 1
-
-    def _insert_before_last(self, row):
-        """Insert a raw state row ``[t, *state]`` just before the most recent one.
+    def _insert_in_step(self, row):
+        """Insert a raw state row ``[t, *state]`` among the rows of the
+        current solver step, in time order, before the step's last row.
 
         Used to record the exact time of an event without discarding the step
-        the solver already took past it.
+        the solver already took past it. Another event of the same step may
+        have inserted its own row already.
 
         Parameters
         ----------
         row : sequence of float
             Time followed by the states the row's phase integrates, in the
             order that phase integrates them.
+
+        Returns
+        -------
+        int
+            The position the row was inserted at.
 
         Raises
         ------
@@ -775,10 +779,31 @@ class Solution:
             If the flight has no rows yet.
         """
         position = len(self._rows) - 1
+        while position - 1 > self._step_start and self._rows[position - 1][0] > row[0]:
+            position -= 1
         self._rows.insert(position, row)
         self._controls.insert(position, None)
         self._shift_starts_after(position, 1)
         self._version += 1
+        return position
+
+    def _cut_step(self, row):
+        """End the current solver step at a raw state row ``[t, *state]``.
+
+        The rows of the step after ``t``, the rows other events inserted
+        included, are dropped and ``row`` ends the step. A ``t`` at the
+        step's start drops every row after it, as that row is stored already.
+
+        Parameters
+        ----------
+        row : sequence of float
+            Time followed by the states the row's phase integrates, in the
+            order that phase integrates them.
+        """
+        while len(self._rows) - 1 > self._step_start and self._rows[-1][0] >= row[0]:
+            self._drop_last()
+        if self._rows[-1][0] < row[0]:
+            self._append(row)
 
     def _drop_last(self):
         """Remove and return the most recent row, in its own phase's states.

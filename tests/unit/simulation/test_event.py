@@ -615,6 +615,34 @@ def test_call_refines_exact_time():
     assert event.commands.exact_state[5] == pytest.approx(0.0)
 
 
+def test_exact_time_searches_the_whole_step_past_an_inserted_row():
+    """Another event of the step inserted its row after the crossing: the
+    search still runs from the step's start and finds it."""
+    solution = _canonical_solution(_sample_state(0.0, 1.0))
+    solution._append_step(list(_sample_state(1.0, -1.0)))
+    solution._insert_in_step(list(_sample_state(0.8, -0.6)))
+    flight = SimpleNamespace(solution=solution, env=SimpleNamespace(elevation=0.0))
+    phase = _FakePhase(_linear_interpolator)
+
+    event = Event(
+        callback=_callback_record_kwargs,
+        trigger=_always_true,
+        exact_time_function=_exact_time_function,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        event(
+            _context(
+                flight=flight,
+                phase=phase,
+                time=1.0,
+                state=_sample_state(1.0, -1.0)[1:],
+            )
+        )
+
+    assert event.commands.exact_time == pytest.approx(0.5)
+
+
 def test_call_falls_back_to_sampled_time_when_exact_time_solver_fails():
     """If exact-time solving fails, the event should still fire at the sampled
     step time and emit warnings."""

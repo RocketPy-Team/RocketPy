@@ -394,7 +394,7 @@ def apply_rollback_command(flight, time, state, event_results=None):
     rewind(flight, time, event_results)
     flight.t = time
     flight.y_sol = state
-    flight.solution._replace_last([time, *state])
+    flight.solution._cut_step([time, *state])
 
 
 def rewind(flight, time, event_results=None):
@@ -600,8 +600,9 @@ def apply_exact_time_result(flight, event_results):
     When the event changes what happens after it (a new phase, new equations of
     motion, or the end of the flight), the part of the step flown past the event
     no longer happened, so the exact row takes the place of the step's end and
-    the flight carries on from it. Otherwise the step stands as flown and the
-    exact row is added just before its end.
+    the flight carries on from it, and the rows other events of the step added
+    after it go too. Otherwise the step stands as flown and the exact row is
+    added among the step's rows, in time order.
 
     Parameters
     ----------
@@ -613,19 +614,20 @@ def apply_exact_time_result(flight, event_results):
     time = event_results.exact_time
     state = event_results.exact_state
     solution = flight.solution
-    previous_time = solution.raw_row(-2)[0] if len(solution) > 1 else None
+    # The step's start, not the row before its end: another event of the step
+    # may have inserted its own row in between
+    step_start = (
+        solution.raw_row(solution._step_start)[0] if len(solution) > 1 else None
+    )
     if event_results.changes_trajectory:
         rewind(flight, time, event_results)
-        if time == previous_time:
-            # The event happened right where the step began, which is stored.
-            solution._drop_last()
-        else:
-            solution._replace_last([time, *state])
+        # Rows the step's other events inserted after ``time`` go too
+        solution._cut_step([time, *state])
         flight.t = time
         flight.y_sol = state
-    elif previous_time is not None and previous_time < time < solution.raw_row(-1)[0]:
-        solution._insert_before_last([time, *state])
-        solution._set_controls(-2, dict(flight._controls))
+    elif step_start is not None and step_start < time < solution.raw_row(-1)[0]:
+        position = solution._insert_in_step([time, *state])
+        solution._set_controls(position, dict(flight._controls))
 
 
 def bind_new_dynamics(flight, event_results):

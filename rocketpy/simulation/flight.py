@@ -1267,7 +1267,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self._schedule_log = []
         # Execute solver step, log solution and function evaluations
         phase.solver.step()
-        self.solution._append([phase.solver.t, *phase.solver.y])
+        self.solution._append_step([phase.solver.t, *phase.solver.y])
         self.function_evaluations.append(phase.solver.nfev)
 
         # Update time and state
@@ -1393,7 +1393,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     def __build_overshootable_nodes(self):
         """Build the overshootable node list for the current solver step."""
-        step_start = self.solution.raw_row(-2)[0]
+        step_start = self.solution.raw_row(self.solution._step_start)[0]
         overshootable_nodes = _TimeNodes()
         overshootable_nodes.add_event_list(
             self._overshootable_events,
