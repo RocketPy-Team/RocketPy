@@ -13,9 +13,9 @@ def calisto_drogue_parachute_trigger():
         The trigger for the drogue parachute of the Calisto rocket.
     """
 
-    def drogue_trigger(p, h, y):  # pylint: disable=unused-argument
+    def drogue_trigger(context):  # pylint: disable=unused-argument
         # activate drogue when vertical velocity is negative
-        return y[5] < 0
+        return context["state"][5] < 0
 
     return drogue_trigger
 
@@ -30,8 +30,10 @@ def calisto_main_parachute_trigger():
         The trigger for the main parachute of the Calisto rocket.
     """
 
-    def main_trigger(p, h, y):  # pylint: disable=unused-argument
+    def main_trigger(context):  # pylint: disable=unused-argument
         # activate main when vertical velocity is <0 and altitude is below 800m
+        y = context["state"]
+        h = context["height_agl"]
         return y[5] < 0 and h < 800
 
     return main_trigger
@@ -58,7 +60,6 @@ def calisto_main_chute(calisto_main_parachute_trigger):
         trigger=calisto_main_parachute_trigger,
         sampling_rate=105,
         lag=1.5,
-        noise=(0, 8.3, 0.5),
     )
 
 
@@ -83,5 +84,4 @@ def calisto_drogue_chute(calisto_drogue_parachute_trigger):
         trigger=calisto_drogue_parachute_trigger,
         sampling_rate=105,
         lag=1.5,
-        noise=(0, 8.3, 0.5),
     )

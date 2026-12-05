@@ -11,6 +11,7 @@ import pytest
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.flight import Flight
+from rocketpy.simulation.helpers.flight_derivatives import u_dot_generalized
 
 MASS = 40.0
 COM_TO_CDM = 0.30
@@ -117,7 +118,7 @@ def _derivatives(**kwargs):
     flight.rocket = _Rocket(**kwargs)
     flight.env = _Environment()
     state = [0.0, 0.0, 1000.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    u_dot = flight.u_dot_generalized(0.0, state)
+    u_dot = u_dot_generalized(flight, 0.0, state)
     return np.array(u_dot[3:6]), np.array(u_dot[10:13])
 
 

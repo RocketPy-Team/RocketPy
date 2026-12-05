@@ -222,6 +222,8 @@ class Environment:
         Air pressure in Pa as a function of altitude.
     Environment.barometric_height : Function
         Geometric height above sea level in m as a function of pressure.
+    Environment.height_above_ground_level : Function
+        Geometric height above ground level in m as a function of pressure.
     Environment.temperature : Function
         Air temperature in K as a function of altitude.
     Environment.speed_of_sound : Function
@@ -704,6 +706,17 @@ class Environment:
             )
         self.barometric_height.set_inputs("Pressure (Pa)")
         self.barometric_height.set_outputs("Height Above Sea Level (m)")
+
+    @property
+    def height_above_ground_level(self):
+        """Height above ground level, in m, as a Function of the pressure, in
+        Pa. Built from :attr:`barometric_height` and :attr:`elevation` when read,
+        so it follows any later change to either."""
+        height = self.barometric_height - self.elevation
+        height.set_inputs("Pressure (Pa)")
+        height.set_outputs("Height Above Ground Level (m)")
+        height.set_title("Height Above Ground Level Profile")
+        return height
 
     def __reset_wind_speed_function(self):
         # NOTE: assume wind_velocity_x and wind_velocity_y as Function objects
@@ -1664,6 +1677,9 @@ class Environment:
         :ref:`environment_other_apis`
             Building custom mapping dictionaries for NetCDF/OPeNDAP APIs.
         """
+        # TODO: run environment with set atmospheric model Windy GFS, BUT
+        # Without set date. Some error occurs. We should catch lack of date
+
         # Save atmospheric model type
         self.atmospheric_model_type = type
         self._ensemble_from_profiles = False

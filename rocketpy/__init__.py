@@ -1,4 +1,3 @@
-from . import utilities
 from .control import _Controller
 from .environment import Environment, EnvironmentAnalysis
 from .exceptions import (
@@ -58,7 +57,13 @@ from .rocket import (
 )
 from .sensitivity import SensitivityModel
 from .sensors import Accelerometer, Barometer, GnssReceiver, Gyroscope
-from .simulation import Flight, MonteCarlo, MultivariateRejectionSampler
+from .simulation import (
+    Event,
+    EventContext,
+    Flight,
+    MonteCarlo,
+    MultivariateRejectionSampler,
+)
 from .stochastic import (
     CustomSampler,
     StochasticAirBrakes,
@@ -73,3 +78,6 @@ from .stochastic import (
     StochasticTail,
     StochasticTrapezoidalFins,
 )
+
+# Last: utilities reads most of the package
+from . import utilities

@@ -1,74 +1,152 @@
 from dataclasses import dataclass
+from types import SimpleNamespace
 
+import pytest
+
+from rocketpy.control.controlled import Controlled
 from rocketpy.control.controller import _Controller
+from rocketpy.simulation.events.event_context import EventContext
+
+
+def _run(controller):
+    """Run a controller's event once and return what its function logged."""
+    context = EventContext(
+        time=0.0,
+        canonical_state=[0.0] * 13,
+        raw_state=[0.0] * 13,
+        phase_names=(),
+    )
+    controller.event(context)
+    return controller.log[-1]
+
+
+def test_a_named_object_is_read_by_name_and_by_position():
+    brakes = SimpleNamespace(deployment_level=0.0)
+
+    def function(context):
+        context.controlled.air_brakes.deployment_level = 0.5
+        return {
+            "by_position": context.controlled[0],
+            "controller": context.controller,
+            "count": len(context.controlled),
+        }
+
+    controller = _Controller(
+        function, brakes, sampling_rate=10, controlled_objects_name="air_brakes"
+    )
+    log = _run(controller)
+
+    assert brakes.deployment_level == 0.5
+    assert log["by_position"] is brakes
+    assert log["controller"] is controller
+    assert log["count"] == 1
+
+
+def test_several_objects_are_read_by_their_own_names_in_order():
+    brakes, fins = SimpleNamespace(), SimpleNamespace()
+    controller = _Controller(
+        lambda context: {
+            "brakes": context.controlled.brakes,
+            "fins": context.controlled.fins,
+            "all": list(context.controlled),
+        },
+        [brakes, fins],
+        sampling_rate=10,
+        controlled_objects_name=["brakes", "fins"],
+    )
+    log = _run(controller)
+
+    assert log["brakes"] is brakes
+    assert log["fins"] is fins
+    assert log["all"] == [brakes, fins]
+
+
+def test_objects_without_names_are_read_by_position():
+    brakes, fins = SimpleNamespace(), SimpleNamespace()
+    controller = _Controller(
+        lambda context: {"second": context.controlled[1]},
+        [brakes, fins],
+        sampling_rate=10,
+    )
+
+    assert _run(controller)["second"] is fins
+
+
+def test_a_name_no_object_was_given_says_which_names_exist():
+    controlled = Controlled([SimpleNamespace()], ["air_brakes"])
+
+    with pytest.raises(AttributeError, match="fins.*available.*air_brakes"):
+        _ = controlled.fins
+
+
+def test_the_controlled_objects_leave_the_context_with_the_controller():
+    """The next event of the step must not see another controller's objects."""
+    controller = _Controller(lambda context: None, SimpleNamespace(), sampling_rate=10)
+    context = EventContext(
+        time=0.0, canonical_state=[0.0] * 13, raw_state=[0.0] * 13, phase_names=()
+    )
+    controller.event(context)
+    assert context.controlled is not None
+
+    context.bind(SimpleNamespace(sampling_rate=None))
+
+    assert context.controlled is None
+    assert context.controller is None
+
+
+def test_a_name_may_be_one_the_context_itself_uses():
+    """Objects live under ``context.controlled``, so no name is reserved."""
+    controller = _Controller(
+        lambda context: {"time": context.time, "mine": context.controlled.time},
+        "the object",
+        sampling_rate=10,
+        controlled_objects_name="time",
+    )
+
+    assert _run(controller) == {"time": 0.0, "mine": "the object"}
+
+
+@pytest.mark.parametrize("name", ["air brakes", "1st", "_hidden", "class", ""])
+def test_a_name_that_cannot_follow_a_dot_is_rejected(name):
+    with pytest.raises(ValueError, match="context.controlled"):
+        _Controller(
+            lambda context: None,
+            SimpleNamespace(),
+            sampling_rate=10,
+            controlled_objects_name=name,
+        )
+
+
+def test_names_must_match_the_objects():
+    one, two = SimpleNamespace(), SimpleNamespace()
+    with pytest.raises(ValueError, match="unique"):
+        _Controller(
+            lambda context: None, [one, two], 10, controlled_objects_name=["a", "a"]
+        )
+    with pytest.raises(ValueError, match="Length"):
+        _Controller(lambda context: None, [one, two], 10, controlled_objects_name=["a"])
+    with pytest.raises(ValueError, match="not a list"):
+        _Controller(lambda context: None, one, 10, controlled_objects_name=["a"])
+    with pytest.raises(TypeError):
+        _Controller(lambda context: None, one, 10, controlled_objects_name=3)
 
 
 @dataclass(frozen=True)
-class InteractiveObject:
+class ControlledObject:
+    """An object a controller acts on, with the name the prints show."""
+
     name: str
 
 
-def controller_function(
-    time,
-    sampling_rate,
-    state_vector,
-    state_history,
-    observed_variables,
-    interactive_objects,
-    sensors,
-    environment,
-):
-    return {
-        "time": time,
-        "sampling_rate": sampling_rate,
-        "state": state_vector,
-        "history": state_history,
-        "previous": observed_variables[-1],
-        "objects": interactive_objects,
-        "sensors": sensors,
-        "environment": environment,
-    }
+def controller_function(context):  # pylint: disable=unused-argument
+    """A controller that does nothing, named so the prints can show it."""
+    return None
 
 
-def test_controller_preserves_initial_observation_and_appends_return_value():
-    initial_observation = {"deployment": 0.0}
-    interactive_object = InteractiveObject("Air brakes")
+def test_controller_info_reports_discrete_rate_and_each_controlled_object(capsys):
     controller = _Controller(
-        interactive_objects=[interactive_object],
-        controller_function=controller_function,
-        sampling_rate=20,
-        initial_observed_variables=initial_observation,
-        name="Air-brake controller",
-    )
-
-    state = [0.0] * 13
-    history = [[0.0] + state]
-    sensors = [object()]
-    environment = object()
-    controller(0.25, state, history, sensors, environment)
-
-    assert controller.observed_variables == [
-        initial_observation,
-        {
-            "time": 0.25,
-            "sampling_rate": 20,
-            "state": state,
-            "history": history,
-            "previous": initial_observation,
-            "objects": [interactive_object],
-            "sensors": sensors,
-            "environment": environment,
-        },
-    ]
-
-
-def test_controller_info_reports_discrete_rate_and_each_interactive_object(capsys):
-    controller = _Controller(
-        interactive_objects=[
-            InteractiveObject("Left air brake"),
-            InteractiveObject("Right air brake"),
-        ],
-        controller_function=controller_function,
+        controller_function,
+        [ControlledObject("Left air brake"), ControlledObject("Right air brake")],
         sampling_rate=4,
         name="Roll controller",
     )
@@ -80,7 +158,7 @@ def test_controller_info_reports_discrete_rate_and_each_interactive_object(capsy
         "Controller 'Roll controller' with sampling rate 4 Hz.\n"
         "Controller function: controller_function\n"
         "Controller refresh rate: 4.000 Hz\n"
-        "interactive Objects\n"
+        "Controlled Objects\n"
         "Left air brake\n"
         "Right air brake\n"
     )
@@ -88,8 +166,8 @@ def test_controller_info_reports_discrete_rate_and_each_interactive_object(capsy
 
 def test_controller_info_reports_continuous_rate_and_single_object(capsys):
     controller = _Controller(
-        interactive_objects=InteractiveObject("Thrust vector actuator"),
-        controller_function=controller_function,
+        controller_function,
+        ControlledObject("Thrust vector actuator"),
         sampling_rate=None,
         name="Pitch controller",
     )
@@ -101,58 +179,20 @@ def test_controller_info_reports_continuous_rate_and_single_object(capsys):
         "Controller 'Pitch controller' with continuous sampling.\n"
         "Controller function: controller_function\n"
         "Controller refresh rate: continuous (every solver step)\n"
-        "interactive Objects\n"
+        "Controlled Objects\n"
         "Thrust vector actuator\n"
-    )
-
-
-def test_controller_to_dict_without_pickle_uses_function_name_and_object_hashes():
-    interactive_objects = [InteractiveObject("A"), InteractiveObject("B")]
-    controller = _Controller(
-        interactive_objects=interactive_objects,
-        controller_function=controller_function,
-        sampling_rate=8,
-        initial_observed_variables=[0.0],
-        name="Test controller",
-    )
-
-    data = controller.to_dict(allow_pickle=False)
-
-    assert data == {
-        "controller_function": "controller_function",
-        "sampling_rate": 8,
-        "initial_observed_variables": [0.0],
-        "name": "Test controller",
-        "_interactive_objects_hash": [hash(obj) for obj in interactive_objects],
-    }
-
-
-def test_controller_to_dict_hashes_a_single_interactive_object():
-    interactive_object = InteractiveObject("Actuator")
-    controller = _Controller(
-        interactive_objects=interactive_object,
-        controller_function=controller_function,
-    )
-
-    assert controller.to_dict(allow_pickle=False)["_interactive_objects_hash"] == hash(
-        interactive_object
     )
 
 
 def test_controller_from_dict_accepts_an_existing_callable():
     data = {
-        "interactive_objects": [InteractiveObject("Actuator")],
         "controller_function": controller_function,
         "sampling_rate": 5,
-        "initial_observed_variables": [1.0],
         "name": "Restored controller",
-        "_interactive_objects_hash": [1234],
     }
 
-    restored = _Controller.from_dict(data)
+    restored = _Controller.from_dict(data, ControlledObject("Actuator"))
 
-    assert restored.base_controller_function is controller_function
+    assert restored.controller_function is controller_function
     assert restored.sampling_rate == 5
-    assert restored.initial_observed_variables == [1.0]
     assert restored.name == "Restored controller"
-    assert restored._interactive_objects_hash == [1234]
