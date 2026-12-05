@@ -84,7 +84,11 @@ class _Rocket:
         self.total_mass_flow_rate = _Scalar(mass_flow_rate, mass_flow_rate_dot)
         self.com_to_cdm_function = _Scalar(com_to_cdm)
         self.nozzle_to_cdm = nozzle_to_cdm
+        self.nozzle_exit = Vector([0.0, 0.0, -nozzle_to_cdm])
         self.nozzle_gyration_tensor = Matrix([[0, 0, 0], [0, 0, 0], [0, 0, 0]])
+        self._thrust_effectors = []
+        self._force_effectors = []
+        self._effector_points = {}
         self._inertia = Matrix(inertia)
         surface = _Surface(forces_and_moments)
         # (component, position) pairs, as Components stores them.
@@ -120,8 +124,9 @@ def _derivatives(**kwargs):
     flight = Flight.__new__(Flight)
     flight.rocket = _Rocket(**kwargs)
     flight.env = _Environment()
+    flight._control_names = {}
     state = [0.0, 0.0, 1000.0, 0.0, 0.0, 10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    u_dot = u_dot_generalized(flight, 0.0, state)
+    u_dot = u_dot_generalized(flight, 0.0, state, {})
     return np.array(u_dot[3:6]), np.array(u_dot[10:13])
 
 
@@ -243,7 +248,7 @@ def test_nozzle_offset_enters_as_the_center_of_mass_to_nozzle_vector():
 
 class _NozzleStub:
     def __init__(self, nozzle_radius, nozzle_to_cdm):
-        self.nozzle_to_cdm = nozzle_to_cdm
+        self.nozzle_exit = Vector([0.0, 0.0, -nozzle_to_cdm])
         self.motor = type("motor", (), {"nozzle_radius": nozzle_radius})
 
 
