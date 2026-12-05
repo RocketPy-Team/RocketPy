@@ -64,6 +64,14 @@ _SIMULATION_SEED_KEY = "seed"
 # Written by the study on every row, so not a result and not a collector name.
 _ROW_METADATA = frozenset((_SIMULATION_INDEX_KEY, _SIMULATION_SEED_KEY))
 
+# A confidence interval on a handful of results is sampling noise, not
+# convergence: with batch_size=1 the first width is computed at two results and
+# is roughly the gap between them, so a loose tolerance can accept two flights
+# whose values happened to land close together (#1233). A study may only stop
+# early once it holds this many results. Kept below the default batch_size, so a
+# default study still stops as soon as its first batch meets the tolerance.
+MIN_RESULTS_FOR_CONVERGENCE = 30
+
 
 def _study_seed(random_seed):
     """Validate a study seed before opening or truncating any logs."""
@@ -968,9 +976,17 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         target_confidence : float, optional
             The confidence level for the interval (between 0 and 1). Default is 0.95.
         tolerance : float, optional
-            The desired width of the confidence interval in seconds, meters, or other units. Default is 0.5.
+            The desired width of the confidence interval in seconds, meters, or other units.
+            The width is only accepted once the study holds at least
+            ``MIN_RESULTS_FOR_CONVERGENCE`` results, so a small batch cannot stop
+            the study on a pair of values that happen to land close together.
+            Default is 0.5.
         max_simulations : int, optional
-            The maximum number of simulations to run to avoid infinite loops. Default is 1000.
+            The maximum number of simulations to run to avoid infinite loops. Must
+            be at least 2, since a confidence interval cannot be estimated from a
+            single observation. A budget below ``MIN_RESULTS_FOR_CONVERGENCE``
+            never meets the tolerance, so such a study always runs its full
+            budget. Default is 1000.
         batch_size : int, optional
             The number of simulations to run in each batch. Default is 50.
         parallel : bool, optional
@@ -984,9 +1000,14 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         Returns
         -------
         confidence_interval_history : list of float
-            History of confidence interval widths, one value per batch of simulations.
-            The last element corresponds to the width when the simulation stopped for
-            either meeting the tolerance or reaching the maximum number of simulations.
+            History of confidence interval widths, one value per batch that leaves
+            two or more results. A confidence interval cannot be estimated from a
+            single observation, so a fresh study with ``batch_size=1`` has one
+            entry fewer than batches run. A study stops early only after at least
+            ``MIN_RESULTS_FOR_CONVERGENCE`` results, so a shorter budget produces
+            one entry per batch that leaves two or more results. The last element
+            corresponds to the width when the simulation stopped for either
+            meeting the tolerance or reaching the maximum number of simulations.
         """
 
         # Validate inputs up-front. Without this, a non-positive batch_size makes
@@ -995,10 +1016,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             raise ValueError(
                 f"'batch_size' must be a positive integer, got {batch_size!r}."
             )
-        if not isinstance(max_simulations, (int, np.integer)) or max_simulations <= 0:
+        if not isinstance(max_simulations, (int, np.integer)) or max_simulations < 2:
             raise ValueError(
-                f"'max_simulations' must be a positive integer, got "
-                f"{max_simulations!r}."
+                "'max_simulations' must be an integer of at least 2 to estimate "
+                f"a confidence interval, got {max_simulations!r}."
             )
         if not isinstance(tolerance, (int, float)) or tolerance <= 0:
             raise ValueError(
@@ -1027,6 +1048,12 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
 
             self.import_outputs(self.filename.with_suffix(".outputs.txt"))
 
+            # scipy.stats.bootstrap needs two or more observations, so the first
+            # batch of a fresh study with batch_size=1 cannot be summarised yet.
+            # Keep simulating until the logs hold two rows.
+            if self.num_of_loaded_sims < 2:
+                continue
+
             ci = self.estimate_confidence_interval(
                 attribute=target_attribute,
                 confidence_level=target_confidence,
@@ -1047,7 +1074,13 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 )
                 break
 
-            if width <= tolerance:
+            # The tolerance is only meaningful once the study holds enough results:
+            # a width computed from a handful of them is noise that a loose
+            # tolerance would read as convergence (#1233).
+            if (
+                width <= tolerance
+                and self.num_of_loaded_sims >= MIN_RESULTS_FOR_CONVERGENCE
+            ):
                 break
 
         return confidence_interval_history
