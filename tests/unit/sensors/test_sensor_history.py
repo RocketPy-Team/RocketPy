@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from rocketpy import Flight
-from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.sensors.accelerometer import Accelerometer
 from rocketpy.sensors.barometer import Barometer
 from rocketpy.sensors.gnss_receiver import GnssReceiver

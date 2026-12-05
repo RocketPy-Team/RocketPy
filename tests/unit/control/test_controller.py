@@ -476,7 +476,7 @@ def test_a_controller_saved_by_the_old_class_loads():
     assert loaded.name == "Old"
 
 
-def _v113_controller(
+def _v113_controller(  # pylint: disable=unused-argument
     time, sampling_rate, state, state_history, observed_variables, air_brakes
 ):
     return None

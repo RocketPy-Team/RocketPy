@@ -510,7 +510,7 @@ class Fin(_BaseFin):  # pylint: disable=abstract-method
             * attack_angle
         )
 
-    def _forces_in_frame(
+    def _forces_in_frame(  # pylint: disable=unused-argument
         self,
         stream_velocity,
         stream_speed,

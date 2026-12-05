@@ -9,7 +9,6 @@ from rocketpy import (
     Event,
     Flight,
     GenericSurface,
-    Parachute,
     Rocket,
     SolidMotor,
 )
