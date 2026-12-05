@@ -30,16 +30,12 @@ from ..tools import (
     snake_case_key,
     unique_names,
 )
-from .events.event_builders import (
-    build_core_events,
-    impact_trigger,
-    out_of_rail_trigger,
-    tip_off_end_trigger,
-)
-from .events.event_context import build_event_kwargs, refresh_event_kwargs
+from .events.event_builders import build_core_events
 from .events.event_execution import (
     call_events,
-    process_overshootable_event,
+    events_sampled_at,
+    run_step_events,
+    split_events,
 )
 from .events.views import output_events, sensor_positions
 from .helpers.dynamics import (
@@ -50,7 +46,7 @@ from .helpers.dynamics import (
     THREE_DOF_DYNAMICS,
     TIP_OFF_DYNAMICS,
 )
-from .helpers.flight_phase import _FlightPhases, _TimeNodes
+from .helpers.flight_phase import _FlightPhases
 from .solution import Solution, _ResultsDict
 
 logger = logging.getLogger(__name__)
@@ -782,24 +778,18 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # User-defined events are appended last
         self.events.extend(self.custom_events)
 
-        self._overshootable_events = []
-        self._non_overshootable_events = []
         for event in self.events:
-            # Separate time overshootable and non overshootable events
-            if (
-                self.time_overshoot
-                and event.sampling_rate is not None
-                and event.time_overshootable
-            ):
-                self._overshootable_events.append(event)
-            else:
-                self._non_overshootable_events.append(event)
-
             event.reset()  # Reset event state (commands/logs/enabled flag)
 
-        # Sort by canonical order (lower priority runs first)
-        self._overshootable_events.sort(key=lambda x: x.priority)
-        self._non_overshootable_events.sort(key=lambda x: x.priority)
+        # The order events due at the same time run in (lower priority first)
+        self._events_by_priority = sorted(self.events, key=lambda x: x.priority)
+
+        # The solver stops at the motor's burn times, so that integration
+        # always happens during the burn
+        motor = self.rocket.motor
+        self._burn_times = [motor.max_thrust_time]
+        if motor.burn_start_time > 0:
+            self._burn_times += [motor.burn_start_time, motor.burn_out_time]
 
     def __init_eventful_objects(self, user_events):
         """Initialize the control inputs, controllers and sensors.
@@ -1107,9 +1097,11 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             max_time=self.max_time,
             verbose=self.verbose,
         )
+        # The last node whose events were run (see ``__run_node_events``)
+        self._last_node_run = None
 
     def __simulate_phase(self, phase, phase_index):
-        """Run one Flight phase across all time nodes."""
+        """Fly one flight phase, from its start to its end."""
         if phase_index > 0:
             # A new phase begins. Seed its raw state from the state that ended
             # the previous phase and open a fresh one in the solution.
@@ -1146,8 +1138,6 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Store baseline function evaluations
         self.function_evaluations.append(0)
 
-        # Initialize phase time nodes
-        self.__setup_phase_time_nodes(phase)
         if phase_index == 0:
             # Every sensor reads once on the pad, as a flight computer has
             # readings before launch, so no event or controller ever finds a
@@ -1155,116 +1145,91 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             sensor_events = [
                 event for _, event in getattr(self.rocket, "_sensor_events", ())
             ]
-            call_events(self, sensor_events, phase, phase_index, 0, phase.t, y0)
-        self.__simulate_phase_nodes(phase, phase_index)
+            call_events(self, sensor_events, phase, phase_index, phase.t, y0)
+        self.__fly_phase(phase, phase_index)
 
-    def __setup_phase_time_nodes(self, phase):
-        """Set up time nodes for the current phase.
+    def __fly_phase(self, phase, phase_index):
+        """Fly a phase to its end, from one time node to the next: the times
+        the solver must stop at (see ``__next_node``)."""
+        phase.node = phase.t
+        if not phase.clear:
+            self.__run_node_events(phase, phase_index)
+        while not phase.over:
+            node = self.__next_node(phase)
+            if node is None:
+                break
+            self.__set_solver_bound(phase, node)
+            phase.solver.status = "running"
+            while phase.solver.status == "running":
+                self.__execute_solver_step(phase)
+                self.__process_events(phase, phase_index)
+                self.__store_row_controls()
+            if phase.over:
+                break
+            # The node the solver ran to, which an event may have moved
+            phase.node = phase.solver.t_bound
+            # Run the node's events. A node exactly on the phase's end is left
+            # for the next phase to run, unless this is the last phase
+            last_phase = phase_index == len(self.flight_phases) - 2
+            if phase.node < phase.time_bound or last_phase:
+                self.__run_node_events(phase, phase_index)
 
-        Parameters
-        ----------
-        phase : _FlightPhase
-            The current flight phase.
+    def __next_node(self, phase):
+        """Return the next time node of ``phase``, the next time the solver
+        must stop at, or ``None`` once the phase's end was reached.
+
+        The solver stops at the phase's end, at the sampling times of the
+        events it may not step over, and at the motor's burn times. Times
+        within a rounding error of each other are one node, at the earliest
+        of them. Nothing is stored: the nodes are worked out from the events
+        as they are now, so an event turned on or off needs no bookkeeping.
         """
-        phase.time_nodes = _TimeNodes()
+        end = phase.time_bound
+        last = round(phase.node, 7)
+        if round(end, 7) <= last:
+            return None
+        times = [time for time in self._burn_times if phase.t < time < end]
+        for event in split_events(self)[2]:
+            time = event._next_sampling_time(phase.node)
+            if time <= self.t:
+                # Turned on after its sampling time went by
+                time = event._next_sampling_time(self.t)
+            times.append(time)
+        end_node = round(end, 7)
+        times = [
+            time
+            for time in times
+            if last < round(time, 7) <= end_node and time > self.t
+        ]
+        return min(times + [end])
 
-        # Add first time node
-        phase.time_nodes.add_node(phase.t, [])
+    def __run_node_events(self, phase, phase_index):
+        """Run the events sampled at the node the solver just stopped at.
 
-        # Add last time node
-        phase.time_nodes.add_node(phase.time_bound, [])
+        A node is run once. When one of its events starts a new phase right
+        there, that phase begins at the same node, whose events already ran.
+        Nodes are a rounding error apart at the least, so they are told apart
+        by their rounded times.
+        """
+        node = round(phase.node, 7)
+        if node == self._last_node_run:
+            return
+        self._last_node_run = node
+        events = events_sampled_at(split_events(self)[2], phase.node)
+        if events:
+            call_events(self, events, phase, phase_index, phase.node, self.y_sol)
 
-        # Add non-overshootable events as time nodes
-        phase.time_nodes.add_event_list(
-            self._non_overshootable_events, phase.t, phase.time_bound
-        )
-
-        # Add motor burn nodes so that integration always happen during burn.
-        # A rocket sitting still on the rail lets the solver's steps grow
-        # freely, and one step could go over the whole burn, leaving the
-        # rocket on the pad. A step that ends at the time of maximum thrust
-        # ends with the rocket being pushed, so the solver refines it.
-        motor = self.rocket.motor
-        burn_times = [motor.max_thrust_time]
-        if motor.burn_start_time > 0:
-            burn_times += [motor.burn_start_time, motor.burn_out_time]
-        for t_burn in burn_times:
-            if phase.t < t_burn < phase.time_bound:
-                phase.time_nodes.add_node(t_burn, [])
-
-        # Organize time nodes
-        phase.time_nodes.sort()
-        phase.time_nodes.merge()
-
-        # Clear first node events if phase is configured to do so
-        if phase.clear:
-            phase.time_nodes[0].events = []
-
-    def __simulate_phase_nodes(self, phase, phase_index):
-        """Run all nodes for a phase until completion."""
-        for node_index, node in phase.time_nodes:
-            self.__prepare_node_solver(phase, node, node_index)
-            self.__evaluate_node_events(phase, phase_index, node, node_index)
-            # The node's events may have changed the schedule, so the solver
-            # bound is set again before stepping.
-            self.__sync_node_solver_bound(phase, node, node_index)
-            self.__run_node_solver_loop(phase, phase_index, node_index)
-
-    def __prepare_node_solver(self, phase, node, node_index):
-        """Update solver bounds/state before processing a node."""
-        next_node = phase.time_nodes[node_index + 1]
-        # Determine time bound for this time node
-        node.time_bound = next_node.t
-        # Update solver time bound and status to run until next node
-        phase.solver.t_bound = node.time_bound
+    def __set_solver_bound(self, phase, t_bound):
+        """Set the time the phase's solver runs to."""
+        phase.solver.t_bound = t_bound
         if self.__is_lsoda:
             phase.solver._lsoda_solver._integrator.rwork[0] = phase.solver.t_bound
             phase.solver._lsoda_solver._integrator.call_args[4] = (
                 phase.solver._lsoda_solver._integrator.rwork
             )
-        phase.solver.status = "running"
-
-    def __evaluate_node_events(self, phase, phase_index, node, node_index):
-        """Check the events scheduled at a node."""
-        call_events(
-            flight=self,
-            events=node.events,
-            phase=phase,
-            phase_index=phase_index,
-            node_index=node_index,
-            time=node.t,
-            state=self.y_sol,
-        )
-
-    def __sync_node_solver_bound(self, phase, node, node_index):
-        """Re-synchronize solver t_bound after node events modified the schedule."""
-        next_node = phase.time_nodes[node_index + 1]
-        node.time_bound = next_node.t
-        phase.solver.t_bound = node.time_bound
-        if self.__is_lsoda:
-            phase.solver._lsoda_solver._integrator.rwork[0] = phase.solver.t_bound
-            phase.solver._lsoda_solver._integrator.call_args[4] = (
-                phase.solver._lsoda_solver._integrator.rwork
-            )
-
-    def __run_node_solver_loop(self, phase, phase_index, node_index):
-        """Advance solver for node interval while it remains running."""
-        while phase.solver.status == "running":
-            self.__execute_solver_step(phase)
-            self.__process_events(phase, phase_index, node_index)
-            self.__store_row_controls()
 
     def __execute_solver_step(self, phase):
         """Execute one solver step and update simulation history."""
-        # What each event run in this step found (controls and memory), so a
-        # rollback inside it can undo what was done after the time it goes
-        # back to, by time and event, in the order they ran. Filled by
-        # event_execution.save_for_rollback
-        self._step_log = {}
-        # What the flight's schedule was before each event that changed it in
-        # this step, in the order they ran. Filled by
-        # event_execution.save_schedule
-        self._schedule_log = []
         # Execute solver step, log solution and function evaluations
         phase.solver.step()
         self.solution._append_step([phase.solver.t, *phase.solver.y])
@@ -1279,106 +1244,41 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         if self.verbose:
             print(f"Current Simulation Time: {self.t:3.4f} s", end="\r")
 
-    def __process_events(self, phase, phase_index, node_index):
-        # 1. The sampling times the step went past, which may cut it
-        time, state, rolled_back = self.__process_overshootable_nodes(
-            phase, phase_index, node_index
-        )
+    def __process_events(self, phase, phase_index):
+        # 1. The step's events, in the order of the moments they happen at,
+        # which may cut the step
+        run_step_events(self, phase, phase_index)
+        if phase.over:
+            return
 
-        # 2. The events checked at every step, in order of priority, at the
-        # step's end or where it was cut
-        events_to_evaluate = sorted(
-            phase.time_nodes.continuous_events, key=lambda event: event.priority
-        )
-        call_events(
-            flight=self,
-            events=events_to_evaluate,
-            phase=phase,
-            phase_index=phase_index,
-            node_index=node_index,
-            time=time,
-            state=state,
-        )
+        # 2. Line the solver up with what the events did
+        node = self.__next_node(phase)
+        if node is None:
+            return
+        if round(self.t, 7) < round(phase.solver.t, 7) and self.t < node:
+            # An event cut the step, so the solver is ahead of the flight:
+            # start it again from the flight's current time and state. Not
+            # for a cut a rounding error before the step's end, which leaves
+            # the solver nothing to integrate
+            self.__restart_phase_solver(phase, node)
+        elif phase.solver.status == "running" and phase.solver.t_bound != node:
+            # The step stands, but an event moved the next node (it turned an
+            # event on, or started a phase that begins after a lag): give the
+            # solver the new time to run to
+            self.__set_solver_bound(phase, node)
 
-        # 3. After a rollback, or an event that happened at an exact time
-        # inside the step and changed the trajectory, the solver stands past
-        # the flight, so it is rebuilt from the flight's state unless the
-        # node is over. An event that moved the phase's end without changing
-        # the trajectory (a new phase after a lag) only moves the solver's
-        # bound.
-        next_node_time = phase.time_nodes[node_index + 1].t
-        if (rolled_back or self.t < phase.solver.t) and self.t < next_node_time:
-            self.__restart_phase_solver(phase, node_index)
-        elif phase.solver.status == "running" and (
-            phase.solver.t_bound != next_node_time
-        ):
-            self.__sync_node_solver_bound(
-                phase, phase.time_nodes[node_index], node_index
-            )
-
-    def __process_overshootable_nodes(self, phase, phase_index, node_index):
-        """Run the events of the sampling times the solver step went past, in
-        time order, and cut the step at the first one whose commands change the
-        trajectory. Returns the time and raw state the step now ends at, and
-        whether it was cut."""
-        # Construct nodes considering all events discrete call times
-        overshootable_nodes = self.__build_overshootable_nodes()
-
-        if not any(node.events for node in overshootable_nodes.list):
-            return self.t, self.y_sol, False  # Nothing scheduled in this step
-
-        # Evaluate common kwargs parameters for event triggers.
-        event_kwargs = build_event_kwargs(self, self.t, self.y_sol, phase)
-
-        interpolator = phase.solver.dense_output()
-        for overshootable_node in overshootable_nodes.list:
-            if not overshootable_node.events:
-                continue
-            interpolated_state = interpolator(overshootable_node.t)
-            interpolated_time = overshootable_node.t
-
-            event_kwargs = refresh_event_kwargs(
-                event_kwargs=event_kwargs,
-                interpolated_time=interpolated_time,
-                interpolated_state=interpolated_state,
-            )
-            if (
-                out_of_rail_trigger(self, event_kwargs)
-                or tip_off_end_trigger(self, event_kwargs)
-                or impact_trigger(event_kwargs)
-            ):
-                continue  # past a rail exit or the impact, where the step is cut
-
-            # Check events for current node
-            rolled_back = False
-            for event in overshootable_node.events:
-                rolled_back = process_overshootable_event(
-                    flight=self,
-                    event=event,
-                    event_kwargs=event_kwargs,
-                    phase=phase,
-                    phase_index=phase_index,
-                    node_index=node_index,
-                    rolled_back=rolled_back,
-                )
-
-            if rolled_back:
-                return interpolated_time, interpolated_state, True
-
-        return self.t, self.y_sol, False
-
-    def __restart_phase_solver(self, phase, node_index):
-        """Rebuild the phase's solver from the flight's current time and state.
+    def __restart_phase_solver(self, phase, t_bound):
+        """Rebuild the phase's solver from the flight's current time and state,
+        to run to ``t_bound``.
 
         Used when the state the solver holds is no longer the flight's, after
-        a rollback. The phase, its equations and its node schedule are kept,
-        so the solver simply runs on to the next node.
+        a step was cut. The phase and its equations are kept.
         """
         phase.solver = self._solver(
             phase.dynamics,
             t0=self.t,
             y0=self.y_sol,
-            t_bound=phase.time_nodes[node_index + 1].t,
+            t_bound=t_bound,
             rtol=self.rtol,
             atol=phase.dynamics.dynamics.select_atol(self.atol),
             max_step=self.max_time_step,
@@ -1388,28 +1288,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Align function-evaluation tracking with a fresh solver lifecycle.
         self.function_evaluations.append(0)
 
-        # Ensure the solver is marked running so the node loop continues.
+        # Ensure the solver is marked running so the loop continues.
         phase.solver.status = "running"
-
-    def __build_overshootable_nodes(self):
-        """Build the overshootable node list for the current solver step."""
-        step_start = self.solution.raw_row(self.solution._step_start)[0]
-        overshootable_nodes = _TimeNodes()
-        overshootable_nodes.add_event_list(
-            self._overshootable_events,
-            step_start,
-            self.t,
-        )
-
-        overshootable_nodes.sort()
-        overshootable_nodes.merge()
-
-        # Drop a node sitting exactly on the step's start: it belongs to the
-        # previous step, which already checked it.
-        if overshootable_nodes and overshootable_nodes[0].t == step_start:
-            del overshootable_nodes.list[0]
-
-        return overshootable_nodes
 
     def __store_row_controls(self):
         """Store a copy of the control inputs with every row that has none.
@@ -3666,7 +3546,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     def TimeNodes(*_args, **_kwargs):  # pylint: disable=invalid-name
         warnings.warn(
             "TimeNodes is deprecated and will be removed in v1.16. "
-            "Use _TimeNodes class directly.",
+            "The flight no longer keeps a list of time nodes.",
             DeprecationWarning,
         )
 
@@ -3674,6 +3554,6 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     def TimeNode(*_args, **_kwargs):  # pylint: disable=invalid-name
         warnings.warn(
             "TimeNode is deprecated and will be removed in v1.16. "
-            "Use the _TimeNode class directly.",
+            "The flight no longer keeps a list of time nodes.",
             DeprecationWarning,
         )

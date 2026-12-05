@@ -64,7 +64,7 @@ def _run(controller, flight, time=0.0, sensors=None, sharing=()):
         solution=flight.solution,
         output_events=output_events(sharing),
     )
-    call_event(flight, controller, context, None, 0, 0)
+    call_event(flight, controller, context, None, 0)
 
 
 def test_a_controller_writes_the_flight_controls_not_the_object():
@@ -171,7 +171,7 @@ def test_a_output_holds_any_value_and_is_written_by_its_event_only():
     assert estimator._outputs["mode"] == "coast"
 
 
-def test_a_output_goes_back_with_the_flight_and_starts_again():
+def test_an_output_starts_again_at_the_next_flight():
     controller = Controller(
         lambda context: None,
         sampling_rate=10,
@@ -179,11 +179,12 @@ def test_a_output_goes_back_with_the_flight_and_starts_again():
         outputs={"setpoint": 0.05, "path": None},
     )
     controller._write_output(0.1, "setpoint", 0.2)
-    controller._write_output(0.2, "setpoint", 0.3)
     controller._write_output(0.2, "path", [1, 2])
-    controller._drop_after(0.1)
-    assert controller._outputs == {"setpoint": 0.2, "path": None}
-    assert controller.output_history == {"setpoint": [(0.1, 0.2)], "path": []}
+    assert controller._outputs == {"setpoint": 0.2, "path": [1, 2]}
+    assert controller.output_history == {
+        "setpoint": [(0.1, 0.2)],
+        "path": [(0.2, [1, 2])],
+    }
     controller.reset()
     assert controller._outputs == {"setpoint": 0.05, "path": None}
     assert controller.output_history == {}

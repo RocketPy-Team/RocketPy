@@ -46,8 +46,7 @@ class Commands:
         """Bring a new event into the flight, from here on.
 
         The event joins the flight at the moment this runs and is checked from
-        the next time node onwards. It never sees the part of the flight that
-        already happened.
+        then on. It never sees the part of the flight that already happened.
 
         Use this when the number of events is not known when the flight is
         built. When you do know, prefer giving the event to the ``Flight`` with
@@ -194,10 +193,10 @@ class Commands:
         aerodynamic surface on or off, or when the event's callback changed a
         control through ``context.controls`` in a flight phase whose equations
         read the control inputs (a parachute descent reads none). In all these
-        cases the trajectory past the trigger is no longer valid, so during
-        time overshoot the simulation must be rolled back to the exact trigger
-        crossing before the commands are applied. Pure scheduling changes
-        (enabling/disabling or adding events) do not require a rollback.
+        cases the trajectory past the trigger is no longer valid, so a solver
+        step that went past the trigger is cut there before the commands are
+        applied. Turning an event off does not cut the step. Turning one on or
+        adding one does, without changing the trajectory (see ``_ends_step``).
         """
         return (
             self.new_flight_phase is not None
@@ -205,4 +204,13 @@ class Commands:
             or self._terminate
             or bool(self.surface_switches)
             or (self._controls_read and bool(self.control_changes))
+        )
+
+    @property
+    def _ends_step(self):
+        """Whether a solver step that went past the event ends at it: the
+        commands change the trajectory, or they turn on or add an event, which
+        is checked from that moment on and not from the end of the step."""
+        return (
+            self.changes_trajectory or bool(self.enable_events) or bool(self.new_events)
         )

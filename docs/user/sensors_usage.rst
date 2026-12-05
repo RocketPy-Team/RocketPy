@@ -351,10 +351,10 @@ last five pressures the controller read:
         average_pressure = sum(pressures) / len(pressures)
         ...
 
-The memory follows the flight: when the simulation goes back in time (for
-instance to find the exact rail exit or apogee time), the memory, the controls
-and every sensor's reading go back with it, so a controller never sees a
-measurement from a stretch of trajectory that was not flown. To see every
+The memory follows the flight: sensors and controllers run in time order, and
+a solver step that is cut short (for instance at the exact rail exit or apogee
+time) is cut before anything after that time has run, so a controller never
+sees a measurement from a stretch of trajectory that was not flown. To see every
 reading after the flight, use ``flight.sensor_history`` (see
 :ref:`sensors_flight_data`).
 
@@ -406,9 +406,8 @@ any time gives the last reading at or before that time:
 .. important::
 
     The readings are part of the flight: they are saved and loaded with it,
-    and the readings taken on a stretch of trajectory that the simulation went
-    back over (for instance to find the exact rail exit or apogee time) are
-    dropped. A sensor object only keeps the readings of its *most recent*
+    and every one of them was taken on the trajectory that was flown. A
+    sensor object only keeps the readings of its *most recent*
     flight in ``sensor.measured_data``, so prefer the flight's readings when a
     rocket or sensor is used in more than one simulation.
 

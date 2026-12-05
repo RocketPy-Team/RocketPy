@@ -70,11 +70,8 @@ class _PositionalController:
     ``state_history`` is the flight's rows so far, and ``observed_variables``
     gains each value returned other than ``None``.
 
-    The list is kept here, not in the controller's memory: memory is copied
-    before every run so a rollback can put it back, and a history that grows
-    with every sample would make each copy longer than the last. As in
-    v1.13, a rollback does not shorten it. It starts again at every flight
-    (:meth:`reset`, called by ``Controller.reset``)."""
+    The list is kept here, not in the controller's memory. It starts again at
+    every flight (:meth:`reset`, called by ``Controller.reset``)."""
 
     def __init__(
         self, function, sampling_rate, part_name=None, initial_observed_variables=None

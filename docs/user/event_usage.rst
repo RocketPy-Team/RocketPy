@@ -19,8 +19,8 @@ They can:
 - support exact-time solving when a trigger should fire between solver steps,
 - automatically enable or disable themselves based on time or custom logic.
 
-If you are looking for the lower-level simulation loop that consumes events and
-time nodes, see :doc:`../technical/simulation_loop`.
+If you are looking for the lower-level simulation loop that runs the events,
+see :doc:`../technical/simulation_loop`.
 
 .. important::
   **Performance Considerations**
@@ -216,7 +216,7 @@ The following values are available:
 
 Read the rocket and the environment, but never change them: the next flight
 flies the same objects, and the flight cannot see such a change, so it would
-not act from the right moment or be undone.
+not act from the right moment.
 
 **Event and sensor data:**
 
@@ -376,13 +376,21 @@ practical examples and demonstrate proper activation.
     it has all the same functionalities, except that its return value is
     interpreted as a boolean condition instead of it being logged.
 
+  .. note::
+    A trigger should only test a condition. The flight checks it at the end
+    of a solver step, and an event that happened earlier in that step may end
+    the step before that moment, so the trigger is then checked again. Write
+    to ``context.memory``, ``context.outputs`` or ``context.controls``, and
+    record values, in the callback, which only runs at moments the flight
+    reaches.
+
 
   .. tip::
     A list of all triggered times can be accessed with ``event.triggered_times``,
     and the times the event was turned on or off with ``event.enabled_times``
     and ``event.disabled_times``. Like the records, they only hold moments of
-    the trajectory that was flown: when the simulation goes back in time, the
-    later ones are dropped.
+    the trajectory that was flown: the events of a solver step run in time
+    order, so a callback never runs at a moment the flight does not reach.
 
 
   .. jupyter-execute::
@@ -630,8 +638,10 @@ practical examples and demonstrate proper activation.
     the list ``event.enabled_times`` for later inspection.
 
   ``enable_on`` is checked before the trigger and ``disable_on`` after the
-  callback. So if both conditions are true on the same check, the event is
-  enabled, fires, and is disabled again.
+  callback. An event is not turned on while its ``disable_on`` condition
+  holds. So ``enable_on=10.0`` with ``disable_on=12.0`` runs the event from
+  10 s to 12 s, and ``enable_on="burnout"`` with ``disable_on="apogee"`` runs
+  it from burnout to apogee.
 
   .. jupyter-execute::
 
@@ -818,10 +828,10 @@ practical examples and demonstrate proper activation.
 **time_overshootable** (optional)
   Enables overshoot-path evaluation for sampled events. This will is only 
   relevant for events with finite sampling rates (``sampling_rate`` is a float). 
-  When ``False``, the Flight simulation will have strict time nodes at multiples
-  the sampling rate. When ``True`` (default), the simulation will integrate past
-  the next sampling time and go back to evaluate the event at the correct time,
-  which allows for far less integration steps and faster simulation.
+  When ``False``, the solver stops exactly at every sampling time of the
+  event. When ``True`` (default), the solver steps past the sampling times
+  and the event is then evaluated at each one, on the state interpolated
+  there, which allows for far less integration steps and faster simulation.
 
   .. important::
     There is little reason to set ``time_overshootable=False``. It can be useful

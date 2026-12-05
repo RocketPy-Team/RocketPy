@@ -387,7 +387,7 @@ class Solution:
         self._controls = [None] * len(self._rows)
         # What the sensors read, at their own sampling times: sensor position
         # name to channel name to ``[(time, reading), ...]``. Saved with the
-        # rows, and cut with them when the flight goes back in time.
+        # rows.
         self._sensors = {}
         # Bumped by every change to the rows. The canonical table and the
         # histories of non-canonical states are cached against it.
@@ -1317,14 +1317,6 @@ class Solution:
         with its time, or ``None`` before its first reading."""
         points = self._sensors.get(name, {}).get(channel)
         return points[-1] if points else None
-
-    def _drop_readings_after(self, time):
-        """Forget every reading made after ``time``, when the flight goes back
-        to it."""
-        for channels in self._sensors.values():
-            for points in channels.values():
-                while points and points[-1][0] > time:
-                    points.pop()
 
     # -- Post-process variables --------------------------------------------
     # On its way to each state derivative, a flight phase works out quantities
