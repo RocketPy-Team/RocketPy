@@ -92,7 +92,10 @@ class MultiStageRocket:
             ejection=ejection,
             separation_delta_v=separation_delta_v,
         )
-        deployable.stage = stage if stage is not None else self.stages[-1]
+        if not self.stages:
+            raise ValueError("A deployable requires at least one carrier stage.")
+        stage_index = -1 if stage is None else self._index_of_stage(stage)
+        deployable.stage = self.stages[stage_index]
         self.deployables.append(deployable)
         return deployable
 
@@ -109,10 +112,11 @@ class MultiStageRocket:
         name is safe since stage names are already required to be
         unique within one vehicle (they key Mission's own results).
         """
+        name = stage if isinstance(stage, str) else stage.name
         for index, candidate in enumerate(self.stages):
-            if candidate is stage or candidate.name == stage.name:
+            if candidate.name == name:
                 return index
-        raise ValueError(f"Stage {stage.name!r} is not part of this MultiStageRocket.")
+        raise ValueError(f"Stage {name!r} is not part of this MultiStageRocket.")
 
     def _stack_position_of(self, stage):
         """Axial offset to apply to ``stage``'s own coordinate system so
@@ -319,15 +323,38 @@ class MultiStageRocket:
         composed_rocket.add_motor(
             bottom_rocket.motor, bottom_rocket.motor_position + bottom_offset
         )
+        for button, position, ref_factor in bottom_rocket.rail_buttons:
+            position = Vector([position.x, position.y, position.z + bottom_offset])
+            composed_rocket.rail_buttons.add(button, position, ref_factor)
+        for parachute in bottom_rocket.parachutes:
+            # Flight stores sampled pressure and noise on each parachute.
+            # Give this phase its own instance, preserving the trigger and seed.
+            composed_rocket.parachutes.append(
+                type(parachute)(
+                    name=parachute.name,
+                    cd_s=parachute.cd_s,
+                    trigger=parachute.trigger,
+                    sampling_rate=parachute.sampling_rate,
+                    lag=parachute.lag,
+                    noise=parachute.noise,
+                    radius=parachute.radius,
+                    height=parachute.height,
+                    porosity=parachute.porosity,
+                    drag_coefficient=parachute.drag_coefficient,
+                    seed=parachute._seed,
+                )
+            )
         for stage in active_stages:
             offset = self._stack_position_of(stage)
-            for surface, position, *_ in stage.rocket.aerodynamic_surfaces:
+            for surface, position, ref_factor in stage.rocket.aerodynamic_surfaces:
                 shifted_position = (
                     position
                     if offset == 0.0
                     else Vector([position.x, position.y, position.z + offset])
                 )
-                composed_rocket.aerodynamic_surfaces.add(surface, shifted_position)
+                composed_rocket.aerodynamic_surfaces.add(
+                    surface, shifted_position, ref_factor
+                )
         composed_rocket.evaluate_center_of_pressure()
         composed_rocket.evaluate_stability_margin()
         composed_rocket.evaluate_static_margin()

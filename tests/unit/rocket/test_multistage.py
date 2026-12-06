@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from rocketpy import NoseCone, SolidMotor
@@ -195,6 +196,34 @@ def test_flight_rocket_mass_with_no_deployables_matches_the_stage(calisto):
     assert flight_rocket.center_of_mass_without_motor == pytest.approx(
         calisto.center_of_mass_without_motor
     )
+
+
+def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
+    """Composing a payload stack preserves the carrier's launch and recovery hardware."""
+    calisto.set_rail_buttons(0.0818, -0.618, 45)
+    original = calisto.add_parachute("recovery", 1.0, "apogee", noise=(0, 2, 0.1))
+    stage = Stage(name="carrier", rocket=calisto)
+    vehicle = MultiStageRocket([stage])
+    payload = vehicle.add_deployable(
+        "payload", mass=4.5, inertia=(0.1, 0.1, 0.001), position=1.1
+    )
+
+    composed = vehicle.flight_rocket((stage,), (payload,))
+
+    rail = composed.rail_buttons[0]
+    np.testing.assert_allclose(
+        [
+            rail.position.z,
+            rail.component.buttons_distance,
+            rail.component.angular_position,
+        ],
+        [-0.618, 0.6998, 45],
+    )
+    (recovery,) = composed.parachutes
+    assert recovery is not original
+    assert recovery.trigger == original.trigger
+    assert recovery.noise == original.noise
+    assert recovery.noise_signal is not original.noise_signal
 
 
 def test_flight_rocket_composes_mass_and_center_of_mass_with_a_deployable(calisto):

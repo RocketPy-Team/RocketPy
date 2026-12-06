@@ -1,6 +1,7 @@
 import math
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from rocketpy import Flight
@@ -85,6 +86,28 @@ def test_mission_degenerates_to_a_single_flight_for_a_plain_rocket(
     assert list(mission.flights.keys()) == ["stage_1"]
     assert len(mission.flights["stage_1"]) == 1
     assert isinstance(mission.flights["stage_1"][0], Flight)
+
+
+def test_plain_rocket_mission_preserves_recovery(example_plain_env):
+    """A plain Rocket has the same recovery in Mission and Flight."""
+    direct_rocket = _two_stage_vehicle()[0].rocket
+    mission_rocket = _two_stage_vehicle()[0].rocket
+    for rocket in (direct_rocket, mission_rocket):
+        rocket.add_parachute("recovery", 1.0, "apogee", lag=0.1)
+    options = dict(
+        environment=example_plain_env, rail_length=1, inclination=90, max_time=15
+    )
+
+    direct = Flight(rocket=direct_rocket, **options)
+    mission = Mission(vehicle=mission_rocket, **options)
+    (phase,) = mission.all_flights
+
+    assert phase.rocket is mission_rocket
+    assert len(direct.parachute_events) == len(phase.parachute_events) == 1
+    np.testing.assert_allclose(
+        phase.parachute_events[0][0], direct.parachute_events[0][0]
+    )
+    np.testing.assert_allclose(phase.t_final, direct.t_final)
 
 
 def test_mission_timeline_has_no_separation_or_ejection_for_a_plain_rocket(
@@ -324,7 +347,7 @@ def test_two_stage_mission_splits_separation_delta_v_by_momentum_conservation(
     )
 
 
-def _single_stage_with_deployable_vehicle(deployable_delta_v=0.0):
+def _single_stage_with_deployable_vehicle(deployable_delta_v=0.0, *, payload_com=0.0):
     """A carrier stage with a payload that ejects at apogee, via a fully
     built free_rocket (no add_surface() aerodynamics).
     """
@@ -353,7 +376,7 @@ def _single_stage_with_deployable_vehicle(deployable_delta_v=0.0):
         inertia=(0.001, 0.001, 0.0001),
         power_off_drag=0.5,
         power_on_drag=0.5,
-        center_of_mass_without_motor=0.0,
+        center_of_mass_without_motor=payload_com,
     )
 
     vehicle = MultiStageRocket(stages=[stage])
@@ -395,90 +418,93 @@ def test_deployable_ejects_at_apogee(example_plain_env):
     assert not any("separation" in name for _, name in mission.timeline)
 
 
-def test_deployable_handoff_matches_hand_computed_kinematics(example_plain_env):
-    vehicle, stage, deployable = _single_stage_with_deployable_vehicle()
-
-    mission = Mission(
-        vehicle=vehicle,
-        environment=example_plain_env,
-        rail_length=1.0,
-        inclination=90,
-        heading=0,
-        max_time=20,
-    )
-
-    carrier_flight = mission.flights["carrier"][0]
-    payload_flight = mission.flights["payload"][-1]
-    ending_t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3 = carrier_flight.solution[
-        -1
-    ]
-
-    # Independent re-derivation of the handoff formula, using the actual
-    # apogee state and the actual Rocket objects Mission built - not a
-    # call into Mission's own code path.
-    carrier_rocket = vehicle.flight_rocket(
-        active_stages=(stage,), carried_deployables=(deployable,)
-    )
-    offset = (
-        payload_flight.rocket.center_of_dry_mass_position
-        - carrier_rocket.center_of_dry_mass_position
-    )
-    rotation = Matrix.transformation((e0, e1, e2, e3))
-    d = Vector([0, 0, offset])
-    omega = Vector([w1, w2, w3])
-
-    expected_position = Vector([x, y, z]) + rotation @ d
-    expected_velocity = Vector([vx, vy, vz]) + rotation @ omega.cross(d)
-
-    handoff_state = payload_flight.solution[0]
-    assert handoff_state[0] == pytest.approx(ending_t)
-    assert handoff_state[1:4] == pytest.approx(list(expected_position))
-    assert handoff_state[4:7] == pytest.approx(list(expected_velocity))
-
-
-def test_deployable_handoff_matches_hand_computed_kinematics_off_vertical(
-    example_plain_env,
+@pytest.mark.parametrize(
+    ("inclination", "heading"), [(90, 0), (84, 30)], ids=["vertical", "tilted"]
+)
+@pytest.mark.parametrize("payload_com", [0.0, 0.5], ids=["centered", "translated"])
+def test_deployable_handoff_uses_mount_position(
+    example_plain_env, inclination, heading, payload_com
 ):
-    # Same gap as the two-stage off-vertical test above: this handoff was
-    # only ever exercised at inclination=90 (Identity rotation).
-    vehicle, stage, deployable = _single_stage_with_deployable_vehicle()
+    """Translation of the free rocket's origin leaves its mounted location fixed."""
+    vehicle, _, _ = _single_stage_with_deployable_vehicle(payload_com=payload_com)
 
     mission = Mission(
         vehicle=vehicle,
         environment=example_plain_env,
         rail_length=1.0,
-        inclination=84,
-        heading=30,
+        inclination=inclination,
+        heading=heading,
         max_time=20,
     )
 
-    carrier_flight = mission.flights["carrier"][0]
-    payload_flight = mission.flights["payload"][-1]
-    ending_t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3 = carrier_flight.solution[
-        -1
+    parent_state = mission.flights["carrier"][0].solution[-1]
+    child_state = mission.flights["payload"][-1].solution[0]
+    # 1 kg at z=1 m on a 12 kg dry stack puts the stack dry CoM at z=1/12 m.
+    offset = Vector([0, 0, 11 / 12])
+    rotation = Matrix.transformation(parent_state[7:11])
+    angular_velocity = Vector(parent_state[11:14])
+    position = Vector(parent_state[1:4]) + rotation @ offset
+    velocity = Vector(parent_state[4:7]) + rotation @ angular_velocity.cross(offset)
+    np.testing.assert_allclose(
+        child_state[:7], [parent_state[0], *position, *velocity], rtol=0, atol=1e-8
+    )
+
+
+@pytest.mark.parametrize("release", ["separation", "apogee"])
+def test_mission_cutoff_before_release_ends_parent_only(example_plain_env, release):
+    """Time-limited parent flights cannot start children or report an impact."""
+    if release == "separation":
+        vehicle = MultiStageRocket(_two_stage_vehicle())
+    else:
+        vehicle, _, _ = _single_stage_with_deployable_vehicle()
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=90, max_time=1.25
+    )
+
+    (flight,) = mission.all_flights
+    np.testing.assert_allclose(flight.t_final, 1.25, rtol=0, atol=1e-6)
+    assert all(
+        not name.startswith(("separation:", "ejection:", "impact:"))
+        for _, name in mission.timeline
+    )
+
+
+@pytest.mark.parametrize(
+    ("separation_delay", "expected_order"),
+    [
+        (0.5, ("separation:booster", "ejection:payload")),
+        (2.5, ("ejection:payload", "separation:booster")),
+    ],
+    ids=["separation-first", "ejection-first"],
+)
+def test_mission_competing_release_follows_first_event(
+    example_plain_env, separation_delay, expected_order
+):
+    """When both events are pending, the first observed event wins."""
+    booster, sustainer = _two_stage_vehicle(booster_separation=separation_delay)
+    vehicle = MultiStageRocket([booster, sustainer])
+    _, _, payload = _single_stage_with_deployable_vehicle()
+    vehicle.add_deployable(
+        payload.name,
+        payload.mass,
+        payload.inertia,
+        position=0,
+        free_rocket=payload.free_rocket,
+        ejection="apogee",
+    )
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=90, max_time=30
+    )
+
+    releases = [
+        (time, name) for time, name in mission.timeline if name in expected_order
     ]
-
-    rotation = Matrix.transformation((e0, e1, e2, e3))
-    assert rotation != Matrix.identity()
-    assert x != pytest.approx(0.0)
-
-    carrier_rocket = vehicle.flight_rocket(
-        active_stages=(stage,), carried_deployables=(deployable,)
+    assert tuple(name for _, name in releases) == expected_order
+    np.testing.assert_allclose(
+        mission.all_flights[0].t_final, releases[0][0], rtol=0, atol=1e-6
     )
-    offset = (
-        payload_flight.rocket.center_of_dry_mass_position
-        - carrier_rocket.center_of_dry_mass_position
-    )
-    d = Vector([0, 0, offset])
-    omega = Vector([w1, w2, w3])
-
-    expected_position = Vector([x, y, z]) + rotation @ d
-    expected_velocity = Vector([vx, vy, vz]) + rotation @ omega.cross(d)
-
-    handoff_state = payload_flight.solution[0]
-    assert handoff_state[0] == pytest.approx(ending_t)
-    assert handoff_state[1:4] == pytest.approx(list(expected_position))
-    assert handoff_state[4:7] == pytest.approx(list(expected_velocity))
 
 
 def test_deployable_splits_separation_delta_v_by_momentum_conservation(
@@ -739,6 +765,31 @@ def test_three_stage_mission_separates_in_order(example_plain_env):
     assert len(set(id(flight) for flight in mission.all_flights)) == 5
 
 
+@pytest.mark.parametrize("carrier_by_name", [False, True])
+def test_deployable_follows_middle_stage_after_ignition_shift(
+    example_plain_env, carrier_by_name
+):
+    """A payload follows its original carrier through an ignition-time copy."""
+    booster, sustainer, kick = _three_stage_vehicle()
+    vehicle = MultiStageRocket([booster, sustainer, kick])
+    _, _, payload = _single_stage_with_deployable_vehicle()
+    vehicle.add_deployable(
+        payload.name,
+        payload.mass,
+        payload.inertia,
+        position=2,
+        stage=sustainer.name if carrier_by_name else sustainer,
+        free_rocket=payload.free_rocket,
+    )
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=90, max_time=8
+    )
+
+    assert mission.flights["payload"][-1] is mission.flights["sustainer"][-1]
+    assert mission.flights["payload"][-1] is not mission.flights["kick"][-1]
+
+
 def test_deployable_riding_sustainer_ejects_after_booster_separation(
     example_plain_env,
 ):
@@ -952,7 +1003,7 @@ def test_two_stage_mission_with_hybrid_motor_bottom_stage(
         rail_length=1.0,
         inclination=90,
         heading=0,
-        max_time=30,
+        max_time=60,
     )
 
     event_times = dict((name, t) for t, name in mission.timeline)
