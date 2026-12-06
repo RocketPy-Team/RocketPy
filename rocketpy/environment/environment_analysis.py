@@ -153,7 +153,8 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             Arguments for setting the forecast on the Environment class. With this argument
             it is possible to change the forecast model being used.
         max_expected_altitude : float, optional
-            Maximum expected altitude for your analysis. This is used to calculate
+            Maximum expected altitude for your analysis, above ground level and
+            in the length unit of ``unit_system``. This is used to calculate
             plot limits from pressure level data profiles. If None is set, the
             maximum altitude will be calculated from the pressure level data.
             Default is None.
@@ -208,7 +209,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     date=hour_date_time,
                     latitude=self.latitude,
                     longitude=self.longitude,
-                    elevation=self.converted_elevation,
+                    elevation=self.original_elevation,
                 )
                 forecast_args = forecast_args or {"type": "Forecast", "file": "GFS"}
                 env.set_atmospheric_model(**forecast_args)
@@ -487,7 +488,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             self.unit_system = {
                 "length": "m",
                 "velocity": "m/s",
-                "acceleration": "g",
+                "acceleration": "gs",
                 "mass": "kg",
                 "time": "s",
                 "pressure": "hPa",
@@ -982,7 +983,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     self.updated_units["height_ASL"] = self.unit_system["length"]
                     # Convert y axis
                     variable = convert_units(
-                        variable=value,
+                        variable=variable,
                         from_unit=self.current_units[key],
                         to_unit=conversion_dict[key],
                         axis=1,
@@ -2102,7 +2103,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         """The altitude range for the pressure level data. The minimum altitude
         is always 0, and the maximum altitude is the maximum altitude of the
         pressure level data, or the maximum expected altitude if it is set.
-        Units are kept as they are in the original data.
+        Altitudes are in the length unit of the preferred unit system.
 
         Returns
         -------
@@ -2114,7 +2115,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         if self.max_expected_altitude is None:
             max_altitudes = [
                 np.max(day_dict[hour]["wind_speed"].source[-1, 0])
-                for day_dict in self.original_pressure_level_data.values()
+                for day_dict in self.converted_pressure_level_data.values()
                 for hour in day_dict.keys()
             ]
             max_altitude = np.min(max_altitudes)
@@ -2126,8 +2127,8 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
     def altitude_list(self, points=200):  # pylint: disable=property-with-parameters
         """A list of altitudes, from 0 to the maximum altitude of the pressure
         level data, or the maximum expected altitude if it is set. The list is
-        cached so that the computation is only done once. Units are kept as they
-        are in the original data.
+        cached so that the computation is only done once. Altitudes are in the
+        length unit of the preferred unit system.
 
         Parameters
         ----------
@@ -2152,7 +2153,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         """
         return [
             day_dict[hour]["pressure"](
-                convert_units(1000, "ft", self.current_units["height_ASL"])
+                convert_units(1000, "ft", self.unit_system["length"])
             )
             for day_dict in self.converted_pressure_level_data.values()
             for hour in day_dict.keys()
@@ -2174,7 +2175,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         # Pressure at 10000 feet
         return [
             day_dict[hour]["pressure"](
-                convert_units(10000, "ft", self.current_units["height_ASL"])
+                convert_units(10000, "ft", self.unit_system["length"])
             )
             for day_dict in self.converted_pressure_level_data.values()
             for hour in day_dict.keys()
@@ -2196,7 +2197,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         # Pressure at 30000 feet
         return [
             day_dict[hour]["pressure"](
-                convert_units(30000, "ft", self.current_units["height_ASL"])
+                convert_units(30000, "ft", self.unit_system["length"])
             )
             for day_dict in self.converted_pressure_level_data.values()
             for hour in day_dict.keys()

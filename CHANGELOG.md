@@ -41,6 +41,9 @@ Attention: The newest changes should be on top -->
 ### Fixed
 
 - BUG: fetch Windy forecasts from the official Point Forecast API, which requires an API key [#1254](https://github.com/RocketPy-Team/RocketPy/pull/1254)
+- BUG: Fix inverted and wrong factors in the units conversion table. Results computed with `ft/s^2`, `atm`, `mg`, `g`, `deg` and `grad` change, and those with `lb`, `mmHg` and `inHg` change by at most about 3 parts per million. [#1199](https://github.com/RocketPy-Team/RocketPy/pull/1199)
+- BUG: Use one height unit throughout `EnvironmentAnalysis`. With the imperial unit system, the pressures at 1000, 10000 and 30000 ft change, since they were evaluated at the wrong height. `original_pressure_level_data` now keeps the units of the file. [#1199](https://github.com/RocketPy-Team/RocketPy/pull/1199)
+- BUG: `FlightDataImporter` converts the time column when its unit is given, and raises `ValueError` for unsupported units (it was `KeyError`), for a time column in a unit that is not of time, and for accelerations in mass or angle units. [#1199](https://github.com/RocketPy-Team/RocketPy/pull/1199)
 
 ## [v1.14.0] - 2026-11-29
 
