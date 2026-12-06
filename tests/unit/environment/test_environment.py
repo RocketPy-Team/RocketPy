@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import numpy as np
 import numpy.testing as npt
@@ -20,6 +20,7 @@ from rocketpy.environment.tools import (
     pressure_unit_to_factor,
     utm_to_geodesic,
 )
+from rocketpy.environment.fetchers.windy_fetcher import WINDY_PRESSURE_LEVELS
 from rocketpy.environment.weather_model_mapping import WeatherModelMapping
 from rocketpy.tools import geopotential_height_to_geometric_height
 
@@ -1246,6 +1247,11 @@ def test_resolve_dictionary_returns_original_when_no_compatible_builtin(
             "HIRESW latest-model shortcut is currently unavailable",
         ),
         (
+            "Forecast",
+            "nam",
+            "NAM latest-model shortcut is no longer available",
+        ),
+        (
             "Ensemble",
             "gefs",
             "GEFS latest-model shortcut is currently unavailable",
@@ -1555,20 +1561,159 @@ def test_set_atmospheric_model_rejects_unknown_pressure_unit(example_plain_env):
         )
 
 
-@pytest.mark.parametrize(("file", "model"), [(None, "ECMWF"), ("GFS", "GFS")])
+@pytest.mark.parametrize(
+    ("file", "model"), [(None, "gfs"), ("GFS", "gfs"), ("ICONEU", "iconEu")]
+)
 def test_windy_uses_its_default_model_when_none_is_given(
     example_plain_env, monkeypatch, file, model
 ):
     asked = []
 
-    def fetch(latitude, longitude, model):  # pylint: disable=unused-argument
-        asked.append(model)
+    def fetch(latitude, longitude, model, api_key):  # pylint: disable=unused-argument
+        asked.append((model, api_key))
         raise RuntimeError("stop before any download")
 
     monkeypatch.setattr(
         "rocketpy.environment.environment.fetch_atmospheric_data_from_windy", fetch
     )
+    monkeypatch.setenv("WINDY_API_KEY", "from-env")
 
     with pytest.raises(RuntimeError, match="stop before any download"):
         example_plain_env.set_atmospheric_model(type="windy", file=file)
-    assert asked == [model]
+    assert asked == [(model, "from-env")]
+
+
+def test_windy_without_an_api_key_raises_before_any_request(
+    example_plain_env, monkeypatch
+):
+    monkeypatch.delenv("WINDY_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: pytest.fail("no request should be made without a key"),
+    )
+
+    with pytest.raises(ValueError, match="WINDY_API_KEY"):
+        example_plain_env.set_atmospheric_model(type="windy", file="GFS")
+
+
+@pytest.mark.parametrize("model", ["ECMWF", "ICON"])
+def test_windy_models_missing_from_the_official_api_point_to_open_meteo(
+    example_plain_env, model
+):
+    with pytest.raises(ValueError, match="open_meteo"):
+        example_plain_env.set_atmospheric_model(type="windy", file=model, api_key="k")
+
+
+def _windy_point_forecast(launch_ms, surface_pressure=99000.0, null_profile=False):
+    """A Point Forecast API response with an ISA-like profile at ``launch_ms``.
+
+    The steps before and after the launch carry a 50 m/s wind, so a wrong time
+    index shows up in the wind.
+    """
+    response = {"ts": [launch_ms - 3 * 3600e3, launch_ms, launch_ms + 3 * 3600e3]}
+    units = {"pressure-surface": "Pa"}
+    response["pressure-surface"] = [None, surface_pressure, None]
+    for level in WINDY_PRESSURE_LEVELS:
+        gh = 44330.8 * (1 - (level / 1013.25) ** 0.190263)
+        values = {
+            "gh": gh,
+            "temp": max(288.15 - 0.0065 * gh, 216.65),
+            "wind_u": 5.0,
+            "wind_v": -3.0,
+        }
+        for name, value in values.items():
+            key = f"{name}-{level}h"
+            if null_profile:
+                response[key] = [None, None, None]
+            elif name.startswith("wind"):
+                response[key] = [50.0, value, 50.0]
+            else:
+                response[key] = [value, value, value]
+            units[key] = {"gh": "m", "temp": "K"}.get(name, "m*s-1")
+    response["units"] = units
+    return response
+
+
+def test_windy_builds_the_profile_from_the_point_forecast_response(
+    example_euroc_env, monkeypatch
+):
+    launch_ms = netCDF4.date2num(
+        example_euroc_env.datetime_date, "milliseconds since 1970-01-01 00:00:00"
+    )
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: _windy_point_forecast(launch_ms),
+    )
+
+    example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+    height_850 = example_euroc_env.barometric_height(85000)
+    assert height_850 == pytest.approx(1457, abs=5)
+    assert example_euroc_env.temperature(height_850) == pytest.approx(278.7, abs=0.5)
+    assert example_euroc_env.wind_velocity_x(1000) == pytest.approx(5.0)
+    assert example_euroc_env.wind_velocity_y(1000) == pytest.approx(-3.0)
+    # 990 hPa lies between the 1000 hPa (111 m) and 950 hPa (540 m) levels.
+    assert example_euroc_env.elevation == pytest.approx(197, abs=5)
+
+
+def test_windy_without_data_at_the_launch_site_raises_value_error(
+    example_euroc_env, monkeypatch
+):
+    launch_ms = netCDF4.date2num(
+        example_euroc_env.datetime_date, "milliseconds since 1970-01-01 00:00:00"
+    )
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: _windy_point_forecast(launch_ms, null_profile=True),
+    )
+
+    with pytest.warns(UserWarning), pytest.raises(ValueError, match="ICON-EU"):
+        example_euroc_env.set_atmospheric_model(
+            type="Windy", file="ICONEU", api_key="k"
+        )
+
+
+def _launch_ms(env):
+    return netCDF4.date2num(env.datetime_date, "milliseconds since 1970-01-01 00:00:00")
+
+
+def test_windy_keeps_the_elevation_when_the_surface_pressure_is_null(
+    example_euroc_env, monkeypatch
+):
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: _windy_point_forecast(
+            _launch_ms(example_euroc_env), surface_pressure=None
+        ),
+    )
+
+    example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+    assert example_euroc_env.elevation == 100
+
+
+def test_windy_unknown_unit_raises_value_error(example_euroc_env, monkeypatch):
+    response = _windy_point_forecast(_launch_ms(example_euroc_env))
+    response["units"]["temp-850h"] = "°F"
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: response,
+    )
+
+    with pytest.raises(ValueError, match="unknown unit"):
+        example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+
+@pytest.mark.parametrize("days", [-2, 20])
+def test_windy_launch_outside_the_forecast_raises_value_error(
+    example_euroc_env, monkeypatch, days
+):
+    response = _windy_point_forecast(_launch_ms(example_euroc_env))
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: response,
+    )
+    example_euroc_env.set_date(example_euroc_env.datetime_date + timedelta(days=days))
+
+    with pytest.raises(ValueError, match="outside the Windy"):
+        example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
