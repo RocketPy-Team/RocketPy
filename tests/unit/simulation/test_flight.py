@@ -1,15 +1,32 @@
 import json
 import os
+import warnings
+from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import matplotlib as plt
 import numpy as np
 import pytest
 from scipy import optimize
 
-from rocketpy import Components, Flight, Function, Rocket
+from rocketpy import (
+    Components,
+    Environment,
+    Event,
+    Flight,
+    Function,
+    LinearGenericSurface,
+    Rocket,
+)
+from rocketpy.mathutils.vector_matrix import Vector
+from rocketpy.rocket._helpers import (
+    aerodynamic_damping,
+    corrective_and_damping_moments,
+    lateral_inertia_and_rate,
+)
 from rocketpy.simulation import FlightDataExporter
+from rocketpy.simulation.helpers.flight_derivatives import u_dot, u_dot_generalized
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -85,63 +102,30 @@ def setup_rocket_with_given_static_margin(rocket, static_margin):
 # Tests
 
 
-def _make_impact_event_state():
-    flight = object.__new__(Flight)
-    flight.env = SimpleNamespace(elevation=0)
-    flight.solution = [
-        [10.0, 0, 0, 1, 0, 0, -1],
-        [11.0, 0, 0, -1, 0, 0, -1],
-    ]
-    flight.flight_phases = SimpleNamespace(
-        flush_after=MagicMock(), add_phase=MagicMock()
+def test_solution_time_is_monotonically_non_decreasing(flight_calisto_robust):
+    """Test that solution timestamps never go backwards across all phase transitions.
+
+    This covers flights with exact-time events and new flight phases (drogue and
+    main parachute deployments), which are the scenarios most likely to produce
+    out-of-order timestamps at phase boundaries.
+
+    Parameters
+    ----------
+    flight_calisto_robust : rocketpy.Flight
+        Full flight with both drogue and main parachutes enabled.
+    """
+    times = flight_calisto_robust.solution.time
+    backward_steps = np.where(np.diff(times) < 0)[0]
+    assert backward_steps.size == 0, (
+        f"Solution time goes backward at {backward_steps.size} step(s). "
+        f"First occurrence: index {backward_steps[0]}, "
+        f"t={times[backward_steps[0]]:.6f} -> t={times[backward_steps[0] + 1]:.6f}"
     )
-
-    solver = SimpleNamespace(
-        step_size=1.0,
-        dense_output=lambda: lambda _: np.array([2, 3, 0, 4, 5, -6]),
-        status="running",
+    # Confirm both parachutes actually fired so the phase transitions were exercised
+    assert len(flight_calisto_robust.parachute_events) >= 2, (
+        "Expected at least 2 parachute events (drogue + main) but got "
+        f"{len(flight_calisto_robust.parachute_events)}"
     )
-    time_nodes = SimpleNamespace(flush_after=MagicMock(), add_node=MagicMock())
-    phase = SimpleNamespace(solver=solver, time_nodes=time_nodes)
-    return flight, phase
-
-
-@pytest.mark.parametrize(
-    "roots, match",
-    [
-        ([-1 + 0j, 2 + 0j], "No valid roots found"),
-        ([0.25 + 0j, 0.75 + 0j], "Multiple roots found"),
-    ],
-)
-def test_handle_impact_event_reports_invalid_root_counts(roots, match):
-    flight, phase = _make_impact_event_state()
-
-    with patch(
-        "rocketpy.simulation.flight.find_roots_cubic_function", return_value=roots
-    ):
-        with pytest.raises(ValueError, match=match):
-            flight._Flight__handle_impact_event(phase, phase_index=1, node_index=2)
-
-
-def test_handle_impact_event_uses_single_valid_root():
-    flight, phase = _make_impact_event_state()
-
-    with patch(
-        "rocketpy.simulation.flight.find_roots_cubic_function",
-        return_value=[0.5 + 0j],
-    ):
-        handled = flight._Flight__handle_impact_event(
-            phase, phase_index=1, node_index=2
-        )
-
-    assert handled is True
-    assert flight.t == flight.t_final == pytest.approx(10.5)
-    assert flight.impact_velocity == -6
-    assert phase.solver.status == "finished"
-    flight.flight_phases.flush_after.assert_called_once_with(1)
-    flight.flight_phases.add_phase.assert_called_once_with(10.5)
-    phase.time_nodes.flush_after.assert_called_once_with(2)
-    phase.time_nodes.add_node.assert_called_once_with(10.5, [], [], [])
 
 
 def test_get_solution_at_time(flight_calisto):
@@ -166,17 +150,19 @@ def test_get_solution_at_time(flight_calisto):
         rtol=1e-05,
         atol=1e-08,
     )
+    # This rocket has no aerodynamic surfaces, so nothing turns it: it keeps its
+    # launch attitude and falls tail first, with the drag braking the fall.
     assert np.allclose(
         flight_calisto.get_solution_at_time(flight_calisto.t_final),
         np.array(
             [
-                48.43719482805657,
-                -14.836008075478597,
-                985.9858934483618,
-                -3.4415459237894554e-05,
-                0.0007572309307800201,
-                11.21695000766671,
-                -341.1460775169661,
+                52.61962020640597,
+                -15.5982732,
+                1165.22136,
+                -2.68709202e-06,
+                0.000755621118,
+                27.5202515,
+                -195.691415,
                 0.9990482215818578,
                 -0.043619387365336,
                 0.0,
@@ -194,9 +180,11 @@ def test_get_solution_at_time(flight_calisto):
 def test_get_controller_observed_variables(flight_calisto_air_brakes):
     """Tests whether the method Flight.get_controller_observed_variables is
     working as intended."""
-    obs_vars = flight_calisto_air_brakes.get_controller_observed_variables()
-    assert isinstance(obs_vars, list)
-    assert len(obs_vars) == 0
+    with pytest.warns(DeprecationWarning):
+        obs_vars = flight_calisto_air_brakes.get_controller_observed_variables()
+    # Only a controller function written the deprecated positional way has
+    # observed variables; this one takes the context, so the list is empty.
+    assert obs_vars == []
 
 
 def test_initial_solution_from_flight_sets_initial_time(
@@ -235,47 +223,6 @@ def test_initial_solution_from_flight_sets_initial_time(
     assert second.t_initial == first.solution[-1][0]
 
 
-def test_post_step_callback_runs_before_and_after_apogee(
-    calisto_robust, example_plain_env
-):
-    """post_step_callback must fire across the full flight, including descent.
-
-    Controllers are not a substitute: air-brake fixtures often terminate at
-    apogee, and parachute phases are not meant to keep feeding actuators.
-    This callback is the full-lifecycle observer hook (issue #758).
-    """
-    callback_times = []
-
-    def record_step(flight):
-        callback_times.append(flight.t)
-
-    flight = Flight(
-        rocket=calisto_robust,
-        environment=example_plain_env,
-        rail_length=5.2,
-        inclination=85,
-        heading=0,
-        terminate_on_apogee=False,
-        post_step_callback=record_step,
-    )
-
-    assert callback_times, "post_step_callback was never invoked"
-    assert min(callback_times) < flight.apogee_time
-    assert max(callback_times) > flight.apogee_time
-    assert flight.t_final > flight.apogee_time
-
-
-def test_post_step_callback_must_be_callable(calisto, example_plain_env):
-    """Non-callable post_step_callback values are rejected at construction."""
-    with pytest.raises(TypeError, match="post_step_callback"):
-        Flight(
-            rocket=calisto,
-            environment=example_plain_env,
-            rail_length=5.2,
-            post_step_callback="not-callable",
-        )
-
-
 def test_initial_stability_margin(flight_calisto_custom_wind):
     """Test the initial_stability_margin method of the Flight class.
 
@@ -312,9 +259,7 @@ def test_export_sensor_data(flight_calisto_with_sensors):
     flight_calisto_with_sensors : Flight
         Pytest fixture for the flight of the calisto rocket with an ideal accelerometer and a gyroscope.
     """
-    FlightDataExporter(flight_calisto_with_sensors).export_sensor_data(
-        "test_sensor_data.json"
-    )
+    FlightDataExporter(flight_calisto_with_sensors).sensor_data("test_sensor_data.json")
     # read the json and parse as dict
     filename = "test_sensor_data.json"
     with open(filename, "r") as f:
@@ -352,7 +297,7 @@ def test_export_sensor_data(flight_calisto_with_sensors):
     [
         ("t_initial", (0.25886, -0.649623, 0)),
         ("out_of_rail_time", (0.792028, -1.987634, 0)),
-        ("apogee_time", (-0.519917, -0.734918, -1.005368e-18)),
+        ("apogee_time", (-0.669470, -0.694266, 0)),
         ("t_final", (0, 0, 0)),
     ],
 )
@@ -389,9 +334,9 @@ def test_aerodynamic_moments(flight_calisto_custom_wind, flight_time, expected_v
 @pytest.mark.parametrize(
     "flight_time, expected_values",
     [
-        ("t_initial", (1.654150, 0.659142, -0.067103)),
-        ("out_of_rail_time", (5.052628, 2.013361, -1.75370)),
-        ("apogee_time", (2.322999, -1.643037, -0.950316)),
+        ("t_initial", (1.654150, 0.659142, 0.002172)),
+        ("out_of_rail_time", (5.052628, 2.013361, -1.716290)),
+        ("apogee_time", (2.154288, -2.077029, -0.823747)),
         ("t_final", (-0.019802, 0.012030, 159.051604)),
     ],
 )
@@ -432,7 +377,7 @@ def test_aerodynamic_forces(flight_calisto_custom_wind, flight_time, expected_va
         ("out_of_rail_time", (0, 2.248540, 25.700928)),
         (
             "apogee_time",
-            (-14.593411, 15.743567, -0.000409),
+            (-11.329931, 17.627960, -0.000000),
         ),
         ("t_final", (5, 2, -5.660155)),
     ],
@@ -471,7 +416,7 @@ def test_velocities(flight_calisto_custom_wind, flight_time, expected_values):
     [
         ("t_initial", (0, 0, 0)),
         ("out_of_rail_time", (0, 7.8067, 89.2315)),
-        ("apogee_time", (0.07649, -0.053530, -9.620037)),
+        ("apogee_time", (0.072063, -0.061586, -9.613866)),
         ("t_final", (0, 0, 0.0019548)),
     ],
 )
@@ -522,8 +467,8 @@ def test_rail_buttons_forces(flight_calisto_custom_wind):
     atol = 5e-3
     assert pytest.approx(1.795539, abs=atol) == test.max_rail_button1_normal_force
     assert pytest.approx(0.715483, abs=atol) == test.max_rail_button1_shear_force
-    assert pytest.approx(3.257089, abs=atol) == test.max_rail_button2_normal_force
-    assert pytest.approx(1.297878, abs=atol) == test.max_rail_button2_shear_force
+    assert pytest.approx(5.135214, abs=atol) == test.max_rail_button2_normal_force
+    assert pytest.approx(15.020664, abs=atol) == test.max_rail_button2_shear_force
 
 
 def test_max_values(flight_calisto_robust):
@@ -551,6 +496,251 @@ def test_max_values(flight_calisto_robust):
     assert pytest.approx(105.1599, rel=rtol) == test.max_acceleration
     assert pytest.approx(0.85999, rel=rtol) == test.max_mach_number
     assert pytest.approx(285.94948, rel=rtol) == test.max_speed
+
+
+def test_potential_energy_increases_with_altitude(flight_calisto):
+    """Test that the potential energy grows as the rocket climbs. Between
+    burn out and apogee the mass is constant, so the change in potential
+    energy must match m * g * dz.
+
+    Parameters
+    ----------
+    flight_calisto : rocketpy.Flight
+        Flight object to be tested. See the conftest.py file for more info
+        regarding this pytest fixture.
+    """
+    test = flight_calisto
+    burn_out_time = test.rocket.motor.burn_out_time
+    apogee_time = test.apogee_time
+    mass = test.rocket.total_mass(apogee_time)
+    delta_z = test.z(apogee_time) - test.z(burn_out_time)
+    initial_potential_energy = test.potential_energy(burn_out_time)
+    final_potential_energy = test.potential_energy(apogee_time)
+    delta_potential_energy = final_potential_energy - initial_potential_energy
+    expected_delta = mass * test.env.standard_g * delta_z
+
+    assert delta_z > 0
+    assert pytest.approx(expected_delta, rel=1e-2) == delta_potential_energy
+
+
+def test_potential_energy_reference_and_total_energy(flight_calisto):
+    """Test that the potential energy is zero at sea level and positive
+    above it, and that the total energy is the kinetic plus the potential
+    energy.
+
+    Parameters
+    ----------
+    flight_calisto : rocketpy.Flight
+        Flight object to be tested. See the conftest.py file for more info
+        regarding this pytest fixture.
+    """
+    test = flight_calisto
+    apogee_time = test.apogee_time
+
+    assert test.z(test.t_initial) == pytest.approx(0)
+    assert test.potential_energy(test.t_initial) == pytest.approx(0, abs=1e-6)
+    assert test.potential_energy(apogee_time) > 0
+    assert test.total_energy(apogee_time) == pytest.approx(
+        test.kinetic_energy(apogee_time) + test.potential_energy(apogee_time)
+    )
+
+
+def _drag_free_ballistic_flight(
+    gravity=None, initial_altitude=100.0, initial_speed=200.0
+):
+    """Build a zero-drag, constant-mass Flight that coasts from an initial
+    vertical speed until apogee.
+
+    Aerodynamics, thrust and rail constraints are removed so the only force
+    doing work is gravity. That isolates ``Flight.potential_energy`` against
+    the ``Environment.gravity`` model used by the integrator.
+
+    Parameters
+    ----------
+    gravity : int, float, callable, optional
+        Passed to ``Environment(gravity=...)``. ``None`` keeps the default
+        Somigliana model.
+    initial_altitude : float, optional
+        Geometric height above sea level at t = 0, in meters.
+    initial_speed : float, optional
+        Upward inertial speed at t = 0, in meters per second.
+
+    Returns
+    -------
+    rocketpy.Flight
+        Completed trajectory terminated at apogee.
+    """
+    environment = Environment(gravity=gravity)
+    rocket = Rocket(
+        radius=0.0635,
+        mass=10.0,
+        inertia=(1, 1, 0.1),
+        power_off_drag=0,
+        power_on_drag=0,
+        center_of_mass_without_motor=0,
+    )
+    initial_solution = [
+        0,
+        0,
+        0,
+        initial_altitude,
+        0,
+        0,
+        initial_speed,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+    return Flight(
+        rocket=rocket,
+        environment=environment,
+        rail_length=1,
+        inclination=90,
+        heading=0,
+        initial_solution=initial_solution,
+        terminate_on_apogee=True,
+        max_time=60,
+    )
+
+
+def test_potential_energy_matches_constant_gravity_mg_dz():
+    """With user-defined constant gravity, the potential difference over an
+    altitude change equals ``m * g * dz``. The sign stays the develop
+    convention: potential increases as the rocket climbs.
+
+    The hard-coded inverse-square ``mu`` on develop is not 9.81, so this
+    assertion fails there (issue #1216).
+    """
+    gravity = 9.81
+    flight = _drag_free_ballistic_flight(gravity=gravity)
+    mass = flight.rocket.total_mass(flight.apogee_time)
+    delta_z = flight.z(flight.apogee_time) - flight.z(flight.t_initial)
+    delta_potential = flight.potential_energy(
+        flight.apogee_time
+    ) - flight.potential_energy(flight.t_initial)
+    expected_delta = mass * gravity * delta_z
+
+    assert delta_z > 0
+    assert delta_potential > 0
+    assert delta_potential == pytest.approx(expected_delta, rel=1e-6)
+
+
+def test_total_energy_conserved_drag_free_default_gravity():
+    """On a drag-free coast with default Somigliana gravity, total energy
+    must not drift with the ~0.18% / ~367 J mismatch of the old inverse-
+    square ``mu`` formula (issue #1216).
+
+    The remaining residual is integrator truncation. The relative
+    tolerance of ``1e-4`` is about 20 times tighter than the ~1.8e-3
+    drift measured on develop for this trajectory, and still well above
+    the ~1e-6 Runge-Kutta residual of a consistent potential.
+    """
+    flight = _drag_free_ballistic_flight()
+    t_initial = flight.t_initial
+    t_apogee = flight.apogee_time
+    delta_potential = flight.potential_energy(t_apogee) - flight.potential_energy(
+        t_initial
+    )
+    energy_drift = flight.total_energy(t_apogee) - flight.total_energy(t_initial)
+
+    assert delta_potential > 0
+    # Documented against the issue: ~0.18% of m*g*dz, ~367 J on this coast.
+    assert abs(energy_drift) == pytest.approx(0, abs=1e-4 * delta_potential)
+
+
+def test_potential_energy_matches_altitude_dependent_gravity_integral():
+    """Altitude-dependent user gravity must be integrated, not replaced by
+    a hard-coded inverse-square law. The potential difference is
+    ``m * ∫_{z0}^{z1} g(h) dh``, still positive as altitude increases.
+    """
+
+    def gravity(height):
+        return 9.81 - height / 1e5
+
+    flight = _drag_free_ballistic_flight(gravity=gravity)
+    mass = flight.rocket.total_mass(flight.apogee_time)
+    z_initial = flight.z(flight.t_initial)
+    z_apogee = flight.z(flight.apogee_time)
+    expected_delta = mass * (
+        9.81 * (z_apogee - z_initial) - (z_apogee**2 - z_initial**2) / 2e5
+    )
+    delta_potential = flight.potential_energy(
+        flight.apogee_time
+    ) - flight.potential_energy(flight.t_initial)
+
+    assert z_apogee > z_initial
+    assert delta_potential > 0
+    assert delta_potential == pytest.approx(expected_delta, rel=1e-5)
+
+
+def test_potential_energy_with_callable_gravity_assigned_on_environment():
+    """Users can replace ``env.gravity`` with a non-discretized Function
+    after construction. Potential energy must still integrate that model.
+    """
+    flight = _drag_free_ballistic_flight(gravity=9.81)
+    flight.env.gravity = Function(lambda height: 9.81 - height / 1e5)
+
+    assert not flight.env.gravity.is_array_source()
+
+    mass = flight.rocket.total_mass(flight.apogee_time)
+    z_initial = flight.z(flight.t_initial)
+    z_apogee = flight.z(flight.apogee_time)
+    expected_delta = mass * (
+        9.81 * (z_apogee - z_initial) - (z_apogee**2 - z_initial**2) / 2e5
+    )
+    delta_potential = flight.potential_energy(
+        flight.apogee_time
+    ) - flight.potential_energy(flight.t_initial)
+
+    assert z_apogee > z_initial
+    assert delta_potential > 0
+    assert delta_potential == pytest.approx(expected_delta, rel=1e-4)
+    assert not flight.env.gravity.is_array_source()
+
+
+def test_potential_energy_extrapolates_gravity_above_sampled_domain():
+    """A short gravity table must keep using constant extrapolation of
+    ``g`` above its last sample, matching the potential implied by
+    ``F_z = -m g(z)``.
+    """
+    flight = _drag_free_ballistic_flight(gravity=9.81)
+    flight.env.gravity = Function(
+        [(0, 9.81), (1000, 9.80)],
+        interpolation="linear",
+        extrapolation="constant",
+    )
+    mass = flight.rocket.total_mass(flight.apogee_time)
+    z_initial = flight.z(flight.t_initial)
+    z_apogee = flight.z(flight.apogee_time)
+    expected_delta = mass * (
+        9.81 * (1000 - z_initial)
+        - (1000**2 - z_initial**2) / 2e5
+        + 9.80 * (z_apogee - 1000)
+    )
+    delta_potential = flight.potential_energy(
+        flight.apogee_time
+    ) - flight.potential_energy(flight.t_initial)
+
+    assert z_apogee > 1000
+    assert delta_potential == pytest.approx(expected_delta, rel=1e-6)
+
+
+@pytest.mark.parametrize("callable_gravity", [False, True], ids=["array", "callable"])
+def test_gravity_integral_is_nan_at_a_nan_altitude(callable_gravity):
+    """``potential_energy`` integrates the gravity up to each altitude, so a
+    NaN altitude must give NaN rather than a finite (often zero) value, for
+    both kinds of gravity.
+    """
+    gravity = Environment(gravity=9.81).gravity
+    if callable_gravity:
+        gravity = Function(lambda height: 9.81)
+
+    assert np.isnan(gravity.integral(0, np.nan))
+    assert gravity.integral(0, 100.0) == pytest.approx(9.81 * 100.0)
 
 
 @pytest.mark.parametrize(
@@ -637,49 +827,6 @@ def test_surface_wind(flight_calisto_custom_wind):
     atol = 1e-8
     assert pytest.approx(2.0, abs=atol) == test.frontal_surface_wind
     assert pytest.approx(-5.0, abs=atol) == test.lateral_surface_wind
-
-
-@pytest.mark.skip(reason="legacy tests")
-@pytest.mark.parametrize(
-    "rail_length, out_of_rail_time",
-    [
-        (0.52, 0.5180212542878443),
-        (5.2, 5.180378138072207),
-        (50.2, 50.00897551720473),
-        (100000, 100003.35594050681),
-    ],
-)
-def test_rail_length(calisto_robust, example_plain_env, rail_length, out_of_rail_time):
-    """Tests the rail length parameter of the Flight class. This test simply
-    simulate the flight using different rail lengths and checks if the expected
-    out of rail altitude is achieved. Four different rail lengths are
-    tested: 0.001, 1, 10, and 100000 meters. This provides a good test range.
-    Currently, if a rail length of 0 is used, the simulation will fail in a
-    ZeroDivisionError, which is not being tested here.
-
-    Parameters
-    ----------
-    calisto_robust : rocketpy.Rocket
-        The rocket to be simulated. In this case, the fixture rocket is used.
-        See the conftest.py file for more information.
-    example_plain_env : rocketpy.Environment
-        The environment to be simulated. In this case, the fixture environment
-        is used. See the conftest.py file for more information.
-    rail_length : float, int
-        The length of the rail in meters. It must be a positive number. See the
-        Flight class documentation for more information.
-    out_of_rail_time : float, int
-        The expected time at which the rocket leaves the rail in seconds.
-    """
-    test_flight = Flight(
-        rocket=calisto_robust,
-        environment=example_plain_env,
-        rail_length=rail_length,
-        inclination=85,
-        heading=0,
-        terminate_on_apogee=True,
-    )
-    assert abs(test_flight.z(test_flight.out_of_rail_time) - out_of_rail_time) < 1e-6
 
 
 @patch("matplotlib.pyplot.show")
@@ -801,6 +948,105 @@ def test_stability_static_margins(
         assert np.all(np.abs(moments) <= 1e-10)
 
 
+def test_linear_generic_surface_flight_is_stable(
+    calisto_linear_generic, example_plain_env
+):
+    """A Calisto whose fin set is a body-frame LinearGenericSurface flies stably.
+
+    The linear surface builds its forces and moments directly in the body frame
+    from the coefficient derivatives (no wind-to-body rotation). With a positive
+    normal-force slope placed aft it must give a positive static margin and the
+    rocket must reach a finite apogee while staying aligned with the flow (a
+    small angle of attack, i.e. no tumbling).
+    """
+    rocket = calisto_linear_generic
+    assert any(
+        isinstance(surface, LinearGenericSurface)
+        for surface, _ in rocket.aerodynamic_surfaces
+    )
+    assert rocket.static_margin(0) > 0
+
+    test_flight = Flight(
+        environment=example_plain_env,
+        rocket=rocket,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+    )
+
+    assert test_flight.apogee_time > test_flight.out_of_rail_time
+    assert np.isfinite(test_flight.apogee)
+    assert test_flight.apogee > example_plain_env.elevation
+    # A stable rocket keeps a small angle of attack throughout the ascent. Only
+    # the ascent off the rail is checked: while the rocket is still on the rail
+    # its speed is ~0, so the angle of attack is reported as a degenerate 90
+    # degrees (arccos of 0) for every launcher, stable or not.
+    aoa_source = test_flight.angle_of_attack.get_source()
+    ascent = aoa_source[:, 0] > test_flight.out_of_rail_time
+    angle_of_attack = aoa_source[ascent, 1]
+    assert np.nanmax(np.abs(angle_of_attack)) < 45
+
+
+@pytest.mark.parametrize(
+    "generic_rocket_name, apogee_rel_tol",
+    [
+        ("calisto_linear_generic", 5e-3),
+        ("calisto_generic", 5e-3),
+        ("calisto_full_aerodynamics", 1e-2),
+    ],
+)
+def test_generic_surface_calisto_flight_matches_barrowman(
+    request, calisto_robust, example_plain_env, generic_rocket_name, apogee_rel_tol
+):
+    """A Calisto rebuilt from generic surfaces flies the same as the Barrowman
+    Calisto.
+
+    The reference ``calisto_robust`` models each surface with the classic
+    Barrowman method. The three generic-surface Calistos carry the same
+    aerodynamics through different code paths: per-surface
+    ``LinearGenericSurface`` (coefficient slopes), per-surface
+    ``GenericSurface`` (total coefficients), and a single full-body
+    ``LinearGenericSurface`` added with ``add_full_body_aerodynamics`` (the lumped
+    stability-derivative set, including the rate damping the distributed
+    surfaces produce through their lever arms). Flown from the same launcher in
+    still air, each must reach essentially the same apogee and leave the rail at
+    the same time and speed. Only the ascent is compared (``terminate_on_apogee``);
+    the descent under identical parachutes adds nothing to the comparison.
+
+    The per-surface models reproduce the Barrowman forces almost exactly; the
+    lumped full-body model is a point approximation of the distributed
+    surfaces, so it is held to a slightly looser apogee tolerance.
+    """
+    generic_rocket = request.getfixturevalue(generic_rocket_name)
+
+    launch = {
+        "environment": example_plain_env,
+        "rail_length": 5.2,
+        "inclination": 85,
+        "heading": 0,
+        "terminate_on_apogee": True,
+    }
+    reference_flight = Flight(rocket=calisto_robust, **launch)
+    generic_flight = Flight(rocket=generic_rocket, **launch)
+
+    # Leaving the rail is driven by thrust and the shared drag curve, so every
+    # model must agree tightly here.
+    assert generic_flight.out_of_rail_time == pytest.approx(
+        reference_flight.out_of_rail_time, rel=1e-3
+    )
+    assert generic_flight.out_of_rail_velocity == pytest.approx(
+        reference_flight.out_of_rail_velocity, rel=1e-3
+    )
+    # Apogee reflects the whole aerodynamic ascent.
+    assert generic_flight.apogee == pytest.approx(
+        reference_flight.apogee, rel=apogee_rel_tol
+    )
+    assert generic_flight.apogee_time == pytest.approx(
+        reference_flight.apogee_time, rel=apogee_rel_tol
+    )
+
+
 def test_max_acceleration_power_off_time_with_controllers(
     flight_calisto_air_brakes,
 ):
@@ -831,3 +1077,562 @@ def test_max_acceleration_power_off_time_with_controllers(
     assert test.max_acceleration_power_off > 0, (
         "max_acceleration_power_off should be greater than zero"
     )
+
+
+# ---------------------------------------------------------------------------
+# The equations of motion themselves, evaluated on a fixed state
+# ---------------------------------------------------------------------------
+
+
+def _coasting_state(flight, seconds_after_burnout=3.0):
+    """Return ``(t, state)`` a few seconds into the coast of a flown flight."""
+    t = flight.rocket.motor.burn_out_time + seconds_after_burnout
+    return t, list(flight.solution.at(t).values())[:13]
+
+
+def _burning_state(flight, seconds_after_ignition=1.5):
+    """Return ``(t, state)`` during the motor burn of a flown flight."""
+    t = flight.rocket.motor.burn_start_time + seconds_after_ignition
+    return t, list(flight.solution.at(t).values())[:13]
+
+
+def _with_rates(state, w1=0.0, w2=0.0, w3=0.0):
+    return [*state[:10], w1, w2, w3]
+
+
+@pytest.mark.parametrize("derivative", [u_dot, u_dot_generalized])
+def test_an_angular_rate_is_aerodynamically_damped(flight_calisto_robust, derivative):
+    """A rate about any body axis must produce an angular acceleration against it.
+
+    The solid propulsion equations once zeroed the rates before the
+    aerodynamics, so no rate was ever damped: a canted fin spun the rocket up
+    without bound. This checks each axis on a coasting state, for both sets of
+    equations.
+    """
+    flight = flight_calisto_robust
+    controls = flight._controls
+    t, state = _coasting_state(flight)
+    at_rest = derivative(flight, t, state, controls)
+    for axis, rate in ((0, 2.0), (1, 2.0), (2, 20.0)):
+        slot = 10 + axis
+        positive = derivative(
+            flight, t, _with_rates(state, **{f"w{axis + 1}": rate}), controls
+        )
+        negative = derivative(
+            flight, t, _with_rates(state, **{f"w{axis + 1}": -rate}), controls
+        )
+        assert positive[slot] < at_rest[slot] < negative[slot], f"axis {axis + 1}"
+        # damping is close to linear in the rate at these magnitudes
+        assert positive[slot] - at_rest[slot] == pytest.approx(
+            -(negative[slot] - at_rest[slot]), rel=0.2
+        )
+
+
+def test_solid_propulsion_and_generalized_equations_agree_when_rotating(
+    flight_calisto_robust,
+):
+    """With a pitch rate applied, both models give the same damping moment.
+
+    They differ in how variable mass is handled, not in the aerodynamics, so
+    the angular acceleration a rate produces must agree closely.
+    """
+    flight = flight_calisto_robust
+    t, state = _coasting_state(flight)
+    pitching = _with_rates(state, w1=2.0)
+    solid = u_dot(flight, t, pitching, flight._controls)
+    generalized = u_dot_generalized(flight, t, pitching, flight._controls)
+    assert solid[10] == pytest.approx(generalized[10], rel=0.1)
+    assert solid[3:6] == pytest.approx(generalized[3:6], rel=0.05)
+
+
+def test_static_margin_yaw_is_the_one_of_the_rocket():
+    """The flight gives both planes of the static margin, as it does for the
+    stability margin. No simulation is needed to check it."""
+    rocket = SimpleNamespace(static_margin="pitch", static_margin_yaw="yaw")
+    flight = SimpleNamespace(rocket=rocket)
+    assert Flight.static_margin.func(flight) == "pitch"
+    assert Flight.static_margin_yaw.func(flight) == "yaw"
+
+
+def test_yaw_stability_margin_values_follow_the_yaw_curve():
+    """The single yaw-plane margins (initial, at rail exit, largest, smallest)
+    are read from ``stability_margin_yaw``, as the pitch ones are read from
+    ``stability_margin``. No simulation is needed to check it."""
+    curve = Function([[0.0, 2.0], [1.0, 3.5], [2.0, 1.2], [3.0, 2.4]], "t", "margin")
+    flight = SimpleNamespace(
+        stability_margin_yaw=curve, time=[0.0, 1.0, 2.0, 3.0], out_of_rail_time=1.0
+    )
+    assert Flight.initial_stability_margin_yaw.fget(flight) == pytest.approx(2.0)
+    assert Flight.out_of_rail_stability_margin_yaw.fget(flight) == pytest.approx(3.5)
+
+    flight.max_stability_margin_yaw_time = Flight.max_stability_margin_yaw_time.func(
+        flight
+    )
+    flight.min_stability_margin_yaw_time = Flight.min_stability_margin_yaw_time.func(
+        flight
+    )
+    assert flight.max_stability_margin_yaw_time == pytest.approx(1.0)
+    assert flight.min_stability_margin_yaw_time == pytest.approx(2.0)
+    assert Flight.max_stability_margin_yaw.func(flight) == pytest.approx(3.5)
+    assert Flight.min_stability_margin_yaw.func(flight) == pytest.approx(1.2)
+
+
+# Moments about the center of mass while the motor burns
+
+
+def _rigid_burning_calisto(
+    calisto_motorless, calisto_nose_cone, calisto_tail, calisto_trapezoidal_fins
+):
+    """Calisto with a full grain whose motor gives a milli-newton of thrust and
+    a negligible mass flow: a rigid body whose center of mass sits well behind
+    the center of dry mass."""
+    from rocketpy import SolidMotor  # pylint: disable=import-outside-toplevel
+
+    motor = SolidMotor(
+        thrust_source=1e-3,
+        burn_time=1000.0,
+        dry_mass=1.815,
+        dry_inertia=(0.125, 0.125, 0.002),
+        nozzle_radius=33 / 1000,
+        grain_number=5,
+        grain_density=1815,
+        grain_outer_radius=33 / 1000,
+        grain_initial_inner_radius=15 / 1000,
+        grain_initial_height=120 / 1000,
+        grain_separation=5 / 1000,
+        grains_center_of_mass_position=0.397,
+        center_of_dry_mass_position=0.317,
+        nozzle_position=0,
+        throat_radius=11 / 1000,
+        coordinate_system_orientation="nozzle_to_combustion_chamber",
+    )
+    rocket = calisto_motorless
+    rocket.add_motor(motor, position=-1.255)
+    rocket.add_surfaces(calisto_nose_cone, 1.160)
+    rocket.add_surfaces(calisto_trapezoidal_fins, -1.168)
+    rocket.add_surfaces(calisto_tail, -1.313)
+    return rocket
+
+
+def _center_of_mass_inertia(rocket, t):
+    """Position of the center of mass relative to the center of dry mass in
+    the body frame, and the inertia tensor about it."""
+
+    r_cm = Vector([0, 0, -rocket.com_to_cdm_function.get_value_opt(t)])
+    mass = rocket.total_mass.get_value_opt(t)
+    inertia = (
+        rocket.get_inertia_tensor_at_time(t)
+        - (r_cm.cross_matrix @ -r_cm.cross_matrix) * mass
+    )
+    return r_cm, inertia
+
+
+@pytest.mark.parametrize(
+    "derivative, tolerance", [(u_dot_generalized, 1e-6), (u_dot, 0.02)]
+)
+def test_dynamics_take_moments_about_the_center_of_mass(
+    calisto_motorless,
+    calisto_nose_cone,
+    calisto_tail,
+    calisto_trapezoidal_fins,
+    example_plain_env,
+    derivative,
+    tolerance,
+):
+    """With the center of mass behind the center of dry mass, a lateral force
+    turns the rocket about the center of mass: ``I_cm w_dot`` must equal the
+    aerodynamic moment about the center of dry mass transferred there,
+    ``M + R x r_cm``, not the untransferred moment (legacy) nor the transfer
+    the other way (generalized, before the fix).
+    """
+
+    rocket = _rigid_burning_calisto(
+        calisto_motorless, calisto_nose_cone, calisto_tail, calisto_trapezoidal_fins
+    )
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=90,
+        heading=0,
+        max_time=0.05,
+    )
+    t = 1.0
+    r_cm, inertia_cm = _center_of_mass_inertia(rocket, t)
+    assert r_cm[2] < -0.1  # the full grain pulls the center of mass aft
+
+    # Vertical, 100 m/s up with 10 m/s sideways: sideslip, no rotation
+    state = [0, 0, 1500, 10.0, 0, 100.0, 1, 0, 0, 0, 0, 0, 0]
+    out = derivative(flight, t, state, flight._controls, post_processing=True)
+    w_dot, forces, moments = Vector(out[3:6]), Vector(out[6:9]), Vector(out[9:12])
+    assert abs(moments[1]) > 10  # the fins push back
+    about_center_of_mass = moments + (forces ^ r_cm)
+    assert list(inertia_cm @ w_dot) == pytest.approx(
+        list(about_center_of_mass), rel=tolerance, abs=1e-9
+    )
+    assert abs(about_center_of_mass[1]) < 0.8 * abs(moments[1])
+
+
+def test_generalized_dynamics_match_a_rigid_body_when_rotating(
+    calisto_motorless,
+    calisto_nose_cone,
+    calisto_tail,
+    calisto_trapezoidal_fins,
+    example_plain_env,
+):
+    """Rotating about all three axes with the center of mass off the center of
+    dry mass, the angular acceleration is that of a rigid body about its
+    center of mass, ``I_cm w_dot = M_cm - w x (I_cm w)``, and the acceleration
+    of the center of dry mass follows from the center of mass' one,
+    ``a_O = F / m - w_dot x r_cm - w x (w x r_cm)``."""
+
+    rocket = _rigid_burning_calisto(
+        calisto_motorless, calisto_nose_cone, calisto_tail, calisto_trapezoidal_fins
+    )
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=90,
+        heading=0,
+        max_time=0.05,
+    )
+    t = 1.0
+    r_cm, inertia_cm = _center_of_mass_inertia(rocket, t)
+    mass = rocket.total_mass.get_value_opt(t)
+    w = Vector([0.4, -0.3, 2.0])
+    state = [0, 0, 1500, 10.0, -5.0, 100.0, 1, 0, 0, 0, *w]
+    out = u_dot_generalized(flight, t, state, flight._controls, post_processing=True)
+    a_cdm, w_dot = Vector(out[:3]), Vector(out[3:6])
+    forces, moments, thrust = Vector(out[6:9]), Vector(out[9:12]), out[12]
+
+    gravity = Vector([0, 0, -mass * example_plain_env.gravity.get_value_opt(1500)])
+    total_force = forces + gravity + Vector([0, 0, thrust])
+    moment_cm = moments + (forces ^ r_cm)  # gravity and thrust give none
+    expected_w_dot = inertia_cm.inverse @ (moment_cm - (w ^ (inertia_cm @ w)))
+    # The milli-newton motor still has a whisper of mass flow, hence the slack
+    assert list(w_dot) == pytest.approx(list(expected_w_dot), rel=2e-3, abs=1e-4)
+
+    # The attitude is the identity, so body and inertial components coincide;
+    # the integrator also adds the Earth-rotation Coriolis acceleration
+    earth = Vector(example_plain_env.earth_rotation_vector)
+    expected_a_cdm = (
+        total_force / mass
+        - (expected_w_dot ^ r_cm)
+        - (w ^ (w ^ r_cm))
+        - 2 * (earth ^ Vector(state[3:6]))
+    )
+    assert list(a_cdm) == pytest.approx(list(expected_a_cdm), rel=1e-3, abs=1e-4)
+
+
+def test_integrator_damping_matches_the_oscillator(flight_calisto_robust):
+    """During the burn, the moment the equations of motion set against a pitch
+    rate equals the oscillator's ``C2`` (aerodynamic plus jet damping in
+    Thomson's form), once the rate is taken about the same point: the state
+    rotates about the center of dry mass, ``a`` ahead of the center of mass,
+    which adds ``C1 a / V`` of angle-of-attack coupling."""
+
+    flight = flight_calisto_robust
+    rocket = flight.rocket
+    # A solution time about one second into the burn
+    index = int(np.argmin(np.abs(flight.time - 1.0)))
+    t = flight.time[index]
+    r_cm, inertia_cm = _center_of_mass_inertia(rocket, t)
+    speed = 100.0
+    state = [0, 0, 1500, 0, 0, speed, 1, 0, 0, 0, 0, 0, 0]
+
+    def pitch_acceleration(rate):
+        out = u_dot_generalized(flight, t, [*state[:10], rate, 0, 0], flight._controls)
+        return (inertia_cm @ Vector(out[10:13]))[0]
+
+    step = 1e-3
+    integrator = -(pitch_acceleration(step) - pitch_acceleration(-step)) / (2 * step)
+
+    density = flight.env.density.get_value_opt(1500)
+    mach = speed / flight.env.speed_of_sound.get_value_opt(1500)
+    aero = density * speed * aerodynamic_damping(rocket, 0.0, 0.0, mach, t, "pitch")
+    inertia, inertia_rate = flight._lateral_inertia(rocket.I_11)
+    jet = (
+        abs(rocket.total_mass_flow_rate.get_value_opt(t))
+        * (rocket.nozzle_position - rocket.center_of_mass.get_value_opt(t)) ** 2
+        + inertia_rate[index]
+    )
+    assert inertia[index] == pytest.approx(inertia_cm[0][0], rel=1e-6)
+    assert (
+        0
+        < jet
+        < 0.7
+        * abs(rocket.total_mass_flow_rate.get_value_opt(t))
+        * (rocket.nozzle_position - rocket.center_of_mass.get_value_opt(t)) ** 2
+    )
+    # Rotating about the center of dry mass gives every surface an extra
+    # angle of attack a w / V, felt through the restoring moment C1
+    slope = rocket.total_lift_coeff_der.get_value_opt(mach)
+    margin = rocket.stability_margin.get_value_opt(mach, t)
+    dynamic_pressure = 0.5 * density * speed**2
+    corrective = dynamic_pressure * rocket.area * slope * margin * 2 * rocket.radius
+    coupling = corrective * abs(r_cm[2]) / speed
+    assert integrator == pytest.approx(aero + jet + coupling, rel=0.01)
+
+
+def test_disturbance_response_matches_the_rocket_at_the_flight_condition(
+    flight_calisto_robust,
+):
+    """The response at an instant of the flight is the rocket's own response at
+    that instant's airspeed, density and Mach number; on the rail there is
+    none."""
+    flight = flight_calisto_robust
+    t = 4.0  # just after burnout
+    response = flight.disturbance_response(t)
+    speed = flight.free_stream_speed.get_value_opt(t)
+    expected = flight.rocket.disturbance_response(
+        speed,
+        time=t,
+        density=flight.density.get_value_opt(t),
+        speed_of_sound=speed / flight.mach_number.get_value_opt(t),
+        duration=response.x_array[-1],
+    )
+    assert response.y_array[0] == pytest.approx(5.0)
+    # The flight reads the coefficients at its own angle of attack and between
+    # its time steps, so the two agree closely, not exactly
+    assert response.y_array == pytest.approx(expected.y_array, abs=0.05)
+    with pytest.raises(ValueError, match="rail"):
+        flight.disturbance_response(0.0)
+
+
+def test_disturbance_response_refuses_what_it_cannot_answer(flight_calisto_robust):
+    """A time after the end of the flight is not read as the last instant, and
+    a plane that is neither of the two is not read as pitch."""
+    flight = flight_calisto_robust
+
+    with pytest.raises(ValueError, match="after the end of the flight"):
+        flight.disturbance_response(flight.t_final + 1.0)
+    for plane in ("Yaw", "roll"):
+        with pytest.raises(ValueError, match="plane must be 'pitch' or 'yaw'"):
+            flight.disturbance_response(4.0, plane=plane)
+    for plane in ("pitch", "yaw"):
+        assert flight.disturbance_response(4.0, plane=plane).y_array[0] == (
+            pytest.approx(5.0)
+        )
+
+
+def _flight_to_apogee(rocket, environment, events=()):
+    return Flight(
+        rocket=rocket,
+        environment=environment,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+        custom_events=list(events),
+    )
+
+
+def _tail_surface(rocket, **kwargs):
+    """A lifting surface at the tail of ``rocket``, which adds to its margin."""
+    return LinearGenericSurface(
+        rocket.area,
+        2 * rocket.radius,
+        {"cN_alpha": 2.0, "cY_beta": -2.0},
+        name="Extra fins",
+        **kwargs,
+    )
+
+
+def test_stability_counts_a_surface_from_the_moment_an_event_switches_it_on(
+    calisto_robust, example_plain_env
+):
+    """The margin, natural frequency and damping of each instant are those of
+    the rocket with the surfaces active at that instant, as it was flown, and
+    reading them leaves the rocket's own values as they were."""
+    rocket = calisto_robust
+    with_it_on = deepcopy(rocket)
+    with_it_on.add_surfaces(_tail_surface(rocket), -1.0)
+    extra = _tail_surface(rocket, active=False)
+    with pytest.warns(UserWarning, match="are left out"):
+        rocket.add_surfaces(extra, -1.0)
+        static_margin_before = rocket.static_margin(0)
+
+    switch = Event(
+        lambda context: context.event.commands.activate_surface(extra),
+        trigger=8.0,
+        sampling_rate=100,
+        trigger_only_once=True,
+    )
+    flight = _flight_to_apogee(rocket, example_plain_env, [switch])
+
+    def expected(configuration, index):
+        """Margin and natural frequency of ``configuration`` at the state the
+        flight was in at one of its instants."""
+        t = flight.time[index]
+        mach = flight.mach_number.get_value_opt(t)
+        corrective, _ = corrective_and_damping_moments(
+            configuration,
+            0.0,
+            0.0,
+            mach,
+            t,
+            flight.free_stream_speed.get_value_opt(t),
+            flight.density.get_value_opt(t),
+            flight.dynamic_pressure.get_value_opt(t),
+            0.0,
+        )
+        inertia, _ = lateral_inertia_and_rate(configuration, configuration.I_11, t)
+        return configuration.stability_margin(mach, t), (corrective / inertia) ** 0.5
+
+    before = int(np.searchsorted(flight.time, 6.0))
+    after = int(np.searchsorted(flight.time, 10.0))
+    for index, configuration in ((before, rocket), (after, with_it_on)):
+        margin, frequency = expected(configuration, index)
+        t = flight.time[index]
+        assert flight.stability_margin(t) == pytest.approx(margin, rel=1e-9)
+        assert flight.stability_margin_yaw(t) == pytest.approx(margin, rel=1e-9)
+        assert flight.pitch_natural_frequency(t) == pytest.approx(frequency, rel=1e-9)
+    # the extra surface adds to the margin, so the two differ
+    assert expected(with_it_on, after)[0] > expected(rocket, after)[0] + 0.3
+
+    # the rocket itself still describes how it starts the flight, and says
+    # nothing again about a configuration it already described
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert rocket.static_margin(0) == pytest.approx(static_margin_before)
+
+
+def test_stability_counts_a_surface_only_in_its_motor_phase(
+    calisto_robust, example_plain_env
+):
+    """A surface active while the motor burns counts in the margin up to
+    burnout and not after it, whatever the rocket's ``stability_phase``."""
+    rocket = calisto_robust
+    rocket.add_surfaces(_tail_surface(rocket, active_during="power_on"), -1.0)
+    flight = _flight_to_apogee(rocket, example_plain_env)
+    burn_out = rocket.motor.burn_out_time
+
+    for time, phase in ((burn_out - 1.0, "power_on"), (burn_out + 1.0, "power_off")):
+        t = flight.time[int(np.searchsorted(flight.time, time))]
+        reported = flight.stability_margin(t)
+        rocket.stability_phase = phase
+        assert reported == pytest.approx(
+            rocket.stability_margin(flight.mach_number.get_value_opt(t), t), rel=1e-9
+        )
+    rocket.stability_phase = "power_on"
+    during_burn = rocket.stability_margin(0.3, 1.0)
+    rocket.stability_phase = "power_off"
+    assert during_burn > rocket.stability_margin(0.3, 1.0) + 0.3
+
+
+def test_solid_propulsion_roll_gives_no_lateral_acceleration_in_the_burn(
+    flight_calisto_robust,
+):
+    """The propellant sits on the rocket axis, so a roll does not move it.
+
+    The solid propulsion equations once wrote the propellant offset along a
+    lateral body axis. A roll rate then pushed the rocket sideways while the
+    motor burned (about 30 m/s² at 20 rad/s on this rocket).
+    """
+    flight = flight_calisto_robust
+    t, state = _burning_state(flight)
+    still = u_dot(flight, t, _with_rates(state), flight._controls)
+    rolling = u_dot(flight, t, _with_rates(state, w3=20.0), flight._controls)
+    assert flight.rocket.motor.propellant_mass(t) > 1
+    assert rolling[3:6] == pytest.approx(still[3:6], abs=1e-6)
+
+
+def test_solid_propulsion_and_generalized_equations_agree_in_the_burn(
+    flight_calisto_robust,
+):
+    """While the motor burns and the rocket rotates, both models must agree.
+
+    The linear acceleration checks the propellant offset terms. The change in
+    pitch acceleration caused by a pitch rate checks the damping, which
+    includes the rate of change of the inertia. The models still differ in how
+    the mass flow is handled, hence the tolerances.
+    """
+    flight = flight_calisto_robust
+    t, state = _burning_state(flight)
+    still = _with_rates(state)
+    rotating = _with_rates(state, w1=1.5, w2=-1.0, w3=15.0)
+    pitching = _with_rates(state, w1=2.0)
+
+    solid = u_dot(flight, t, rotating, flight._controls)
+    generalized = u_dot_generalized(flight, t, rotating, flight._controls)
+    assert solid[3:6] == pytest.approx(generalized[3:6], abs=0.3)
+
+    damping = [
+        derivative(flight, t, pitching, flight._controls)[10]
+        - derivative(flight, t, still, flight._controls)[10]
+        for derivative in (u_dot, u_dot_generalized)
+    ]
+    assert damping[0] < 0
+    assert damping[0] == pytest.approx(damping[1], rel=0.03)
+
+
+# Parachute triggers while the rocket is still on the rail
+
+
+def _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, trigger):
+    """Calisto on a 5.2 m rail (exit at about 0.363 s) with one early chute."""
+    rocket = calisto_motorless
+    rocket.add_motor(cesaroni_m1670, position=-1.373)
+    rocket.add_nose(length=0.55829, kind="vonKarman", position=1.160)
+    rocket.add_trapezoidal_fins(
+        4, root_chord=0.120, tip_chord=0.040, span=0.100, position=-1.168
+    )
+    rocket.set_rail_buttons(0.0818, -0.6182, 45)
+    rocket.add_parachute("early", cd_s=1.0, trigger=trigger, sampling_rate=100, lag=0)
+    return rocket
+
+
+def _fly(rocket, env, **kwargs):
+    return Flight(
+        rocket=rocket,
+        environment=env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=False,
+        max_time=600,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+@pytest.mark.parametrize("t_deploy", [0.05, 0.2, 0.3])
+def test_time_trigger_before_rail_exit_is_refused(
+    calisto_motorless, cesaroni_m1670, example_plain_env, t_deploy, time_overshoot
+):
+    """Deploying on the rail used to end in 'No valid roots found' or, for
+    later times, in a flight that silently lost the parachute."""
+    rocket = _calisto_with_early_chute(
+        calisto_motorless, cesaroni_m1670, ("time", t_deploy)
+    )
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"Parachute 'early' is set to deploy at {t_deploy:g} s, "
+            r"while the rocket is still on the rail"
+        ),
+    ):
+        _fly(rocket, example_plain_env, time_overshoot=time_overshoot)
+
+
+def test_callable_trigger_on_the_rail_is_refused(
+    calisto_motorless, cesaroni_m1670, example_plain_env
+):
+    """A callable that fires on the rail is as impossible as a time trigger."""
+    rocket = _calisto_with_early_chute(
+        calisto_motorless, cesaroni_m1670, lambda p, h, y: y[2] > 0.5
+    )
+    with pytest.raises(ValueError, match="while the rocket is still on the rail"):
+        _fly(rocket, example_plain_env)
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+def test_time_trigger_after_rail_exit_still_deploys(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, ("time", 1.0))
+    flight = _fly(rocket, example_plain_env, time_overshoot=time_overshoot)
+    assert [(round(t, 6), p.name) for t, p in flight.parachute_events] == [
+        (1.0, "early")
+    ]

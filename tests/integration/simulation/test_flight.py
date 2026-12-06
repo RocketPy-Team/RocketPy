@@ -5,70 +5,10 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from rocketpy import Flight, Rocket, SolidMotor
+from rocketpy import AirBrakes, Flight, Rocket, SolidMotor
+from rocketpy.simulation.helpers.dynamics import FULL_POST_PROCESS_VARS
 
 plt.rcParams.update({"figure.max_open_warning": 0})
-
-
-def test_flight_with_delayed_burn_leaves_rail(example_plain_env):
-    """Regression test for #411: a motor whose thrust curve starts at t > 0 must
-    still lift the rocket off the rail. Previously the solver stepped over the
-    burn (``max_step`` defaults to ``inf``) so the rocket never left the pad
-    (``out_of_rail_time`` came out as 0).
-
-    Parameters
-    ----------
-    example_plain_env : rocketpy.Environment
-        A plain environment object, this is a pytest fixture.
-    """
-    motor = SolidMotor(
-        thrust_source=[(8.0, 1500.0), (9.0, 2000.0), (14.0, 2000.0), (20.0, 0.0)],
-        burn_time=(8, 20),
-        dry_mass=1.815,
-        dry_inertia=(0.125, 0.125, 0.002),
-        nozzle_radius=33 / 1000,
-        grain_number=5,
-        grain_density=1815,
-        grain_outer_radius=33 / 1000,
-        grain_initial_inner_radius=15 / 1000,
-        grain_initial_height=120 / 1000,
-        grain_separation=5 / 1000,
-        grains_center_of_mass_position=0.397,
-        center_of_dry_mass_position=0.317,
-        nozzle_position=0,
-        throat_radius=11 / 1000,
-        coordinate_system_orientation="nozzle_to_combustion_chamber",
-    )
-    rocket = Rocket(
-        radius=127 / 2000,
-        mass=14.426,
-        inertia=(6.321, 6.321, 0.034),
-        power_off_drag=0.5,
-        power_on_drag=0.5,
-        center_of_mass_without_motor=0,
-        coordinate_system_orientation="tail_to_nose",
-    )
-    rocket.add_motor(motor, position=-1.255)
-    rocket.add_nose(length=0.55829, kind="vonKarman", position=1.278)
-    rocket.add_trapezoidal_fins(
-        n=4, root_chord=0.120, tip_chord=0.060, span=0.110, position=-1.04956
-    )
-    rocket.set_rail_buttons(0.082, -0.618)
-
-    flight = Flight(
-        rocket=rocket,
-        environment=example_plain_env,
-        rail_length=5.2,
-        inclination=85,
-        heading=0,
-        max_time=60,
-    )
-
-    # Ignition is at t = 8 s; the rocket must leave the rail shortly after,
-    # not remain at the pad the whole flight.
-    assert flight.out_of_rail_time > 8.0
-    assert flight.out_of_rail_velocity > 10.0
-    assert flight.apogee - example_plain_env.elevation > 1000.0
 
 
 @pytest.mark.parametrize(
@@ -264,6 +204,183 @@ def test_simpler_parachute_triggers(mock_show, example_plain_env, calisto_robust
     assert test_flight.all_info() is None
 
 
+def test_a_parachute_keeps_falling_freely_during_its_lag(
+    example_plain_env, calisto_robust
+):
+    """The lag between a parachute firing and opening is flown, not skipped.
+
+    The rocket must keep falling under the current equations of motion until
+    the parachute phase begins: rows are stored during the lag, and the
+    vertical speed when the parachute opens is what free fall gives.
+    """
+    lag = 1.5
+    calisto_robust.parachutes.clear()
+    calisto_robust.add_parachute(
+        "Drogue", cd_s=1.0, trigger="apogee", sampling_rate=105, lag=lag
+    )
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        max_time=60,
+    )
+
+    fired_at = flight.parachute_events[0][0]
+    descent = next(p for p in flight.solution.phases if "Drogue" in p.name)
+    assert descent.t_start == pytest.approx(fired_at + lag)
+    # the lag is flown: rows are stored strictly inside it
+    times = flight.time
+    assert np.sum((times > fired_at) & (times < fired_at + lag)) > 3
+    # and the rocket falls freely through it: vz drops by about g * lag
+    g = example_plain_env.gravity(flight.apogee)
+    vz_fired = flight.vz(fired_at)
+    vz_opened = flight.vz(fired_at + lag)
+    assert vz_opened == pytest.approx(vz_fired - g * lag, abs=0.5)
+
+
+def test_solid_propulsion_equations_damp_rotation(example_plain_env, calisto_robust):
+    """The solid-propulsion equations must see the angular rates.
+
+    They once zeroed the rates before the aerodynamics, which removed all
+    aerodynamic damping: a pitch rate produced no restoring moment and a
+    canted fin spun the rocket up without bound. At a coasting state, a pitch
+    rate must produce an angular acceleration that opposes it, and the roll
+    rate of a canted-fin flight must match the generalized equations.
+    """
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        equations_of_motion="solid_propulsion",
+        terminate_on_apogee=True,
+    )
+    assert flight.u_dot_generalized is flight.u_dot
+
+    # a coasting state a few seconds after burnout, with a pitch rate added
+    t = flight.rocket.motor.burn_out_time + 3.0
+    still = list(flight.solution.at(t).values())[:13]
+    pitching = [*still[:10], 2.0, 0.0, 0.0]
+    alpha_still = flight.u_dot(t, still)[10]
+    alpha_pitching = flight.u_dot(t, pitching)[10]
+    assert alpha_pitching != alpha_still
+    assert alpha_pitching < alpha_still  # the moment opposes the rate
+
+    # a rolling flight settles at the same roll rate with either set of equations
+    calisto_robust.aerodynamic_surfaces.clear()  # rebuild with canted fins
+    calisto_robust.add_nose(length=0.55829, kind="vonkarman", position=1.160)
+    calisto_robust.add_tail(
+        top_radius=0.0635, bottom_radius=0.0435, length=0.060, position=-1.313
+    )
+    calisto_robust.add_trapezoidal_fins(
+        4,
+        span=0.100,
+        root_chord=0.120,
+        tip_chord=0.040,
+        position=-1.168,
+        cant_angle=1.5,
+    )
+    roll = {}
+    for equations in ("solid_propulsion", "standard"):
+        rolling = Flight(
+            rocket=calisto_robust,
+            environment=example_plain_env,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+            equations_of_motion=equations,
+            terminate_on_apogee=True,
+        )
+        roll[equations] = np.max(np.abs(rolling.w3[:, 1]))
+    assert roll["solid_propulsion"] == pytest.approx(roll["standard"], rel=0.02)
+    assert roll["standard"] < 100  # rad/s; unbounded spin-up would give thousands
+
+
+def test_flight_with_delayed_burn_leaves_rail(example_plain_env):
+    """A motor whose thrust curve starts after t = 0 still lifts the rocket off
+    the rail (#411).
+
+    The rocket sits still on the rail until ignition, so the solver's steps
+    grow freely and used to step over the whole burn: the rocket never left
+    the pad. The solver now stops at ignition and at burnout.
+    """
+    motor = SolidMotor(
+        thrust_source=[(8.0, 1500.0), (9.0, 2000.0), (14.0, 2000.0), (20.0, 0.0)],
+        burn_time=(8, 20),
+        dry_mass=1.815,
+        dry_inertia=(0.125, 0.125, 0.002),
+        nozzle_radius=33 / 1000,
+        grain_number=5,
+        grain_density=1815,
+        grain_outer_radius=33 / 1000,
+        grain_initial_inner_radius=15 / 1000,
+        grain_initial_height=120 / 1000,
+        grain_separation=5 / 1000,
+        grains_center_of_mass_position=0.397,
+        center_of_dry_mass_position=0.317,
+        nozzle_position=0,
+        throat_radius=11 / 1000,
+        coordinate_system_orientation="nozzle_to_combustion_chamber",
+    )
+    rocket = Rocket(
+        radius=127 / 2000,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+        coordinate_system_orientation="tail_to_nose",
+    )
+    rocket.add_motor(motor, position=-1.255)
+    rocket.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+    rocket.add_trapezoidal_fins(
+        n=4, root_chord=0.120, tip_chord=0.060, span=0.110, position=-1.04956
+    )
+    rocket.set_rail_buttons(0.082, -0.618)
+
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        max_time=60,
+    )
+
+    assert motor.burn_start_time in flight.time
+    assert motor.burn_out_time in flight.time
+    # ignition is at t = 8 s: the rocket leaves the rail after it, not never
+    assert flight.out_of_rail_time > 8.0
+    assert flight.out_of_rail_velocity > 10.0
+    assert flight.apogee - example_plain_env.elevation > 1000.0
+
+
+@pytest.mark.parametrize("options", [{"max_time": 8}, {"rtol": 1e-11}])
+def test_flight_leaves_the_rail_whatever_the_first_solver_steps(
+    calisto_robust, example_plain_env, options
+):
+    """A rocket whose thrust starts from zero sits still at first, so the
+    solver's steps grow freely: with a short ``max_time`` or a tight ``rtol``
+    one step used to go over the whole burn, and the rocket never left the
+    pad. The solver now stops at the time of maximum thrust."""
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+        **options,
+    )
+
+    assert calisto_robust.motor.max_thrust_time in flight.time
+    assert 0 < flight.out_of_rail_time < 1
+    assert flight.z(4.0) - example_plain_env.elevation > 500
+
+
 @patch("matplotlib.pyplot.show")
 def test_rolling_flight(  # pylint: disable=unused-argument
     mock_show,
@@ -301,6 +418,18 @@ def test_rolling_flight(  # pylint: disable=unused-argument
     )
 
     assert test_flight.all_info() is None
+
+    # The canted fins spin the rocket up and their damping balances it, so the
+    # roll rate tracks the airspeed during the coast. Without damping it grows
+    # past a thousand rad/s.
+    times = test_flight.w3[:, 0]
+    coast = (times > test_flight.rocket.motor.burn_out_time + 1) & (
+        times < test_flight.apogee_time - 3
+    )
+    roll_rate = np.abs(test_flight.w3[coast, 1])
+    assert 1.0 < roll_rate.max() < 100.0
+    roll_per_speed = roll_rate / test_flight.speed(times[coast])
+    assert roll_per_speed.std() < 0.15 * roll_per_speed.mean()
 
 
 @patch("matplotlib.pyplot.show")
@@ -413,6 +542,108 @@ def test_initial_solution(mock_show, example_plain_env, calisto_robust):  # pyli
     assert test_flight.all_info() is None
 
 
+def test_the_rail_phase_reports_forces_but_no_angular_acceleration(
+    example_plain_env, calisto_robust
+):
+    """On the rail the rocket cannot rotate, but it still feels thrust and drag.
+
+    The rail phase works its post-process variables out from the free-flight
+    equations and replaces only the accelerations, so this pins both halves of
+    that: the angular accelerations are exactly zero, and the forces and thrust
+    are the real ones.
+    """
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+    )
+    rail = flight.solution.phase_values(0)
+    column = FULL_POST_PROCESS_VARS.index
+
+    assert flight.solution.phases[0].dynamics.name == "rail"
+    start, stop = flight.solution.phase_span(0)
+    assert len(rail) == stop - start > 1
+    # the rail holds the rocket, so it cannot turn
+    for name in ("alpha1", "alpha2", "alpha3"):
+        assert np.all(rail[:, column(name)] == 0.0), name
+    # but it burns, it accelerates upwards, and it feels drag
+    assert np.max(rail[:, column("net_thrust")]) > 0
+    assert np.max(rail[:, column("az")]) > 0
+    assert np.min(rail[:, column("R3")]) < 0
+
+
+def test_initial_solution_from_a_previous_flight(example_plain_env, calisto_robust):
+    """A flight can start where another one ended.
+
+    Passing a Flight rather than a list takes the previous flight's last state,
+    canonicalized in case it ended in a phase following fewer than the thirteen
+    states of the full flight state.
+    """
+    first = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+    )
+    continued = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        # the rail is not used, since the state given is already off it, but
+        # it still has to be a real length
+        rail_length=5,
+        initial_solution=first,
+    )
+
+    # the second flight picks up exactly where the first stopped
+    assert continued.t_initial == pytest.approx(
+        first.solution.raw_row(-1)[0], abs=1e-12
+    )
+    assert continued.solution[0] == pytest.approx(first.solution[-1], rel=1e-12)
+    # and then goes on to descend under its parachutes and land
+    assert continued.t_final > continued.t_initial
+    assert continued.parachute_events
+    assert continued.z(continued.t_final) < continued.z(continued.t_initial)
+    # post-process variables are reported for the continued flight too
+    assert np.isfinite(continued.az(continued.t_initial))
+
+
+def test_initial_solution_still_on_the_rail(example_plain_env, calisto_robust):
+    """A state inside the rail starts in the rail phase, not in free flight.
+
+    Both other ways of giving an initial state begin out of the rail, so this
+    is the one that exercises the rail dynamics being chosen.
+    """
+    reference = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+    )
+    on_rail = next(
+        row for row in reference.solution if 0 < row[0] < reference.out_of_rail_time
+    )
+
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5,
+        initial_solution=list(on_rail),
+        terminate_on_apogee=True,
+    )
+
+    assert flight.initial_dynamics is flight.udot_rail1
+    assert flight.out_of_rail_time > flight.t_initial
+    # starting partway up the same rail must reach the same apogee
+    assert flight.apogee == pytest.approx(reference.apogee, rel=1e-2)
+
+
 @patch("matplotlib.pyplot.show")
 def test_empty_motor_flight(mock_show, example_plain_env, calisto_motorless):  # pylint: disable=unused-argument
     flight = Flight(
@@ -464,9 +695,10 @@ def test_freestream_speed_at_apogee(example_plain_env, calisto):
         atol=13 * [hard_atol],
     )
 
+    # The value moves in its fifth digit with the solver's choice of steps
     npt.assert_allclose(
         test_flight.stream_velocity_x(test_flight.apogee_time),
-        0.4641507314747016,
+        0.463944387965394,
         atol=hard_atol,
         rtol=soft_rtol,
     )
@@ -485,13 +717,13 @@ def test_freestream_speed_at_apogee(example_plain_env, calisto):
     )
     npt.assert_allclose(
         test_flight.free_stream_speed(test_flight.apogee_time),
-        0.46415073147558955,
+        0.4639443879653988,
         atol=hard_atol,
         rtol=soft_rtol,
     )
     npt.assert_allclose(
         test_flight.apogee_freestream_speed,
-        0.46415073147558955,
+        0.4639443879653988,
         atol=hard_atol,
         rtol=soft_rtol,
     )
@@ -579,19 +811,21 @@ def test_air_brakes_with_environment_parameter(
 
     # Verify controller was called and observed variables were stored
     # Controller is attached to the rocket, not the air brakes object
-    controllers = [c for c in calisto_robust._controllers if "AirBrakes" in c.name]
+    controllers = [c for c in flight.controllers if "AirBrakes" in c.name]
     assert len(controllers) > 0
     controller = controllers[0]
-    assert len(controller.observed_variables) > 0
+    # A positional controller keeps what it returns, other than None, in its
+    # observed_variables, on the wrapper that runs it
+    observed_variables = controller.controller_function.observed_variables
+    assert len(observed_variables) > 0
 
     # Verify observed variables contain expected data (time, deployment_level, mach_number)
-    for observed in controller.observed_variables:
-        if observed is not None:
-            assert len(observed) == 3
-            time, deployment_level, mach_number = observed
-            assert time >= 0
-            assert 0 <= deployment_level <= 1  # Should be clamped
-            assert mach_number >= 0
+    for observed in observed_variables:
+        assert len(observed) == 3
+        time, deployment_level, mach_number = observed
+        assert time >= 0
+        assert 0 <= deployment_level <= 1  # Should be clamped
+        assert mach_number >= 0
 
 
 def test_air_brakes_serialization_with_environment(
@@ -623,9 +857,11 @@ def test_air_brakes_serialization_with_environment(
     # Serialize the rocket
     rocket_dict = calisto_robust.to_dict()
 
-    # Verify serialization succeeded and contains air brakes data
-    assert "air_brakes" in rocket_dict
-    assert len(rocket_dict["air_brakes"]) > 0
+    # Verify serialization succeeded and the air brakes are among the surfaces
+    assert any(
+        isinstance(surface, AirBrakes)
+        for surface, _ in rocket_dict["aerodynamic_surfaces"]
+    )
 
     # Run a flight with the original rocket
     flight_original = Flight(
@@ -643,24 +879,40 @@ def test_air_brakes_serialization_with_environment(
 
 
 def test_backward_compatibility_6_parameter_controller(
-    calisto_robust, controller_function, example_plain_env
+    calisto_robust, example_plain_env
 ):
-    """Test that old 6-parameter controllers still work (backward compatibility).
+    """Test that the 6-parameter controllers of v1.13 still work (backward
+    compatibility).
 
     Parameters
     ----------
     calisto_robust : rocketpy.Rocket
         Calisto rocket without air brakes
-    controller_function : function
-        Controller function using the old 6-parameter signature
     example_plain_env : rocketpy.Environment
         Environment object for the simulation
     """
+
+    def controller_6_params(  # pylint: disable=unused-argument
+        time, sampling_rate, state, state_history, observed_variables, air_brakes
+    ):
+        """Controller with the shortest supported positional signature."""
+        altitude = state[2]
+        vz = state[5]
+
+        if time < 3.9:
+            return None
+
+        if altitude < 1500:
+            air_brakes.deployment_level = 0
+        else:
+            air_brakes.deployment_level = min(0.5, max(0, vz / 100))
+        return None
+
     # Add air brakes with old-style 6-parameter controller
     calisto_robust.parachutes = []
     calisto_robust.add_air_brakes(
         drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
-        controller_function=controller_function,
+        controller_function=controller_6_params,
         sampling_rate=10,
         clamp=True,
     )
@@ -680,7 +932,7 @@ def test_backward_compatibility_6_parameter_controller(
     assert flight.apogee > 0
 
     # Verify controller exists
-    controllers = [c for c in calisto_robust._controllers if "AirBrakes" in c.name]
+    controllers = [c for c in flight.controllers if "AirBrakes" in c.name]
     assert len(controllers) > 0
 
 
@@ -744,56 +996,113 @@ def test_7_parameter_controller_with_sensors(calisto_robust, example_plain_env):
     assert flight.apogee > 0
 
 
-def test_invalid_controller_parameter_count(calisto_robust):
-    """Test that controllers with invalid parameter counts raise ValueError.
+@pytest.mark.parametrize("param_count", [5, 9])
+def test_invalid_controller_parameter_count(calisto_robust, param_count):
+    """Test that positional controllers with an invalid parameter count raise
+    ValueError. Only 6, 7 or 8 positional arguments are supported.
 
     Parameters
     ----------
     calisto_robust : rocketpy.Rocket
         Calisto rocket without air brakes
+    param_count : int
+        Number of positional parameters of the invalid controller function.
+    """
+    arg_names = [
+        "time",
+        "sampling_rate",
+        "state",
+        "state_history",
+        "observed_variables",
+        "air_brakes",
+        "sensors",
+        "environment",
+        "extra_param",
+    ][:param_count]
+    namespace = {}
+    exec(  # pylint: disable=exec-used
+        f"def invalid_controller({', '.join(arg_names)}): return None",
+        namespace,
+    )
+    invalid_controller = namespace["invalid_controller"]
+
+    calisto_robust.parachutes = []
+
+    with pytest.raises(ValueError, match="must have 6, 7"):
+        calisto_robust.add_air_brakes(
+            drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
+            controller_function=invalid_controller,
+            sampling_rate=10,
+            clamp=True,
+        )
+
+
+@pytest.mark.parametrize("param_count", [6, 7, 8])
+def test_deprecated_positional_controller(calisto_robust, param_count):
+    """Test that positional controllers with a valid parameter count (6, 7 or
+    8) are accepted but emit a DeprecationWarning.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Calisto rocket without air brakes
+    param_count : int
+        Number of positional parameters of the controller function.
+    """
+    arg_names = [
+        "time",
+        "sampling_rate",
+        "state",
+        "state_history",
+        "observed_variables",
+        "air_brakes",
+        "sensors",
+        "environment",
+    ][:param_count]
+    namespace = {}
+    exec(  # pylint: disable=exec-used
+        f"def positional_controller({', '.join(arg_names)}): return None",
+        namespace,
+    )
+    positional_controller = namespace["positional_controller"]
+
+    calisto_robust.parachutes = []
+
+    with pytest.warns(DeprecationWarning, match="positional arguments is"):
+        calisto_robust.add_air_brakes(
+            drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
+            controller_function=positional_controller,
+            sampling_rate=10,
+            clamp=True,
+        )
+
+
+def test_context_controller_no_warning(calisto_robust, recwarn):
+    """Test that a controller using the recommended ``controller(context)`` signature is
+    accepted without raising or emitting a deprecation warning.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Calisto rocket without air brakes
+    recwarn : pytest.WarningsRecorder
+        Fixture that records warnings raised during the test.
     """
 
-    # Define controller with wrong number of parameters (5)
-    def invalid_controller_5_params(  # pylint: disable=unused-argument
-        time, sampling_rate, state, state_history, observed_variables
-    ):
-        """Invalid controller with only 5 parameters."""
-        return None
-
-    # Define controller with wrong number of parameters (9)
-    def invalid_controller_9_params(  # pylint: disable=unused-argument
-        time,
-        sampling_rate,
-        state,
-        state_history,
-        observed_variables,
-        air_brakes,
-        sensors,
-        environment,
-        extra_param,
-    ):
-        """Invalid controller with 9 parameters."""
+    def context_controller(context):  # pylint: disable=unused-argument
         return None
 
     calisto_robust.parachutes = []
 
-    # Test that 5-parameter controller raises ValueError
-    with pytest.raises(ValueError, match="must have 6, 7, or 8 arguments"):
-        calisto_robust.add_air_brakes(
-            drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
-            controller_function=invalid_controller_5_params,
-            sampling_rate=10,
-            clamp=True,
-        )
+    calisto_robust.add_air_brakes(
+        drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
+        controller_function=context_controller,
+        sampling_rate=10,
+        clamp=True,
+        position=0.0,
+    )
 
-    # Test that 9-parameter controller raises ValueError
-    with pytest.raises(ValueError, match="must have 6, 7, or 8 arguments"):
-        calisto_robust.add_air_brakes(
-            drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
-            controller_function=invalid_controller_9_params,
-            sampling_rate=10,
-            clamp=True,
-        )
+    assert not any(issubclass(w.category, DeprecationWarning) for w in recwarn.list)
 
 
 def make_controller_test_environment_access(methods_called):
@@ -892,29 +1201,128 @@ def test_environment_methods_accessible_in_controller(
     assert all(methods_called.values()), f"Not all methods called: {methods_called}"
 
 
-def test_continuous_controller_invoked_every_step(calisto_robust, example_plain_env):
-    """A continuous controller (sampling_rate=None) must be called on every
-    solver step and receive the same state_history layout as a discrete one:
-    time-prefixed rows (`[t, *state]`), one element longer than ``state``.
-    This locks in the discrete/continuous parity contract."""
-    calls = {"count": 0, "sampling_rates": set(), "row_len_matches": True}
+def test_air_brakes_context_controller(calisto_robust, example_plain_env):
+    """Test that an air brakes controller using the recommended controller(context) API works.
 
-    def recording_controller(  # pylint: disable=unused-argument
-        time, sampling_rate, state, state_history, observed_variables, air_brakes
-    ):
-        calls["count"] += 1
-        calls["sampling_rates"].add(sampling_rate)
-        # state_history rows are time-prefixed: exactly one longer than state
-        if len(state_history[-1]) != len(state) + 1:
-            calls["row_len_matches"] = False
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Calisto rocket without air brakes
+    example_plain_env : rocketpy.Environment
+        Environment object for the simulation
+    """
+
+    def controller_function(context):
+        time = context.time
+        sampling_rate = context.sampling_rate
+        state = context.state
+        previous_state = context.previous_state
+        controls = context.controls
+        environment = context.environment
+
+        altitude_agl = context.height_agl
+        altitude_asl = state.z
+        vx, vy, vz = state.vx, state.vy, state.vz
+
+        wind_x = environment.wind_velocity_x(altitude_asl)
+        wind_y = environment.wind_velocity_y(altitude_asl)
+        free_stream_speed = ((wind_x - vx) ** 2 + (wind_y - vy) ** 2 + vz**2) ** 0.5
+        mach_number = free_stream_speed / environment.speed_of_sound(altitude_asl)
+
+        if time < 3.9:
+            return None
+
+        air_brakes = controls["AirBrakes"]
+        level = air_brakes.deployment_level
+        previous_vz = previous_state.vz if previous_state is not None else vz
+        if altitude_agl < 1500:
+            air_brakes.deployment_level = 0
+        else:
+            new_level = level + 0.1 * vz + 0.01 * previous_vz**2
+            max_change = 0.2 / sampling_rate
+            air_brakes.deployment_level = max(
+                level - max_change, min(level + max_change, new_level)
+            )
+
+        context.record(mach_number=mach_number)
 
     calisto_robust.parachutes = []
     calisto_robust.add_air_brakes(
         drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
-        controller_function=recording_controller,
-        sampling_rate=None,  # continuous
+        controller_function=controller_function,
+        sampling_rate=10,
         clamp=True,
     )
+
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+    )
+
+    assert flight.t_final > 0
+    assert flight.apogee > 0
+    # the returned dict is recorded, from burnout on
+    mach = flight.records["AirBrakes Controller"].mach_number
+    assert mach[0][0] == pytest.approx(3.9, abs=0.1)
+    assert max(flight.solution.controls.air_brakes.deployment_level[:, 1]) > 0
+
+
+def test_the_deprecated_stability_plot_saves_one_file_per_plot(
+    flight_calisto_robust, tmp_path
+):
+    """The old plot is now three, and each one is saved to a file of its own
+    instead of over the one before."""
+    with pytest.warns(DeprecationWarning, match="stability_and_control_data"):
+        flight_calisto_robust.plots.stability_and_control_data(
+            filename=str(tmp_path / "stability.png")
+        )
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "stability_dynamics.png",
+        "stability_frequency.png",
+        "stability_margin.png",
+    ]
+
+
+def test_dynamic_stability_prints_no_number_where_there_is_no_oscillation(
+    flight_calisto_robust, flight_3dof_no_weathercock, capsys
+):
+    """A point mass rocket has no attitude to oscillate, so its natural
+    frequency and damping ratio are not printed as zeros."""
+    flight_calisto_robust.prints.dynamic_stability()
+    with_attitude = capsys.readouterr().out
+    flight_3dof_no_weathercock.prints.dynamic_stability()
+    point_mass = capsys.readouterr().out
+
+    assert "N/A" not in with_attitude
+    assert with_attitude.count(" Hz, damping ratio = ") == 4
+    assert point_mass.count("natural frequency = N/A, damping ratio = N/A") == 4
+    assert "0.00 Hz, damping" not in point_mass
+
+
+def test_air_brakes_without_a_sampling_rate_run_at_every_step(
+    calisto_robust, example_plain_env
+):
+    """Air brakes added with ``sampling_rate=None``, as v1.13 allowed, are
+    deprecated and still have their controller called at every solver step."""
+    times = []
+
+    def recording_controller(context):
+        times.append(context.time)
+        context.controls.air_brakes.deployment_level = 0.5
+
+    calisto_robust.parachutes = []
+    with pytest.warns(DeprecationWarning, match="sampling_rate=None"):
+        calisto_robust.add_air_brakes(
+            drag_coefficient_curve="data/rockets/calisto/air_brakes_cd.csv",
+            controller_function=recording_controller,
+            sampling_rate=None,
+            clamp=True,
+        )
 
     flight = Flight(
         rocket=calisto_robust,
@@ -928,11 +1336,9 @@ def test_continuous_controller_invoked_every_step(calisto_robust, example_plain_
 
     assert flight.t_final > 0
     # Called many times (once per solver step), far more than any fixed rate
-    assert calls["count"] > 50
-    # The controller always saw sampling_rate=None (continuous)
-    assert calls["sampling_rates"] == {None}
-    # And time-prefixed rows, consistent with the discrete controller path
-    assert calls["row_len_matches"]
+    assert len(times) > 50
+    # The brakes were opened, so the flight saw what the controller wrote
+    assert flight.controls.air_brakes.deployment_level(flight.t_final) == 0.5
 
 
 def test_discrete_controller_invoked_once_per_node(calisto_robust, example_plain_env):
@@ -945,10 +1351,8 @@ def test_discrete_controller_invoked_once_per_node(calisto_robust, example_plain
     """
     times = []
 
-    def recording_controller(  # pylint: disable=unused-argument
-        time, sampling_rate, state, state_history, observed_variables, air_brakes
-    ):
-        times.append(time)
+    def recording_controller(context):
+        times.append(context.time)
 
     calisto_robust.parachutes = []
     calisto_robust.add_air_brakes(

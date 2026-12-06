@@ -1,34 +1,15 @@
-from inspect import Parameter, signature
+import warnings
+from inspect import signature
 from numbers import Real
 
 import numpy as np
 
 from rocketpy.tools import from_hex_decode, to_hex_encode
 
-from ..mathutils.function import Function
+from ..mathutils.function import Function, funcify_method
 from ..prints.parachute_prints import _ParachutePrints
-
-
-def _is_a_height_trigger(trigger):
-    """Whether ``trigger`` is a number this class will read as a height.
-
-    ``numbers.Real`` rather than ``(int, float)`` so that NumPy scalars are
-    accepted: ``numpy.float64`` happens to subclass ``float``, but
-    ``numpy.int64`` and ``numpy.float32`` subclass neither and were refused
-    even though every arithmetic use of them here works.
-
-    What that spelling leaves out is what should be left out. ``numpy.bool_``
-    and the complex types are not ``Real``, so they still fall through to the
-    error. ``bool`` is excluded by hand because it *is* an ``int``, and ``True``
-    would otherwise be taken as a height of one metre.
-
-    This is the single definition of the numeric boundary. The height form and
-    the delay of a ``("time", t_deploy)`` trigger both use it, and
-    ``StochasticParachute`` validates the same triggers before a ``Parachute``
-    is ever built and calls this rather than restating it, because the two
-    spellings drifted apart once already.
-    """
-    return isinstance(trigger, Real) and not isinstance(trigger, bool)
+from ..simulation.events.event import PRESETS, Event
+from ..simulation.helpers.dynamics import PARACHUTE_DYNAMICS
 
 
 class Parachute:
@@ -47,30 +28,21 @@ class Parachute:
         This parameter defines the trigger condition for the parachute ejection
         system. It can be one of the following:
 
-        - A callable function that can take 3, 4, or 5 arguments:
+        - A callable function ``trigger(context)`` that returns ``True`` if the
+          parachute ejection system should be triggered and ``False``
+          otherwise. The parachute is wrapped in an :class:`rocketpy.Event`,
+          so ``context`` holds the same values as any event trigger receives,
+          including ``context.state``, ``context.pressure``,
+          ``context.height_agl``, ``context.sensors``, ``context.time``,
+          ``context.rocket`` and ``context.environment``.
+          See :ref:`triggerdetails` for how to write a trigger and the values
+          it can read. The function is called according to the specified
+          sampling rate.
 
-          **3 arguments**:
-            1. Freestream pressure in pascals.
-            2. Height in meters above ground level.
-            3. The state vector: ``[x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]``
-
-          **4 arguments** (sensors OR acceleration):
-            1. Freestream pressure in pascals.
-            2. Height in meters above ground level.
-            3. The state vector.
-            4. Either:
-               - ``sensors``: List of sensor objects attached to the rocket, OR
-               - ``u_dot``: State derivative including accelerations at indices [3:6]
-
-          **5 arguments** (sensors AND acceleration):
-            1. Freestream pressure in pascals.
-            2. Height in meters above ground level.
-            3. The state vector.
-            4. ``sensors``: List of sensor objects.
-            5. ``u_dot``: State derivative with accelerations ``[vx, vy, vz, ax, ay, az, ...]``
-
-          The function should return ``True`` to trigger deployment, ``False`` otherwise.
-          The function will be called according to the specified sampling rate.
+          .. deprecated:: 1.13
+              Defining the trigger with positional arguments
+              ``(p, h, y[, sensors][, u_dot])`` is deprecated and emits a
+              ``DeprecationWarning``; use ``trigger(context)`` instead.
 
         - A float value, representing an absolute height in meters. In this
           case, the parachute will be ejected when the rocket reaches this height
@@ -81,20 +53,20 @@ class Parachute:
 
         - A tuple ``("time", t_deploy)`` where ``t_deploy`` is the flight time
           in seconds at or after which the parachute triggers (from ``t = 0``
-          at flight start). Useful for fixed delay charges that start at
-          ignition/launch. For a motor delay charge that starts at burnout,
-          pass ``("time", motor.burn_out_time + delay)``.
+          at flight start). It must be positive and fall after both rail
+          buttons leave the rail, or ``Flight`` raises. Useful for fixed delay charges that
+          start at ignition/launch. For a motor delay charge that starts at
+          burnout, pass ``("time", motor.burn_out_time + delay)``.
 
 
     Parachute.triggerfunc : function
         Trigger function created from the trigger used to evaluate the trigger
-        condition for the parachute ejection system. It is a callable function
-        that takes five arguments: Freestream pressure in Pa, Height above
-        ground level in meters, the state vector, sensors list, and u_dot.
-        Returns ``True`` if the parachute ejection system should be triggered
-        and ``False`` otherwise.
+        condition for the parachute ejection system. It is a callable that
+        receives the event ``context`` (pressure, height above ground level,
+        state vector, sensors, etc.) and returns ``True`` if the parachute
+        ejection system should be triggered and ``False`` otherwise.
 
-        .. note::
+        .. note:
 
             The function will be called according to the sampling rate specified.
 
@@ -104,32 +76,29 @@ class Parachute:
         Time, in seconds, between the parachute ejection system is triggered
         and the parachute is fully opened.
     Parachute.noise : tuple, list
-        List in the format (mean, standard deviation, time-correlation).
-        The values are used to add noise to the pressure signal which is passed
-        to the trigger function. Default value is (0, 0, 0). Units are in Pa.
+        Deprecated, will be removed in v1.16. The
+        ``(mean, standard deviation, time-correlation)`` values, in Pa, of
+        the noise added to the pressure the trigger is given. Use a Sensor
+        with built-in noise instead.
     Parachute.noise_bias : float
-        Mean value of the noise added to the pressure signal, which is
-        passed to the trigger function. Unit is in Pa.
+        Deprecated. First value of ``noise``, in Pa.
     Parachute.noise_deviation : float
-        Standard deviation of the noise added to the pressure signal,
-        which is passed to the trigger function. Unit is in Pa.
+        Deprecated. Second value of ``noise``, in Pa.
     Parachute.noise_corr : tuple, list
-        Tuple with the correlation between noise and time.
-    Parachute.noise_signal : list of tuple
-        List of (t, noise signal) corresponding to signal passed to
-        trigger function. Completed after running a simulation.
-    Parachute.noisy_pressure_signal : list of tuple
-        List of (t, noisy pressure signal) that is passed to the
-        trigger function. Completed after running a simulation.
-    Parachute.clean_pressure_signal : list of tuple
-        List of (t, clean pressure signal) corresponding to signal passed to
-        trigger function. Completed after running a simulation.
+        Deprecated. Correlation pair computed from the third value of
+        ``noise``.
+    Parachute.noise_signal : list
+        Deprecated. Always empty, since the noise is no longer recorded.
+    Parachute.noisy_pressure_signal : list
+        Deprecated. Always empty, since no pressure signal is recorded.
+    Parachute.clean_pressure_signal : list
+        Deprecated. Always empty, since no pressure signal is recorded.
     Parachute.noise_signal_function : Function
-        Function of noiseSignal.
+        Deprecated. Function of ``noise_signal``.
     Parachute.noisy_pressure_signal_function : Function
-        Function of noisy_pressure_signal.
+        Deprecated. Function of ``noisy_pressure_signal``.
     Parachute.clean_pressure_signal_function : Function
-        Function of clean_pressure_signal.
+        Deprecated. Function of ``clean_pressure_signal``.
     Parachute.drag_coefficient : float
         Drag coefficient of the inflated canopy shape, used only when
         ``radius`` is not provided to estimate the parachute radius from
@@ -166,7 +135,6 @@ class Parachute:
         height=None,
         porosity=0.0432,
         drag_coefficient=1.4,
-        seed=None,
     ):
         """Initializes Parachute class.
 
@@ -182,33 +150,32 @@ class Parachute:
             Defines the trigger condition for the parachute ejection system. It
             can be one of the following:
 
-            - A callable function that takes three arguments: \
-
-                1. Freestream pressure in pascals.
-                2. Height in meters above ground level.
-                3. The state vector of the simulation, which is defined as: \
-
-                    .. code-block:: python
-
-                        u = [x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]
-
-                .. note::
-
-                    The function should return ``True`` if the parachute \
-                    ejection system should be triggered and ``False`` otherwise.
-            - A float value, representing an absolute height in meters. In this \
-                case, the parachute will be ejected when the rocket reaches this \
-                height above ground level.
-            - The string "apogee" which triggers the parachute at apogee, i.e., \
-                when the rocket reaches its highest point and starts descending.
-            - A tuple ``("time", t_deploy)`` that triggers when flight time \
-                ``t >= t_deploy`` (seconds from flight start). For a delay \
-                charge referenced to motor burnout, use \
-                ``("time", motor.burn_out_time + delay)``.
-
-            .. note::
-
-                The function will be called according to the sampling rate specified.
+            - A float value, representing an absolute height in meters. In this
+              case, the parachute will be ejected when the rocket reaches this
+              height above ground level while descending.
+            - The string "apogee" which triggers the parachute at apogee, i.e.,
+              when the rocket reaches its highest point and starts descending.
+            - A tuple ``("time", t_deploy)`` that triggers when flight time
+              ``t >= t_deploy`` (seconds from flight start). It must be
+              positive and after both rail buttons leave the rail, or
+              ``Flight`` raises. For a
+              delay charge referenced to motor burnout, use
+              ``("time", motor.burn_out_time + delay)``.
+            - A callable function ``trigger(context)`` that returns ``True``
+              when the parachute ejection system should be triggered and
+              ``False`` otherwise. ``context`` holds the simulation values
+              at the moment of the check, read as
+              ``context.pressure`` (Pa), ``context.height_agl`` (m),
+              ``context.state.vz`` (m/s), ``context.previous_state`` and so on.
+              See :ref:`triggerdetails` for how to write a trigger and the
+              values it can read.
+              The legacy form ``trigger(p, h, y[, sensors][, u_dot])``,
+              taking the freestream pressure in Pa, the height above ground
+              level in m, the state vector and optionally the sensors and the
+              state derivative, still works but is deprecated. With four
+              arguments, a fourth one named ``u_dot``, ``udot``, ``acc`` or
+              ``acceleration`` receives the state derivative instead of the
+              sensors.
         sampling_rate : float
             Sampling rate in which the parachute trigger will be checked at.
             It is used to simulate the refresh rate of onboard sensors such
@@ -219,10 +186,20 @@ class Parachute:
             consider the rocket as flying without a parachute. Default value
             is 0. Must be given in seconds.
         noise : tuple, list, optional
-            List in the format (mean, standard deviation, time-correlation).
-            The values are used to add noise to the pressure signal which is
-            passed to the trigger function. Default value is ``(0, 0, 0)``.
-            Units are in Pa.
+            Deprecated, will be removed in v1.16. A list in the format
+            (mean, standard deviation, time-correlation), in Pa. The values
+            are used to add noise to the pressure passed to a trigger written
+            as ``trigger(p, h, y)``, and to the height, worked out from that
+            pressure, that such a trigger and a trigger given as a height
+            use. A trigger written as ``trigger(context)`` reads the pressure
+            and height without noise. A warning is raised if any of the three
+            values is not zero. To trigger a parachute from a measurement with
+            noise, add a Sensor such as a :class:`rocketpy.Barometer` to the
+            rocket and read it inside the trigger function. The noise is
+            reproducible only through the seed a ``MonteCarlo`` run records,
+            or with ``from_dict`` on a dict that carries one;
+            ``numpy.random.seed`` does not affect it. Default value is
+            ``(0, 0, 0)``.
         radius : float, optional
             Length of the non-unique semi-axis (radius) of the inflated
             hemispheroid parachute. If not provided, it is estimated from
@@ -251,12 +228,6 @@ class Parachute:
             - **1.5** — extended-skirt canopy
 
             Has no effect when ``radius`` is explicitly provided.
-        seed : int, array_like, SeedSequence, BitGenerator, Generator or None, optional
-            Seed for the per-instance NumPy Generator used by pressure noise.
-            A fixed seed makes the noise reproducible and independent of the
-            process-global NumPy RNG (and therefore usable under Monte Carlo).
-            ``None`` keeps the noise random but still drawn from this instance's
-            generator. Default is ``None``.
         """
 
         # Save arguments as attributes
@@ -269,22 +240,36 @@ class Parachute:
         self.drag_coefficient = drag_coefficient
         self.porosity = porosity
 
-        # Per-instance RNG: pressure noise must not draw from the process-global
-        # NumPy RNG, or Monte Carlo cannot reproduce deployment (see #1091).
-        self._seed = seed
-        self._rng = np.random.default_rng(seed)
-
         # Initialize derived attributes
         self.radius = self.__resolve_radius(radius, cd_s, drag_coefficient)
-        self.height = self.__resolve_height(height, self.radius)
-        self.added_mass_coefficient = self.__compute_added_mass_coefficient(
-            self.porosity
+        self.height = height or self.radius
+        self.added_mass_coefficient = 1.068 * (
+            1 - 1.465 * porosity - 0.25975 * porosity**2 + 1.2626 * porosity**3
         )
         self.__init_noise(noise)
         self.__evaluate_trigger_function(trigger)
+        self.event = self.to_event()
 
         # Prints and plots
         self.prints = _ParachutePrints(self)
+
+    def _copy_for_flight(self):
+        """Copy the configuration with fresh pressure histories and event callbacks."""
+        parachute = type(self)(
+            name=self.name,
+            cd_s=self.cd_s,
+            trigger=self.trigger,
+            sampling_rate=self.sampling_rate,
+            lag=self.lag,
+            noise=self.noise,
+            radius=self.radius,
+            height=self.height,
+            porosity=self.porosity,
+            drag_coefficient=self.drag_coefficient,
+        )
+        if self._seed is not None:
+            parachute._set_noise_seed(self._seed)
+        return parachute
 
     def __resolve_radius(self, radius, cd_s, drag_coefficient):
         """Resolves parachute radius from input or aerodynamic relation."""
@@ -294,16 +279,6 @@ class Parachute:
         # cd_s = Cd * S = Cd * pi * R^2  =>  R = sqrt(cd_s / (Cd * pi))
         return np.sqrt(cd_s / (drag_coefficient * np.pi))
 
-    def __resolve_height(self, height, radius):
-        """Resolves parachute height defaulting to radius when not provided."""
-        return height or radius
-
-    def __compute_added_mass_coefficient(self, porosity):
-        """Computes the added-mass coefficient from canopy porosity."""
-        return 1.068 * (
-            1 - 1.465 * porosity - 0.25975 * porosity**2 + 1.2626 * porosity**3
-        )
-
     def __init_noise(self, noise):
         """Initializes all noise-related attributes.
 
@@ -312,168 +287,269 @@ class Parachute:
         noise : tuple, list
             List in the format (mean, standard deviation, time-correlation).
         """
-        self.noise_signal = [[-1e-6, self._rng.normal(noise[0], noise[1])]]
+        if noise[0] != 0 or noise[1] != 0 or noise[2] != 0:
+            warnings.warn(
+                "The `noise` parameter on Parachute is deprecated and will be "
+                "removed in v1.16. Use a Sensor (e.g. a Barometer) with "
+                "built-in noise instead, and read the noisy measurement via "
+                "`context.sensors` in your trigger function.",
+                # FutureWarning, not DeprecationWarning: Python hides the
+                # latter unless it points at the user's own script, which it
+                # does not when the parachute comes from Rocket.add_parachute.
+                FutureWarning,
+                stacklevel=3,
+            )
+        # The three signals are no longer recorded. They are kept, empty, so
+        # that code reading them keeps working until v1.16.
+        self.noise_signal = []
         self.noisy_pressure_signal = []
         self.clean_pressure_signal = []
         self.noise_bias = noise[0]
         self.noise_deviation = noise[1]
         self.noise_corr = (noise[2], (1 - noise[2] ** 2) ** 0.5)
-        self.clean_pressure_signal_function = Function(0)
-        self.noisy_pressure_signal_function = Function(0)
-        self.noise_signal_function = Function(0)
+        self._has_noise = any(noise)
+        # A generator of the parachute's own, so numpy's global one is not moved
+        # and a Monte Carlo run can reproduce the deployment (see #1091)
+        self._seed = None
+        self._rng = np.random.default_rng()
+        self._last_noise = self._rng.normal(noise[0], noise[1])
+
+    def _set_noise_seed(self, seed):
+        """Reseeds the noise and redraws its first sample, before any Flight.
+        Used by ``StochasticParachute`` and ``from_dict``."""
+        self._seed = seed
+        self._rng = np.random.default_rng(seed)
+        self._last_noise = self._rng.normal(self.noise_bias, self.noise_deviation)
+
+    def _noisy_pressure_and_height(self, context):
+        """Return the pressure, in Pa, with the deprecated ``noise`` added, and
+        the height above ground level, in m, worked out from that pressure."""
         alpha, beta = self.noise_corr
-        if noise == (0, 0, 0):
-            self.noise_function = lambda: 0.0
-        else:
-            self.noise_function = lambda: (
-                alpha * self.noise_signal[-1][1]
-                + beta * self._rng.normal(noise[0], noise[1])
+        self._last_noise = alpha * self._last_noise + beta * self._rng.normal(
+            self.noise_bias, self.noise_deviation
+        )
+        pressure = context.pressure + self._last_noise
+        environment = context["environment"]
+        height = environment.barometric_height.get_value_opt(pressure)
+        return pressure, height - environment.elevation
+
+    def __evaluate_trigger_function(self, trigger):
+        """Sets triggerfunc and _trigger_is_positional based on trigger type."""
+        # Case 1: The parachute is deployed by a custom function
+        if callable(trigger):
+            sig = signature(trigger)
+            parameters = list(sig.parameters.values())
+            positional_param_count = sum(
+                parameter.kind
+                in (
+                    parameter.POSITIONAL_ONLY,
+                    parameter.POSITIONAL_OR_KEYWORD,
+                )
+                for parameter in parameters
+            )
+            accepts_var_positional = any(
+                parameter.kind == parameter.VAR_POSITIONAL for parameter in parameters
             )
 
-    def __evaluate_trigger_function(self, trigger):  # pylint: disable=too-many-statements
-        """This is used to set the triggerfunc attribute that will be used to
-        interact with the Flight class.
-
-        Notes
-        -----
-        The resulting triggerfunc always has signature (p, h, y, sensors, u_dot)
-        so Flight can pass both sensors and u_dot when needed.
-        """
-        # pylint: disable=function-redefined
-        self._trigger_falling_only = False
-        self._trigger_needs_height = True
-        # Flight overwrites this with the current flight time before every
-        # trigger evaluation. Declared here so a ("time", t_deploy) trigger has
-        # something defined to read when it is called outside a Flight.
-        self._eval_time = None
-
-        # Helper to wrap any callable to the internal (p, h, y, sensors, u_dot) API
-        def _make_wrapper(fn):
-            sig = signature(fn)
-            params = list(sig.parameters.keys())
-            has_var_positional = any(
-                param.kind is Parameter.VAR_POSITIONAL
-                for param in sig.parameters.values()
-            )
-
-            # detect if user function expects acceleration-like argument
-            expects_udot = any(
-                name.lower() in ("u_dot", "udot", "acc", "acceleration")
-                for name in params[3:]
-            )
-
-            def wrapper(p, h, y, sensors, u_dot):
-                # Support 3, 4, and 5-arg user functions
-                num_params = len(sig.parameters)
-                if num_params == 3:
-                    return fn(p, h, y)
-                if num_params == 4:
-                    # Check which 4th arg to pass
-                    fourth_param = params[3].lower()
-                    if fourth_param in ("u_dot", "udot", "acc", "acceleration"):
-                        return fn(p, h, y, u_dot)
-                    else:
-                        return fn(p, h, y, sensors)
-                if num_params >= 5:
-                    # Pass both sensors and u_dot
-                    return fn(p, h, y, sensors, u_dot)
-                if has_var_positional:
-                    # Variadic triggers (e.g. ``lambda *args: ...``) accept any
-                    # number of positional arguments. Preserve the pre-1.13
-                    # behaviour of calling them with (pressure, height, state,
-                    # sensors).
-                    return fn(p, h, y, sensors)
-                # If function signature is not supported, raise an error
-                raise TypeError(
-                    f"Trigger function '{fn.__name__}' has unsupported signature: "
-                    f"expected 3, 4, or 5+ arguments, got {num_params}. "
-                    "Please check the function definition."
+            if positional_param_count >= 3 or accepts_var_positional:
+                # Legacy positional-style trigger: (p, h, y[, sensors][, u_dot])
+                warnings.warn(
+                    "Positional-argument parachute triggers (e.g. `trigger(p, h, y)`) "
+                    "are deprecated and will be removed in v1.16. Define the trigger "
+                    "as `trigger(context)` and read values such as "
+                    "`context.pressure`, `context.height_agl`, `context.state` "
+                    "and `context.state_dot`. See the Event documentation for "
+                    "the full list of available values.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                self.triggerfunc = self.__legacy_triggerfunc(
+                    trigger, parameters, positional_param_count, accepts_var_positional
+                )
+                self._trigger_is_positional = True
+                return
+            elif positional_param_count == 1:
+                # trigger(context): already has the shape an Event calls.
+                triggerfunc = trigger
+                self._trigger_is_positional = False
+            else:
+                raise ValueError(
+                    f"Unable to set the trigger function for parachute '{self.name}'. "
+                    "A trigger function must take the event context as its single "
+                    "argument, like `def trigger(context): ...`."
                 )
 
-            # attach metadata so Flight can decide whether to compute u_dot
-            wrapper._expects_udot = expects_udot
-            return wrapper
-
-        # Callable provided by user
-        if callable(trigger):
-            self.triggerfunc = _make_wrapper(trigger)
-            return
-
-        # Numeric altitude trigger
-        if _is_a_height_trigger(trigger):
-            self._trigger_falling_only = True
-
-            def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
-                # p = pressure considering parachute noise signal
-                # h = height above ground level considering parachute noise signal
-                # y = [x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3]
-                return y[5] < 0 and h < trigger
-
-            triggerfunc._expects_udot = False
             self.triggerfunc = triggerfunc
-            return
 
-        # Special case: "apogee"
-        if isinstance(trigger, str) and trigger.lower() == "apogee":
-            self._trigger_falling_only = True
-            self._trigger_needs_height = False
+        # Case 2: The parachute is deployed at a given height. Real accepts NumPy
+        # numbers; bool is an int but not a height
+        elif isinstance(trigger, Real) and not isinstance(trigger, bool):
 
-            def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
-                return y[5] < 0
+            def triggerfunc(context):
+                if context["canonical_state"][5] >= 0:
+                    return False
+                if self._has_noise:
+                    return self._noisy_pressure_and_height(context)[1] < trigger
+                return context["height_agl"] < trigger
 
-            triggerfunc._expects_udot = False
             self.triggerfunc = triggerfunc
-            return
+            self._trigger_is_positional = False
 
-        # Fixed-time trigger: ("time", t_deploy) [seconds from flight start]
-        if (
+        # Case 3: The parachute is deployed at apogee
+        elif isinstance(trigger, str) and trigger.lower() == "apogee":
+            # The same condition an Event with trigger="apogee" uses. It holds
+            # from the apogee on; the parachute's event fires only once
+            self.triggerfunc = PRESETS["apogee"]
+            self._trigger_is_positional = False
+
+        # Case 4: The parachute is deployed at a fixed flight time
+        elif (
             isinstance(trigger, (tuple, list))
             and len(trigger) == 2
             and isinstance(trigger[0], str)
             and trigger[0].lower() == "time"
         ):
-            # Same numeric boundary as a height, so the two forms cannot
-            # disagree about what counts as a number. Notably this refuses a
-            # string delay rather than quietly coercing it: float("3.0") would
-            # otherwise make ("time", "3.0") work by accident.
-            if not _is_a_height_trigger(trigger[1]):
+            # A number, as for a height. A string delay is refused, not converted.
+            if not isinstance(trigger[1], Real) or isinstance(trigger[1], bool):
                 raise ValueError(
                     f"Unable to set the trigger function for parachute '{self.name}'. "
-                    + "Time trigger delay must be a non-negative number of seconds, "
+                    + "Time trigger delay must be a positive number of seconds, "
                     + f"got {trigger[1]!r}."
                 )
             t_deploy = float(trigger[1])
-            if t_deploy < 0:
+            if t_deploy <= 0:
                 raise ValueError(
                     f"Unable to set the trigger function for parachute '{self.name}'. "
-                    + "Time trigger delay must be non-negative, "
+                    + "Time trigger delay must be positive, "
                     + f"got {t_deploy}."
                 )
 
-            # Delay charges fire on ascent; height is unused.
-            self._trigger_falling_only = False
-            self._trigger_needs_height = False
+            def triggerfunc(context):
+                return context["time"] >= t_deploy
+
+            self.triggerfunc = triggerfunc
+            self._trigger_is_positional = False
+
+        # Case 5: Invalid trigger input
+        else:
+            raise ValueError(
+                f"Unable to set the trigger function for parachute '{self.name}'. "
+                + "Trigger must be a callable, a float value, the string 'apogee', "
+                + "or a tuple ('time', t_deploy). "
+                + "See the Parachute class documentation for more information."
+            )
+
+    @staticmethod
+    def __legacy_triggerfunc(
+        trigger, parameters, positional_param_count, accepts_var_positional
+    ):
+        """Wrap a deprecated positional trigger as ``(p, h, y, sensors, u_dot)``.
+
+        A trigger with four arguments gets the state derivative instead of the
+        sensors when its fourth argument is named like an acceleration.
+        """
+        names = [parameter.name.lower() for parameter in parameters]
+        acceleration_names = ("u_dot", "udot", "acc", "acceleration")
+        if accepts_var_positional:
 
             def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
-                # Flight sets ``self._eval_time`` immediately before each call.
-                # It is None only when the trigger is called outside a Flight,
-                # which cannot deploy anything, so refuse rather than guess.
-                t = self._eval_time
-                if t is None:
-                    return False
-                return t >= t_deploy
+                return trigger(p, h, y, sensors)
 
-            triggerfunc._expects_udot = False
-            self.triggerfunc = triggerfunc
-            return
+            expects_udot = False
+        elif positional_param_count == 3:
 
-        # If we reach this point, the trigger is invalid
-        raise ValueError(
-            f"Unable to set the trigger function for parachute '{self.name}'. "
-            + "Trigger must be a callable, a float value, the string 'apogee', "
-            + "or a tuple ('time', t_deploy). "
-            + "See the Parachute class documentation for more information."
+            def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
+                return trigger(p, h, y)
+
+            expects_udot = False
+        elif positional_param_count == 4 and names[3] in acceleration_names:
+
+            def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
+                return trigger(p, h, y, u_dot)
+
+            expects_udot = True
+        elif positional_param_count == 4:
+
+            def triggerfunc(p, h, y, sensors, u_dot):  # pylint: disable=unused-argument
+                return trigger(p, h, y, sensors)
+
+            expects_udot = False
+        else:
+
+            def triggerfunc(p, h, y, sensors, u_dot):
+                return trigger(p, h, y, sensors, u_dot)
+
+            expects_udot = True
+        # Read by the event, so the derivative is worked out only when needed
+        triggerfunc._expects_udot = expects_udot
+        return triggerfunc
+
+    def to_event(self):
+        """Create an Event wrapper for this parachute trigger/callback pair.
+
+        Returns
+        -------
+        Event
+            Event object that encapsulates parachute trigger evaluation and
+            deployment phase transitions.
+        """
+
+        if self._trigger_is_positional:
+
+            def trigger_event_wrapper(context):
+                if self._has_noise:
+                    pressure, height = self._noisy_pressure_and_height(context)
+                else:
+                    pressure, height = context.pressure, context["height_agl"]
+                u_dot = (
+                    context["canonical_state_dot"]
+                    if self.triggerfunc._expects_udot
+                    else None
+                )
+                return self.triggerfunc(
+                    pressure,
+                    height,
+                    context["canonical_state"],
+                    [sensor for sensor, _ in context["sensors"].values()],
+                    u_dot,
+                )
+        else:
+            trigger_event_wrapper = self.triggerfunc
+
+        def trigger_callback(context):
+            # The flight notes the deployment in its parachute_events when it
+            # applies this command
+            context["event"].commands.set_dynamics(PARACHUTE_DYNAMICS, parachute=self)
+            context["event"].commands.start_flight_phase(
+                f"{self.name}_parachute_descent",
+                lag=self.lag,
+            )
+
+        return Event(
+            trigger=trigger_event_wrapper,
+            callback=trigger_callback,
+            name=f"{self.name} Parachute Deployment",
+            sampling_rate=self.sampling_rate,
+            trigger_only_once=True,
+            time_overshootable=True,
+            priority=2,
         )
+
+    def _reset_signals(self):
+        """Resets the noise, clean pressure signal and noisy pressure signal
+        attributes to their initial state. This is used when running multiple
+        simulations with the same parachute object.
+        """
+        self._last_noise = self._rng.normal(self.noise_bias, self.noise_deviation)
+        self.noise_signal = []
+        self.noisy_pressure_signal = []
+        self.clean_pressure_signal = []
+        try:
+            del self.noise_signal_function
+            del self.clean_pressure_signal_function
+            del self.noisy_pressure_signal_function
+        except AttributeError:
+            pass
 
     def __str__(self):
         """Returns a string representation of the Parachute class.
@@ -491,6 +567,36 @@ class Parachute:
             f"<Parachute {self.name} "
             + f"(cd_s = {self.cd_s:.4f} m2, trigger = {self.trigger})>"
         )
+
+    @funcify_method("Time (s)", "Pressure Noise (Pa)", "linear", "constant")
+    def noise_signal_function(self):
+        warnings.warn(
+            "noise_signal_function is deprecated and will be removed in v1.16. "
+            "Use a Sensor with built-in noise instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.noise_signal
+
+    @funcify_method("Time (s)", "Pressure - Without Noise (Pa)", "linear", "constant")
+    def clean_pressure_signal_function(self):
+        warnings.warn(
+            "clean_pressure_signal_function is deprecated and will be removed "
+            "in v1.16. Use a Sensor with built-in noise instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return Function(self.clean_pressure_signal)
+
+    @funcify_method("Time (s)", "Pressure - With Noise (Pa)", "linear", "constant")
+    def noisy_pressure_signal_function(self):
+        warnings.warn(
+            "noisy_pressure_signal_function is deprecated and will be removed "
+            "in v1.16. Use a Sensor with built-in noise instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.clean_pressure_signal_function + self.noise_signal_function
 
     def info(self):
         """Prints information about the Parachute class."""
@@ -525,16 +631,6 @@ class Parachute:
             "seed": self._seed,
         }
 
-        if kwargs.get("include_outputs", False):
-            data["noise_signal"] = self.noise_signal
-            data["noise_function"] = (
-                to_hex_encode(self.noise_function)
-                if allow_pickle
-                else self.noise_function.__name__
-            )
-            data["noisy_pressure_signal"] = self.noisy_pressure_signal
-            data["clean_pressure_signal"] = self.clean_pressure_signal
-
         return data
 
     @classmethod
@@ -552,12 +648,14 @@ class Parachute:
             trigger=trigger,
             sampling_rate=data["sampling_rate"],
             lag=data["lag"],
-            noise=data["noise"],
+            noise=data.get("noise", (0, 0, 0)),
             radius=data.get("radius", None),
             drag_coefficient=data.get("drag_coefficient", 1.4),
             height=data.get("height", None),
             porosity=data.get("porosity", 0.0432),
-            seed=data.get("seed", None),
         )
+        # Dicts written before the seed was recorded have none.
+        if data.get("seed") is not None:
+            parachute._set_noise_seed(data["seed"])
 
         return parachute

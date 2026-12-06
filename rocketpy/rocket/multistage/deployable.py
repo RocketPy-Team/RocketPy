@@ -1,6 +1,7 @@
 """An inert body the vehicle carries and ejects in flight."""
 
 from rocketpy.rocket.multistage.separable_body import SeparableBody
+from rocketpy.simulation.events import Event
 
 
 class Deployable(SeparableBody):
@@ -35,8 +36,11 @@ class Deployable(SeparableBody):
     free_rocket : Rocket, PointMassRocket, optional
         Free-flight configuration after ejection. Mutually exclusive
         with add_surface().
-    ejection : Event, optional
-        When the deployable is released, e.g. Event(trigger="apogee").
+    ejection : rocketpy.Event, optional
+        When the deployable is released. Any Event works; the ready-made ones
+        in this package fire exactly, e.g. ``at_apogee()`` or
+        ``at_altitude(3000)``. The Event's callback runs at the ejection.
+        None: the deployable is never released.
     separation_delta_v : float, optional
         See SeparableBody.
     """
@@ -58,6 +62,11 @@ class Deployable(SeparableBody):
         self.position = position
         self.radius = radius
         self.free_rocket = free_rocket
+        if ejection is not None and not isinstance(ejection, Event):
+            raise TypeError(
+                f"Deployable '{name}': ejection must be a rocketpy Event or None, "
+                f"got {ejection!r}. For an ejection at apogee, use at_apogee()."
+            )
         self.ejection = ejection
         self.surfaces = []
 

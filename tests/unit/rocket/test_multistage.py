@@ -186,22 +186,35 @@ def test_add_surface_appends_surface_and_position(calisto_nose_cone):
     assert deployable.surfaces == [(calisto_nose_cone, 0.5)]
 
 
-def test_flight_rocket_mass_with_no_deployables_matches_the_stage(calisto):
+def test_flight_rocket_returns_the_original_for_a_single_stage(calisto):
+    """An unchanged configuration uses the complete stage rocket."""
     stage = Stage(name="stage_1", rocket=calisto)
     vehicle = MultiStageRocket(stages=[stage])
 
     flight_rocket = vehicle.flight_rocket(active_stages=(stage,))
 
-    assert flight_rocket.mass == pytest.approx(calisto.mass)
-    assert flight_rocket.center_of_mass_without_motor == pytest.approx(
-        calisto.center_of_mass_without_motor
-    )
+    assert flight_rocket is calisto
+
+
+@pytest.mark.parametrize("drag_attribute", ["power_on_drag", "power_off_drag"])
+def test_flight_rocket_applies_drag_overrides_to_a_single_stage(
+    calisto, drag_attribute
+):
+    """A stack drag override calls for a new configuration."""
+    stage = Stage(name="stage_1", rocket=calisto)
+    vehicle = MultiStageRocket(stages=[stage], **{f"stack_{drag_attribute}": 0.0})
+
+    composed = vehicle.flight_rocket(active_stages=(stage,))
+
+    assert composed is not calisto
+    np.testing.assert_allclose(getattr(composed, drag_attribute)(0.5), 0.0)
 
 
 def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
     """Composing a payload stack preserves the carrier's launch and recovery hardware."""
     calisto.set_rail_buttons(0.0818, -0.618, 45)
     original = calisto.add_parachute("recovery", 1.0, "apogee", noise=(0, 2, 0.1))
+    original._set_noise_seed(4)
     stage = Stage(name="carrier", rocket=calisto)
     vehicle = MultiStageRocket([stage])
     payload = vehicle.add_deployable(
@@ -223,6 +236,8 @@ def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
     assert recovery is not original
     assert recovery.trigger == original.trigger
     assert recovery.noise == original.noise
+    assert recovery._seed == original._seed
+    assert recovery.event is not original.event
     assert recovery.noise_signal is not original.noise_signal
 
 
@@ -290,11 +305,7 @@ def test_flight_rocket_after_separation_uses_only_the_remaining_stage():
 
     flight_rocket = vehicle.flight_rocket(active_stages=(sustainer,))
 
-    assert flight_rocket.mass == pytest.approx(sustainer.rocket.mass)
-    assert flight_rocket.center_of_mass_without_motor == pytest.approx(
-        sustainer.rocket.center_of_mass_without_motor
-    )
-    assert flight_rocket.motor is sustainer.rocket.motor
+    assert flight_rocket is sustainer.rocket
 
 
 def test_flight_rocket_combines_surfaces_of_every_active_stage(calisto_nose_cone):
@@ -310,15 +321,10 @@ def test_flight_rocket_combines_surfaces_of_every_active_stage(calisto_nose_cone
 
 
 def test_flight_rocket_populates_surfaces_cp_to_cdm(calisto, calisto_nose_cone):
-    # surfaces_cp_to_cdm is separate from center_of_pressure/stability -
-    # it's what Flight.u_dot_generalized looks up per surface to apply
-    # aerodynamic forces during a real 6DOF simulation. flight_rocket()
-    # copies surfaces directly (bypassing add_surfaces() to avoid
-    # double-transforming fin leading-edge positions), which must not
-    # skip populating this dict too.
+    """Composition builds the surface moment arms read by Flight."""
     stage = Stage(name="stage_1", rocket=calisto)
     stage.rocket.add_surfaces(calisto_nose_cone, 1.0)
-    vehicle = MultiStageRocket(stages=[stage])
+    vehicle = MultiStageRocket(stages=[stage], stack_power_off_drag=0.25)
 
     composed_rocket = vehicle.flight_rocket(active_stages=(stage,))
 
@@ -340,12 +346,56 @@ def test_draw_combines_surfaces_of_every_stage(calisto_nose_cone):
     assert vehicle.draw(filename=None) is None
 
 
+def test_flight_rocket_refuses_controllables_whose_names_clash_across_stages():
+    # flight_rocket() adds every stage's surfaces through Rocket.add_surfaces,
+    # so the stack gets the same checks as any Rocket: two air brakes with
+    # the same name would both read the controls "air_brakes.<control>".
+    booster, sustainer = _two_stage_vehicle()
+    for stage in (booster, sustainer):
+        stage.rocket.add_air_brakes(
+            drag_coefficient_curve=0.8,
+            controller_function=lambda *_args, **_kwargs: None,
+            sampling_rate=10,
+            reference_area=0.01,
+        )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="different names"):
+        vehicle.flight_rocket(active_stages=(booster, sustainer))
+
+
 def test_draw_raises_when_no_stage_has_aerodynamic_surfaces():
     booster, sustainer = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     with pytest.raises(ValueError):
         vehicle.draw(filename=None)
+
+
+@pytest.mark.parametrize("plane", ["xz", "yz", "pitch", "yaw"])
+def test_draw_accepts_the_planes_rocket_draw_accepts(calisto_robust, plane):
+    stage = Stage(name="only", rocket=calisto_robust)
+    vehicle = MultiStageRocket(stages=[stage])
+
+    assert vehicle.draw(plane=plane, filename=None) is None
+
+
+def test_draw_raises_for_an_unknown_plane(calisto_robust):
+    stage = Stage(name="only", rocket=calisto_robust)
+    vehicle = MultiStageRocket(stages=[stage])
+
+    with pytest.raises(ValueError, match="plane"):
+        vehicle.draw(plane="xy", filename=None)
+
+
+def test_draw_saves_a_single_file_for_an_axisymmetric_stack(calisto_robust, tmp_path):
+    stage = Stage(name="only", rocket=calisto_robust)
+    vehicle = MultiStageRocket(stages=[stage])
+    filename = tmp_path / "stack.png"
+
+    vehicle.draw(filename=str(filename))
+
+    assert [path.name for path in tmp_path.iterdir()] == ["stack.png"]
 
 
 def test_axial_extent_matches_hand_computed_bounds(calisto_robust):
@@ -944,17 +994,6 @@ def test_draw_generalizes_to_five_stages():
         for stage in stages
     )
     assert grains_positions == pytest.approx(expected)
-
-
-def test_rocket_plots_draw_can_return_axes_instead_of_showing(calisto_robust):
-    # MultiStageRocket.draw() needs to add stage/deployable markers onto
-    # the SAME axes Rocket.plots.draw() already builds, rather than a
-    # separate picture - this is the minimal, additive hook that makes
-    # that possible without changing draw()'s default behavior at all.
-    ax = calisto_robust.plots.draw(filename=None, return_axes=True)
-
-    assert ax is not None
-    assert ax.get_title() == "Rocket Representation"
 
 
 def test_stage_and_deployable_positions_matches_hand_computed_values():

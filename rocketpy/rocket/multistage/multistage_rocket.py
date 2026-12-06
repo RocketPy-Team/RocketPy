@@ -1,11 +1,13 @@
 """The launch vehicle that stacks stages and carries deployables."""
 
+import os
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Vector
+from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.plots.rocket_plots import _default_vis_args
 from rocketpy.rocket.aero_surface.fins.fins import Fins
@@ -92,12 +94,24 @@ class MultiStageRocket:
             ejection=ejection,
             separation_delta_v=separation_delta_v,
         )
-        if not self.stages:
-            raise ValueError("A deployable requires at least one carrier stage.")
-        stage_index = -1 if stage is None else self._index_of_stage(stage)
-        deployable.stage = self.stages[stage_index]
+        deployable.stage = self._carrying_stage(stage)
         self.deployables.append(deployable)
         return deployable
+
+    def _carrying_stage(self, stage):
+        """The Stage of this vehicle that ``stage`` names: a Stage, a stage
+        name, or None for the top stage.
+        """
+        if not self.stages:
+            raise ValueError("A deployable requires at least one carrier stage.")
+        if stage is None:
+            return self.stages[-1]
+        if isinstance(stage, str):
+            for candidate in self.stages:
+                if candidate.name == stage:
+                    return candidate
+            raise ValueError(f"No stage named {stage!r} in this MultiStageRocket.")
+        return self.stages[self._index_of_stage(stage)]
 
     def _index_of_stage(self, stage):
         """Index of ``stage`` within ``self.stages``, matched by name
@@ -112,11 +126,10 @@ class MultiStageRocket:
         name is safe since stage names are already required to be
         unique within one vehicle (they key Mission's own results).
         """
-        name = stage if isinstance(stage, str) else stage.name
         for index, candidate in enumerate(self.stages):
-            if candidate.name == name:
+            if candidate is stage or candidate.name == stage.name:
                 return index
-        raise ValueError(f"Stage {name!r} is not part of this MultiStageRocket.")
+        raise ValueError(f"Stage {stage.name!r} is not part of this MultiStageRocket.")
 
     def _stack_position_of(self, stage):
         """Axial offset to apply to ``stage``'s own coordinate system so
@@ -256,8 +269,11 @@ class MultiStageRocket:
             return 0.0
         return self._stack_position_of(stage)
 
-    def flight_rocket(self, active_stages, carried_deployables=()):
-        """Build the single-body Rocket for one part of the mission.
+    def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
+        """Return the single-body Rocket for one part of the mission.
+
+        A single active stage with no deployables, axial offset, or drag
+        overrides uses its own Rocket directly unless ``unlit`` is set.
 
         Composes mass, inertia and CoM of the listed stages and
         deployables (parallel axis theorem), attaches the bottom
@@ -284,6 +300,11 @@ class MultiStageRocket:
             the currently firing stage.
         carried_deployables : tuple of Deployable
             Deployables still aboard.
+        unlit : bool, optional
+            Whether the bottom stage has not ignited yet, e.g. a stage that
+            coasts after a separation until its ignition Event fires. It is
+            then inert cargo like every other stage, at its full mass, and
+            the composed Rocket gets an EmptyMotor. Default False.
 
         Returns
         -------
@@ -291,12 +312,21 @@ class MultiStageRocket:
         """
         bottom_rocket = active_stages[0].rocket
         bottom_offset = self._stack_position_of(active_stages[0])
+        if (
+            len(active_stages) == 1
+            and not carried_deployables
+            and not unlit
+            and bottom_offset == 0
+            and self.stack_power_off_drag is None
+            and self.stack_power_on_drag is None
+        ):
+            return bottom_rocket
 
         total_mass, center_of_mass = self._compose_mass_and_center_of_mass(
-            active_stages, carried_deployables
+            active_stages, carried_deployables, unlit
         )
         inertia_11, inertia_22, inertia_33 = self._compose_inertia(
-            active_stages, carried_deployables, center_of_mass
+            active_stages, carried_deployables, center_of_mass, unlit
         )
 
         radius = max(stage.rocket.radius for stage in active_stages)
@@ -321,65 +351,50 @@ class MultiStageRocket:
             coordinate_system_orientation=bottom_rocket.coordinate_system_orientation,
         )
         composed_rocket.add_motor(
-            bottom_rocket.motor, bottom_rocket.motor_position + bottom_offset
+            EmptyMotor() if unlit else bottom_rocket.motor,
+            bottom_rocket.motor_position + bottom_offset,
         )
-        for button, position, ref_factor in bottom_rocket.rail_buttons:
-            position = Vector([position.x, position.y, position.z + bottom_offset])
-            composed_rocket.rail_buttons.add(button, position, ref_factor)
-        for parachute in bottom_rocket.parachutes:
-            # Flight stores sampled pressure and noise on each parachute.
-            # Give this phase its own instance, preserving the trigger and seed.
-            composed_rocket.parachutes.append(
-                type(parachute)(
-                    name=parachute.name,
-                    cd_s=parachute.cd_s,
-                    trigger=parachute.trigger,
-                    sampling_rate=parachute.sampling_rate,
-                    lag=parachute.lag,
-                    noise=parachute.noise,
-                    radius=parachute.radius,
-                    height=parachute.height,
-                    porosity=parachute.porosity,
-                    drag_coefficient=parachute.drag_coefficient,
-                    seed=parachute._seed,
-                )
+        for buttons, position in bottom_rocket.rail_buttons:
+            composed_rocket.rail_buttons.add(
+                buttons, position + Vector([0, 0, bottom_offset])
             )
+        composed_rocket.parachutes = [
+            parachute._copy_for_flight() for parachute in bottom_rocket.parachutes
+        ]
         for stage in active_stages:
             offset = self._stack_position_of(stage)
-            for surface, position, ref_factor in stage.rocket.aerodynamic_surfaces:
+            for surface, position, *_ in stage.rocket.aerodynamic_surfaces:
                 shifted_position = (
                     position
                     if offset == 0.0
                     else Vector([position.x, position.y, position.z + offset])
                 )
-                composed_rocket.aerodynamic_surfaces.add(
-                    surface, shifted_position, ref_factor
-                )
-        composed_rocket.evaluate_center_of_pressure()
-        composed_rocket.evaluate_stability_margin()
-        composed_rocket.evaluate_static_margin()
-        # add_motor() already populated surfaces_cp_to_cdm, but from
-        # before these surfaces were copied in above (it was empty at
-        # that point) - Flight.u_dot_generalized needs this dict to
-        # apply aerodynamic forces during a real 6DOF simulation.
-        composed_rocket.evaluate_surfaces_cp_to_cdm()
+                # add_surfaces, not aerodynamic_surfaces.add, so the stack
+                # gets every check a Rocket makes (e.g. controllables whose
+                # names clash across stages). The center of pressure, the
+                # margins and surfaces_cp_to_cdm are rebuilt by the Rocket
+                # itself whenever its surfaces change.
+                composed_rocket.add_surfaces(surface, shifted_position)
 
         return composed_rocket
 
-    def _compose_mass_and_center_of_mass(self, active_stages, deployables):
+    def _compose_mass_and_center_of_mass(self, active_stages, deployables, unlit=False):
         """Total structural mass and its center, without the bottom
-        stage's motor (attached separately by the caller). Every
-        position is shifted by its own stack offset (0.0 unless
-        interstage_lengths is set - see _stack_position_of).
+        stage's motor (attached separately by the caller) unless the
+        stack is ``unlit``. Every position is shifted by its own stack
+        offset (0.0 unless interstage_lengths is set - see
+        _stack_position_of).
         """
-        bottom_rocket = active_stages[0].rocket
-        bottom_offset = self._stack_position_of(active_stages[0])
-
-        total_mass = bottom_rocket.mass
-        weighted_com = bottom_rocket.mass * (
-            bottom_rocket.center_of_mass_without_motor + bottom_offset
-        )
-        for stage in active_stages[1:]:
+        total_mass = 0.0
+        weighted_com = 0.0
+        if not unlit:
+            bottom_rocket = active_stages[0].rocket
+            bottom_offset = self._stack_position_of(active_stages[0])
+            total_mass = bottom_rocket.mass
+            weighted_com = bottom_rocket.mass * (
+                bottom_rocket.center_of_mass_without_motor + bottom_offset
+            )
+        for stage in _inert_stages(active_stages, unlit):
             offset = self._stack_position_of(stage)
             stage_mass = stage.rocket.total_mass(0)
             total_mass += stage_mass
@@ -390,25 +405,26 @@ class MultiStageRocket:
             weighted_com += deployable.mass * (deployable.position + offset)
         return total_mass, weighted_com / total_mass
 
-    def _compose_inertia(self, active_stages, deployables, center_of_mass):
+    def _compose_inertia(self, active_stages, deployables, center_of_mass, unlit=False):
         """I_11/I_22/I_33 about ``center_of_mass``, via the parallel axis
         theorem, matching the mass composition in
         ``_compose_mass_and_center_of_mass`` (including stack offsets).
         """
-        bottom_rocket = active_stages[0].rocket
-        bottom_offset = self._stack_position_of(active_stages[0])
-
-        bottom_distance = center_of_mass - (
-            bottom_rocket.center_of_mass_without_motor + bottom_offset
-        )
-        inertia_11 = parallel_axis_theorem_from_com(
-            bottom_rocket.I_11_without_motor, bottom_rocket.mass, bottom_distance
-        )
-        inertia_22 = parallel_axis_theorem_from_com(
-            bottom_rocket.I_22_without_motor, bottom_rocket.mass, bottom_distance
-        )
-        inertia_33 = bottom_rocket.I_33_without_motor
-        for stage in active_stages[1:]:
+        inertia_11 = inertia_22 = inertia_33 = 0.0
+        if not unlit:
+            bottom_rocket = active_stages[0].rocket
+            bottom_offset = self._stack_position_of(active_stages[0])
+            bottom_distance = center_of_mass - (
+                bottom_rocket.center_of_mass_without_motor + bottom_offset
+            )
+            inertia_11 = parallel_axis_theorem_from_com(
+                bottom_rocket.I_11_without_motor, bottom_rocket.mass, bottom_distance
+            )
+            inertia_22 = parallel_axis_theorem_from_com(
+                bottom_rocket.I_22_without_motor, bottom_rocket.mass, bottom_distance
+            )
+            inertia_33 = bottom_rocket.I_33_without_motor
+        for stage in _inert_stages(active_stages, unlit):
             offset = self._stack_position_of(stage)
             stage_mass = stage.rocket.total_mass(0)
             distance = center_of_mass - (stage.rocket.center_of_mass(0) + offset)
@@ -604,33 +620,66 @@ class MultiStageRocket:
                 fontsize=8,
             )
 
-    def draw(self, vis_args=None, plane="xz", *, filename=None):
+    def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draw the stacked vehicle: every stage's aerodynamic surfaces,
         combined exactly as flight_rocket() would compose them for a
         flight with every stage and deployable attached, with each
         stage's own span and each deployable's own position marked and
-        labeled on top of the rocket's silhouette. See
-        :meth:`Rocket.plots.draw` for the "at least one aerodynamic
-        surface" requirement (on at least one stage).
+        labeled on top of the rocket's silhouette.
+
+        Accepts the same ``vis_args``, ``plane`` and ``filename`` as
+        :meth:`Rocket.plots.draw <rocketpy.plots.rocket_plots._RocketPlots.draw>`:
+        ``plane`` is ``"xz"`` (or ``"yaw"``), ``"yz"`` (or ``"pitch"``) or
+        ``None``, which draws ``"xz"`` for an axisymmetric stack and both
+        planes, one figure each, otherwise. At least one stage must have an
+        aerodynamic surface.
         """
+        plane = {"pitch": "yz", "yaw": "xz"}.get(plane, plane)
+        if plane not in (None, "xz", "yz"):
+            raise ValueError(
+                "The plane must be 'xz' (or 'yaw') or 'yz' (or 'pitch'), "
+                f"got {plane!r}."
+            )
         stack = self.flight_rocket(
             active_stages=tuple(self.stages),
             carried_deployables=tuple(self.deployables),
         )
-        ax = stack.plots.draw(vis_args, plane, return_axes=True)
-        effective_vis_args = vis_args if vis_args is not None else _default_vis_args()
-        self._draw_other_stages_motors(ax, effective_vis_args)
+        if not stack.aerodynamic_surfaces:
+            raise ValueError(
+                "At least one stage must have an aerodynamic surface to be drawn."
+            )
+        if vis_args is None:
+            vis_args = _default_vis_args()
+
+        if plane is not None:
+            planes = [plane]
+        elif stack.is_axisymmetric:
+            planes = ["xz"]
+        else:
+            planes = ["xz", "yz"]
 
         stage_spans, deployable_positions = self._stage_and_deployable_positions(
             self.stages, self.deployables
         )
+        for draw_plane in planes:
+            _, ax = plt.subplots(figsize=(8, 6), facecolor=vis_args["background"])
+            stack.plots._draw_on_plane(ax, vis_args, draw_plane)
+            self._annotate_stack(ax, stack, vis_args, stage_spans, deployable_positions)
+            plt.tight_layout()
+            show_or_save_plot(_plane_filename(filename, draw_plane, planes))
+
+    def _annotate_stack(self, ax, stack, vis_args, stage_spans, deployable_positions):
+        """Add what the composed Rocket's own drawing cannot show: the
+        inert upper-stage motors, each stage's span and each deployable's
+        position."""
+        self._draw_other_stages_motors(ax, vis_args)
         self._remove_cross_stage_tube_lines(stage_spans, ax)
-        self._draw_stage_spans(stage_spans, ax, stack.radius, effective_vis_args)
+        self._draw_stage_spans(stage_spans, ax, stack.radius, vis_args)
         self._draw_deployable_markers(deployable_positions, ax, stack.radius)
 
         # The stage/deployable labels above are centered on their own
         # point and can extend past whatever xlim the underlying
-        # Rocket.plots.draw() auto-computed from the drawn geometry alone
+        # Rocket drawing auto-computed from the drawn geometry alone
         # (text extents aren't included in that autoscale) - widen it so
         # labels near either end aren't clipped by the axes edge.
         annotated_x = [
@@ -644,4 +693,19 @@ class MultiStageRocket:
             margin = 0.12 * (xmax - xmin)
             ax.set_xlim(xmin - margin, xmax + margin)
 
-        show_or_save_plot(filename)
+
+def _plane_filename(filename, plane, planes):
+    """``filename`` with ``_<plane>`` inserted before its extension when
+    more than one plane is drawn, so each figure is saved to its own file
+    (the same naming as Rocket.plots.draw())."""
+    if filename is None or len(planes) == 1:
+        return filename
+    root, ext = os.path.splitext(filename)
+    return f"{root}_{plane}{ext}"
+
+
+def _inert_stages(active_stages, unlit):
+    """The stages riding along not yet ignited: all of them when the stack
+    is unlit, otherwise every stage above the firing bottom one.
+    """
+    return active_stages if unlit else active_stages[1:]

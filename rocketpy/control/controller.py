@@ -1,219 +1,173 @@
-from inspect import signature
-from typing import Iterable
+"""Controllers: events that set the rocket's control inputs while it flies."""
 
+import warnings
+from copy import deepcopy
+
+from rocketpy.control._helpers import (
+    _LOAD_ERRORS,
+    _check_controller_function,
+    _missing_controller_function,
+)
+from rocketpy.control._legacy import _legacy_controller, _PositionalController
+from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.tools import from_hex_decode, to_hex_encode
 
 from ..prints.controller_prints import _ControllerPrints
 
 
-class _Controller:
-    """A class for storing and running controllers on a rocket. Controllers
-    have a controller function that is called at a specified sampling rate
-    during the simulation. The controller function can access and modify
-    the objects that are passed to it. The controller function also stores the
-    variables of interest in the objects that are passed to it."""
+class Controller(Event):
+    """Adds a controller to the rocket: a flight computer that runs at a fixed
+    sampling rate and sets the rocket's controls. Add it with
+    :meth:`rocketpy.Rocket.add_controller`.
 
-    def __init__(
+    At every sample the controller reads what the rocket knows, its state
+    and its sensors, and decides the controls: the deployment level of the
+    air brakes, the deflection of the canards, the firing of a thruster. A
+    value it sets stays in force until the next sample, as a real flight
+    computer holds its outputs between cycles, and the rocket responds to it
+    through the part it controls.
+
+    The controller can keep values from one sample to the next, such as the
+    integral of a PID loop, record values to look at after the flight, and
+    be switched off and on during the flight, at apogee, at burnout or when
+    a condition it defines is met. After the flight, what it set is read
+    from ``flight.controls`` and what it recorded from
+    ``flight.records``. A controller can also share values with other
+    controllers, such as the setpoint an outer loop gives an inner one, as
+    outputs.
+
+    See :ref:`controllers` for examples and :ref:`eventusage` for what the
+    controller is told about the flight.
+    """
+
+    def __init__(  # pylint: disable=too-many-arguments
         self,
-        interactive_objects,
         controller_function,
-        sampling_rate=None,
-        initial_observed_variables=None,
+        sampling_rate,
+        memory=None,
+        *,
+        outputs=None,
         name="Controller",
+        enabled=True,
+        enable_on=None,
+        disable_on=None,
+        time_overshootable=True,
     ):
-        """Initialize the class with the controller function and the objects to
-        be observed.
+        """Build a controller.
 
         Parameters
         ----------
-        interactive_objects : list or object
-            A collection of objects that the controller function can access and
-            potentially modify. This can be either a list of objects or a single
-            object. The objects listed here are provided to the controller function
-            as the last argument, maintaining the order specified in this list if
-            it's a list. The controller function gains the ability to interact with
-            and make adjustments to these objects during its execution.
-        controller_function : function, callable
-            An user-defined function responsible for controlling the simulation.
-            This function is expected to take the following arguments, in order:
+        controller_function : callable
+            The control logic, ``controller_function(context)``, called once
+            per sample. It writes the controls as
+            ``context.controls.<controllable>.<control>``, among the names
+            ``rocket.control_names`` lists, and may keep values for after
+            the flight with ``context.record``. What it returns is ignored.
+        sampling_rate : float
+            How many times per second the controller runs, in Hz. Must be
+            positive. For a law that acts at every instant instead of at a
+            fixed rate, use :class:`rocketpy.ContinuousController`.
+        memory : dict, optional
+            Values the controller keeps from one run to the next, read and
+            written as ``context.memory``, such as the integral of a PID
+            controller. It starts again from this dictionary at every flight.
+            Defaults to an empty dictionary.
+        outputs : sequence of str or dict, optional
+            Values this controller computes for other controllers or events
+            to read. Give the name of each output. It is then written and
+            read through ``context.outputs``, under the controller's name in
+            snake_case: a controller with ``name="Guidance"`` and
+            ``outputs=("setpoint",)`` writes
+            ``context.outputs.guidance.setpoint = 0.1``, and any other
+            controller or event reads the same name. An output can hold any
+            value, keeps it until it is written again, and can be written
+            only by the controller that declared it. It starts every flight
+            as ``None``, or at the value given with a dictionary, such as
+            ``outputs={"setpoint": 0.05}``. After the flight,
+            ``flight.event_outputs.guidance.setpoint`` is the list of
+            ``(time, value)`` pairs written. Default ``None``, no outputs.
+        name : str, optional
+            Name of the controller, which names its records and outputs:
+            ``"Apogee Controller"`` gives ``flight.records.apogee_controller``.
+            Defaults to ``"Controller"``.
+        enabled : bool, optional
+            Whether the controller runs from the start of the flight. It can
+            be changed after the controller is built, ``controller.enabled =
+            False``, and every flight from then on starts that way. Defaults
+            to ``True``.
+        enable_on : str, float or callable, optional
+            When a stopped controller starts running: ``"apogee"``,
+            ``"burnout"``, a time in seconds, or a function ``f(context)`` that
+            returns ``True`` when the controller should start. Defaults to
+            ``None``, never.
+        disable_on : str, float or callable, optional
+            When to stop running, in the same forms as ``enable_on``. Defaults
+            to ``None``, never. To stop from inside ``controller_function``
+            instead, such as after detecting a fault, call
+            ``context.commands.disable()``.
+        time_overshootable : bool, optional
+            ``True`` (the default) lets the solver step past each sample and
+            runs the controller on the interpolated state, restarting the
+            solver at the sample only when a control changes. ``False`` stops
+            the solver at every sample. The default is faster; the results
+            differ only by the solver's choice of steps. Ignored when the
+            flight has ``time_overshoot=False``.
 
-            1. `time` (float): The current simulation time in seconds.
-            2. `sampling_rate` (float or None): The rate at which the controller
-               function is called, measured in Hertz (Hz). It is None for
-               continuous controllers (called every solver step), so any
-               `1 / sampling_rate` computation must guard against None.
-            3. `state` (list): The state vector of the simulation, structured as
-               `[x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]`.
-            4. `state_history` (list): A record of the rocket's state at each
-               step throughout the simulation. It is organized as a list of
-               lists, ordered oldest to newest, where each sublist is a
-               *time-prefixed* state row `[t, x, y, z, vx, vy, vz, e0, e1, e2,
-               e3, wx, wy, wz]` (i.e. the same layout as `Flight.solution`, one
-               leading `time` element ahead of the `state` layout in item 3).
-               The last item corresponds to the most recent recorded step.
-            5. `observed_variables` (list): A list containing the variables that
-               the controller function returns. The return of each controller
-               function call is appended to the observed_variables list. The
-               initial value in the first step of the simulation of this list is
-               provided by the `initial_observed_variables` argument.
-            6. `interactive_objects` (list): A list containing the objects that
-               the controller function can interact with. The objects are
-               listed in the same order as they are provided in the
-               `interactive_objects`.
-            7. `sensors` (list): A list of sensors that are attached to the
-                rocket. The most recent measurements of the sensors are provided
-                with the ``sensor.measurement`` attribute. The sensors are
-                listed in the same order as they are added to the rocket.
-            8. `environment` (Environment): The environment object containing
-                atmospheric conditions, wind data, gravity, and other
-                environmental parameters. This allows the controller to access
-                environmental data locally without relying on global variables.
-
-            This function will be called during the simulation at the specified
-            sampling rate. The function should evaluate and change the interactive
-            objects as needed. The function return statement can be used to save
-            relevant information in the `observed_variables` list.
-
-            .. note:: The function will be called according to the sampling
-               rate specified. If `sampling_rate` is None, the controller
-               function is called at every solver step of the simulation.
-        sampling_rate : float, optional
-            The sampling rate of the controller function in Hertz (Hz). This
-            means that the controller function will be called every
-            `1/sampling_rate` seconds. If None, it is treated as a
-            continuous controller and called at every solver step.
-        initial_observed_variables : list, optional
-            A list of the initial values of the variables that the controller
-            function returns. This list is used to initialize the
-            `observed_variables` argument of the controller function. The
-            default value is None, which initializes the list as an empty list.
-        name : str
-            The name of the controller. This will be used for printing and
-            plotting.
-
-        Returns
-        -------
-        None
+        See Also
+        --------
+        rocketpy.Event : What the context offers and how events are gated.
+        rocketpy.ContinuousController : A controller that runs with the
+            dynamics instead of at a fixed rate.
+        rocketpy.Rocket.add_controller : Add the controller to a rocket.
+        rocketpy.Flight.controls : The control inputs after the flight.
+        rocketpy.Flight.records : The values recorded with ``context.record``.
+        rocketpy.Flight.event_outputs : The outputs written during the flight.
         """
-        self.interactive_objects = interactive_objects
-        self.base_controller_function = controller_function
-        self.controller_function = self.__init_controller_function(controller_function)
-        self.sampling_rate = sampling_rate
-        self.initial_observed_variables = initial_observed_variables
-        self.name = name
+        controller_function = _check_controller_function(controller_function)
+        # A controller with no rate would run once per solver step, so how
+        # often it ran would depend on the solver's tolerances. Only the
+        # deprecated air brakes controller of v1.13 is allowed to
+        every_step = sampling_rate is None and isinstance(self, _EveryStepController)
+        if not every_step and (sampling_rate is None or not sampling_rate > 0):
+            raise ValueError(
+                f"The sampling rate of the controller '{name}' must be a "
+                f"positive number of Hz, got {sampling_rate!r}. For a law that "
+                "acts at every instant, use rocketpy.ContinuousController."
+            )
+        # Kept as given, for saving: the event turns them into functions
+        self._gates = (disable_on, enable_on)
+        super().__init__(
+            callback=controller_function,
+            sampling_rate=sampling_rate,
+            memory=memory,
+            disable_on=disable_on,
+            enable_on=enable_on,
+            trigger_only_once=False,
+            time_overshootable=time_overshootable,
+            name=name,
+            enabled=enabled,
+            priority=3,
+            outputs=outputs,
+        )
         self.prints = _ControllerPrints(self)
 
-        if initial_observed_variables is not None:
-            self.observed_variables = [initial_observed_variables]
-        else:
-            self.observed_variables = []
+    @property
+    def controller_function(self):
+        """The control logic, ``controller_function(context)``: the event's
+        callback."""
+        return self.callback
 
-    def __init_controller_function(self, controller_function):
-        """Checks number of arguments of the controller function and initializes
-        it with the correct number of arguments. This is a workaround to allow
-        the controller function to receive sensors and environment without breaking changes"""
-        sig = signature(controller_function)
-        if len(sig.parameters) == 6:
-            # pylint: disable=unused-argument
-            def new_controller_function(
-                time,
-                sampling_rate,
-                state_vector,
-                state_history,
-                observed_variables,
-                interactive_objects,
-                sensors,
-                environment,
-            ):
-                return controller_function(
-                    time,
-                    sampling_rate,
-                    state_vector,
-                    state_history,
-                    observed_variables,
-                    interactive_objects,
-                )
+    @controller_function.setter
+    def controller_function(self, function):
+        self.callback = _check_controller_function(function)
 
-        elif len(sig.parameters) == 7:
-            # pylint: disable=unused-argument
-            def new_controller_function(
-                time,
-                sampling_rate,
-                state_vector,
-                state_history,
-                observed_variables,
-                interactive_objects,
-                sensors,
-                environment,
-            ):
-                return controller_function(
-                    time,
-                    sampling_rate,
-                    state_vector,
-                    state_history,
-                    observed_variables,
-                    interactive_objects,
-                    sensors,
-                )
-
-        elif len(sig.parameters) == 8:
-            new_controller_function = controller_function
-        else:
-            raise ValueError(
-                "The controller function must have 6, 7, or 8 arguments. "
-                "The arguments must be in the following order: "
-                "(time, sampling_rate, state_vector, state_history, "
-                "observed_variables, interactive_objects, sensors, environment). "
-                "Supported signatures: "
-                "6 parameters (no sensors, no environment), "
-                "7 parameters (with sensors, no environment), or "
-                "8 parameters (with sensors and environment)."
-            )
-        return new_controller_function
-
-    def __call__(self, time, state_vector, state_history, sensors, environment):
-        """Call the controller function. This is used by the simulation class.
-
-        Parameters
-        ----------
-        time : float
-            The time of the simulation in seconds.
-        state_vector : list
-            The state vector of the simulation, which is defined as:
-
-            `[x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]`.
-        state_history : list
-            A list containing the state history of the simulation, ordered
-            oldest to newest. Each sublist is a *time-prefixed* state row
-            `[t, x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]` (the same
-            layout as `Flight.solution`, with a leading `time` element ahead of
-            the `state_vector` layout). The last item is the most recent
-            recorded step.
-        sensors : list
-            A list of sensors that are attached to the rocket. The most recent
-            measurements of the sensors are provided with the
-            ``sensor.measurement`` attribute. The sensors are listed in the same
-            order as they are added to the rocket.
-        environment : Environment
-            The environment object containing atmospheric conditions, wind data,
-            gravity, and other environmental parameters.
-
-        Returns
-        -------
-        None
-        """
-        observed_variables = self.controller_function(
-            time,
-            self.sampling_rate,
-            state_vector,
-            state_history,
-            self.observed_variables,
-            self.interactive_objects,
-            sensors,
-            environment,
-        )
-        if observed_variables is not None:
-            self.observed_variables.append(observed_variables)
+    def reset(self):
+        """Reset the controller for a new flight: what :class:`rocketpy.Event`
+        resets, and the ``observed_variables`` of a deprecated positional
+        controller function."""
+        super().reset()
+        if isinstance(self.callback, _PositionalController):
+            self.callback.reset()
 
     @property
     def is_continuous(self):
@@ -227,52 +181,114 @@ class _Controller:
         return f"Controller '{self.name}' with sampling rate {self.sampling_rate} Hz."
 
     def info(self):
-        """Prints out summarized information about the controller."""
+        """Print what the controller is and what it does."""
         self.prints.all()
 
     def all_info(self):
-        """Prints out all information about the controller."""
+        """Print all the information about the controller."""
         self.info()
 
     def to_dict(self, **kwargs):
+        """Return the controller as a dictionary, to be saved.
+
+        Parameters
+        ----------
+        **kwargs : dict
+            ``allow_pickle`` (default ``True``): save the controller function
+            and the gate functions themselves. With ``False`` only their names
+            are saved, and a loaded controller cannot run.
+
+        Returns
+        -------
+        dict
+        """
         allow_pickle = kwargs.get("allow_pickle", True)
 
-        if allow_pickle:
-            controller_function = to_hex_encode(self.controller_function)
-        else:
-            controller_function = self.controller_function.__name__
+        def encode(function):
+            if not callable(function):
+                return function
+            if allow_pickle:
+                return to_hex_encode(function)
+            return getattr(function, "__name__", type(function).__name__)
 
+        disable_on, enable_on = self._gates
         return {
-            "controller_function": controller_function,
+            "controller_function": encode(self.controller_function),
             "sampling_rate": self.sampling_rate,
-            "initial_observed_variables": self.initial_observed_variables,
+            "memory": deepcopy(self._initial_memory),
             "name": self.name,
-            "_interactive_objects_hash": hash(self.interactive_objects)
-            if not isinstance(self.interactive_objects, Iterable)
-            else [hash(obj) for obj in self.interactive_objects],
+            "enabled": self._initial_enabled,
+            "disable_on": encode(disable_on),
+            "enable_on": encode(enable_on),
+            "outputs": self.output_defaults,
+            "time_overshootable": self.time_overshootable,
         }
 
     @classmethod
     def from_dict(cls, data):
-        interactive_objects = data.get("interactive_objects", [])
-        controller_function = data.get("controller_function")
-        sampling_rate = data.get("sampling_rate")
-        initial_observed_variables = data.get("initial_observed_variables")
+        """Build a controller from a dictionary made by :meth:`to_dict`.
+
+        A controller whose function cannot be loaded, such as one saved with
+        ``allow_pickle=False``, is loaded disabled, with a warning.
+
+        Parameters
+        ----------
+        data : dict
+
+        Returns
+        -------
+        Controller
+        """
         name = data.get("name", "Controller")
-
+        sampling_rate = data.get("sampling_rate")
+        enabled = data.get("enabled", True)
         try:
-            controller_function = from_hex_decode(controller_function)
-        except (TypeError, ValueError):
-            pass
-
-        obj = cls(
-            interactive_objects=interactive_objects,
-            controller_function=controller_function,
+            function = from_hex_decode(data["controller_function"])
+        except _LOAD_ERRORS as error:
+            warnings.warn(
+                f"The function of the controller '{name}' could not be loaded "
+                f"({type(error).__name__}: {error}), so the controller is "
+                "loaded disabled. Build it again and add it to the rocket to "
+                "fly it.",
+                UserWarning,
+            )
+            function, enabled = _missing_controller_function, False
+        # Saved before controllers took the context
+        function = _legacy_controller(function, sampling_rate)
+        gates = []
+        for key in ("disable_on", "enable_on"):
+            gate = data.get(key)
+            # A preset name, a time or None is kept as saved
+            if isinstance(gate, str) and gate not in PRESETS:
+                try:
+                    gate = from_hex_decode(gate)
+                except _LOAD_ERRORS as error:
+                    warnings.warn(
+                        f"The `{key}` function of the controller '{name}' could "
+                        f"not be loaded ({type(error).__name__}: {error}), so "
+                        "the controller is loaded disabled. Build it again and "
+                        "add it to the rocket to fly it.",
+                        UserWarning,
+                    )
+                    gate, enabled = None, False
+            gates.append(gate)
+        # A v1.13 air brakes controller called at every solver step
+        builder = _EveryStepController if sampling_rate is None else cls
+        return builder(
+            controller_function=function,
             sampling_rate=sampling_rate,
-            initial_observed_variables=initial_observed_variables,
+            memory=data.get("memory"),
             name=name,
+            enabled=enabled,
+            disable_on=gates[0],
+            enable_on=gates[1],
+            outputs=data.get("outputs") or None,
+            time_overshootable=data.get("time_overshootable", True),
         )
-        setattr(
-            obj, "_interactive_objects_hash", data.get("_interactive_objects_hash", [])
-        )
-        return obj
+
+
+class _EveryStepController(Controller):
+    """The controller of air brakes added with ``sampling_rate=None``, which
+    v1.13 called at every step of the solver, and still does. Deprecated with
+    that use of :meth:`rocketpy.Rocket.add_air_brakes`, to be removed in
+    v1.16."""

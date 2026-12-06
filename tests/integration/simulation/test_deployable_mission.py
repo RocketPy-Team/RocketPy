@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from rocketpy import GenericMotor, Rocket
-from rocketpy.rocket.multistage import MultiStageRocket, Stage
+from rocketpy.rocket.multistage import MultiStageRocket, Stage, at_apogee
 from rocketpy.simulation.mission import Mission
 
 _PAYLOAD_INERTIA = (0.01, 0.01, 0.002)
@@ -69,7 +69,7 @@ def test_deployable_mission_recovers_both_bodies_downwind(
         inertia=_PAYLOAD_INERTIA,
         position=0.6,
         free_rocket=payload,
-        ejection="apogee",
+        ejection=at_apogee(),
     )
 
     mission = Mission(

@@ -11,6 +11,8 @@ Motor Classes
    LiquidMotor
    GenericMotor
    RingClusterMotor
+   PointMassMotor
+   EmptyMotor
    Fluid
    Tank Classes <tanks/index>
    Tank Geometry Classes <geometries/index>

@@ -1,9 +1,15 @@
-from . import utilities
-from .control import _Controller
+from .control import (
+    ContinuousController,
+    Controller,
+    ForceEffector,
+    ThrustEffector,
+)
 from .environment import Environment, EnvironmentAnalysis
 from .exceptions import (
     InvalidInertiaError,
     InvalidParameterError,
+    StochasticTypeError,
+    StochasticValueError,
     UnstableRocketWarning,
 )
 from .mathutils import (
@@ -33,9 +39,11 @@ from .motors import (
 )
 from .plots.compare import Compare, CompareFlights
 from .rocket import (
+    AeroCoefficient,
     AeroSurface,
     AirBrakes,
     Components,
+    ControlFins,
     EllipticalFin,
     EllipticalFins,
     Fin,
@@ -56,7 +64,13 @@ from .rocket import (
 )
 from .sensitivity import SensitivityModel
 from .sensors import Accelerometer, Barometer, GnssReceiver, Gyroscope
-from .simulation import Flight, MonteCarlo, MultivariateRejectionSampler
+from .simulation import (
+    Event,
+    EventContext,
+    Flight,
+    MonteCarlo,
+    MultivariateRejectionSampler,
+)
 from .stochastic import (
     CustomSampler,
     StochasticAirBrakes,
@@ -71,3 +85,6 @@ from .stochastic import (
     StochasticTail,
     StochasticTrapezoidalFins,
 )
+
+# Last: utilities reads most of the package
+from . import utilities
