@@ -1602,11 +1602,12 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         """
         fmt = self._detect_file_format(self.output_file)
         with open(self.output_file, mode="r", encoding="utf-8") as outputs:
+            # Blank lines are skipped, as in _read_log_file
             if fmt == "jsonl":
-                self.num_of_loaded_sims = sum(1 for _ in outputs)
+                self.num_of_loaded_sims = sum(1 for line in outputs if line.strip())
             elif fmt == "csv":
-                # Subtract 1 for the header row
-                self.num_of_loaded_sims = max(0, sum(1 for _ in outputs) - 1)
+                # DictReader consumes the header row and skips blank rows
+                self.num_of_loaded_sims = sum(1 for _ in csv.DictReader(outputs))
             elif fmt == "json":
                 content = outputs.read().strip()
                 if content:
