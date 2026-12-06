@@ -1,5 +1,6 @@
 import copy
 import csv
+import functools
 import inspect
 import math
 import os
@@ -78,6 +79,53 @@ def _required_arguments(func):
         and parameter.kind
         in (parameter.POSITIONAL_ONLY, parameter.POSITIONAL_OR_KEYWORD)
     ]
+
+
+def _defined_at_rest(function, variables):
+    """Return ``function``, or a version of it that can be called with the air
+    at rest if ``function`` cannot, as ``lambda mach: 0.3 / mach`` cannot.
+
+    The flight starts with the air at rest and the static margin is taken
+    there, so every coefficient is called with a Mach and a Reynolds number of
+    zero. A function that divides by them is given a very low Mach number
+    (0.001) and Reynolds number (1000) in place of any lower value. The forces
+    at such speeds are negligible, so the flight is not changed.
+
+    Parameters
+    ----------
+    function : callable
+        The function given as a coefficient.
+    variables : sequence of str
+        Names of its inputs, in order.
+
+    Returns
+    -------
+    callable
+        ``function`` itself when it gives a finite number with every input at
+        zero, or when it fails for another reason.
+    """
+    lowest = {"mach": 1e-3, "reynolds": 1e3}
+    limited = [(i, lowest[var]) for i, var in enumerate(variables) if var in lowest]
+    if not limited:
+        return function
+    try:
+        with np.errstate(all="ignore"):
+            if np.isfinite(function(*[0.0] * len(variables))):
+                return function
+    except (ArithmeticError, ValueError):
+        pass
+    except Exception:  # pylint: disable=broad-exception-caught
+        # Not a problem of the air at rest: reported when the coefficient is built
+        return function
+
+    @functools.wraps(function)
+    def defined_at_rest(*args):
+        args = list(args)
+        for i, value in limited:
+            args[i] = np.maximum(args[i], value)
+        return function(*args)
+
+    return defined_at_rest
 
 
 def build_independent_vars(control_variables=()):
@@ -299,6 +347,7 @@ class AeroCoefficient:
                     source.set_extrapolation(extrapolation)
             self.function = source
         elif callable(source):
+            source = _defined_at_rest(source, self._source_variables)
             if len(inspect.signature(source).parameters) != len(self._source_variables):
                 # Hide the optional arguments, which Function would count as inputs
                 self.function = _as_function(
