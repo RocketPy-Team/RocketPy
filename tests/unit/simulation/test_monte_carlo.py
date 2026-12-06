@@ -526,6 +526,57 @@ def test_set_num_of_loaded_sims_json(tmp_path):
     assert mc.num_of_loaded_sims == 3
 
 
+@pytest.mark.parametrize(
+    "extension, content",
+    [
+        (
+            "txt",
+            '{"index": 0, "apogee": 1.0}\n\n{"index": 1, "apogee": 2.0}\n\n',
+        ),
+        ("csv", "index,apogee\n0,1.0\n\n1,2.0\n\n"),
+    ],
+    ids=["jsonl", "csv"],
+)
+def test_set_num_of_loaded_sims_skips_blank_lines(tmp_path, extension, content):
+    """Tests that blank lines of an outputs log are not counted as simulations,
+    so that num_of_loaded_sims matches the rows read into outputs_log."""
+    mc = MockMonteCarloWithLogs()
+    filepath = tmp_path / f"outputs.{extension}"
+    filepath.write_text(content, encoding="utf-8")
+
+    mc._output_file = str(filepath)
+    mc.set_outputs_log()
+    mc.set_num_of_loaded_sims()
+
+    assert len(mc.outputs_log) == 2
+    assert mc.num_of_loaded_sims == 2
+
+
+def test_simulate_convergence_runs_after_a_log_with_blank_lines(tmp_path):
+    """Tests that blank lines in a loaded outputs log do not use up the
+    simulation budget of simulate_convergence."""
+    (tmp_path / "study.outputs.txt").write_text(
+        '{"index": 0, "apogee": 1.0}\n\n{"index": 1, "apogee": 2.0}\n\n',
+        encoding="utf-8",
+    )
+
+    def simulate(**kwargs):
+        raise RuntimeError("simulate called")
+
+    mc = MonteCarlo.__new__(MonteCarlo)
+    mc.filename = tmp_path / "study"
+    mc.simulate = simulate
+
+    with pytest.raises(RuntimeError, match="simulate called"):
+        mc.simulate_convergence(
+            target_attribute="apogee",
+            tolerance=1e-9,
+            max_simulations=4,
+            batch_size=2,
+        )
+    assert mc.num_of_loaded_sims == 2
+
+
 # --- Adaptive Monte Carlo convergence (PR #922) ---
 
 _CI = namedtuple("_CI", ["low", "high"])
