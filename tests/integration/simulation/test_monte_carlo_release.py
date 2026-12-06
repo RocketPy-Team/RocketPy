@@ -186,7 +186,7 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
         batch_size=2,
         random_seed=42,
     )
-    expected = [row["mass"] for row in _rows(release_study.input_file)]
+    expected = _rows(release_study.input_file)
     release_study.simulate(0, append=False, random_seed=42)
 
     release_study.simulate_convergence(
@@ -197,7 +197,83 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
         random_seed=42,
     )
 
-    assert [row["mass"] for row in _rows(release_study.input_file)] == expected
+    assert _rows(release_study.input_file) == expected
+
+
+def _converge_by_threes(
+    study, random_seed=None, parallel=False, tolerance=1e-12, max_simulations=12
+):
+    history = study.simulate_convergence(
+        target_attribute="max_speed",
+        tolerance=tolerance,
+        max_simulations=max_simulations,
+        batch_size=3,
+        parallel=parallel,
+        n_workers=2 if parallel else None,
+        random_seed=random_seed,
+    )
+    return history, _rows(study.input_file)
+
+
+def test_the_same_seed_gives_back_the_same_study(release_study):
+    """The same seed draws the same inputs and stops after the same batch."""
+    widths, _ = _converge_by_threes(release_study, random_seed=42)
+    assert widths[1] < widths[0]  # so a tolerance between them stops batch two
+    tolerance = (widths[0] + widths[1]) / 2
+    release_study.simulate(0, append=False, random_seed=42)
+    first = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    release_study.simulate(0, append=False, random_seed=42)
+
+    again = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    assert again == first
+    assert len(first[0]) == 2  # stopped on the tolerance, not on max_simulations
+
+
+def test_an_unseeded_study_repeats_from_the_seed_it_recorded(release_study):
+    """The seed a study draws for itself reproduces it, widths included."""
+    first = _converge_by_threes(release_study)
+    recorded = first[1][0]["seed"]
+    release_study.simulate(0, append=False, random_seed=recorded)
+
+    assert _converge_by_threes(release_study, random_seed=recorded) == first
+
+
+def test_a_parallel_study_stops_where_a_serial_one_does(release_study):
+    """Workers finish in any order, and the widths must not follow it."""
+    # Two batches, so workers start only twice; the second width already
+    # depends on the order the rows arrive in.
+    serial, _ = _converge_by_threes(release_study, 42, max_simulations=6)
+    release_study.simulate(0, append=False, random_seed=42)
+
+    parallel, _ = _converge_by_threes(release_study, 42, True, max_simulations=6)
+    assert parallel == pytest.approx(serial, rel=1e-9)
+
+
+def test_rows_logged_out_of_order_give_the_serial_widths(release_study):
+    """The same check without depending on which worker finishes first."""
+    serial, _ = _converge_by_threes(release_study, random_seed=42)
+    release_study.simulate(3, append=False, random_seed=42, include_function_data=False)
+    for log in (release_study.input_file, release_study.output_file):
+        _write_rows(log, _rows(log)[::-1])
+
+    assert _converge_by_threes(release_study, random_seed=42)[0] == serial[1:]
+
+
+def test_logs_written_out_of_order_are_read_back_by_index(release_study):
+    """Any read of the logs, not only the convergence loop, sees index order."""
+    release_study.simulate(4, random_seed=42, include_function_data=False)
+    expected = release_study.estimate_confidence_interval("max_speed", random_state=1)
+    for log in (release_study.input_file, release_study.output_file):
+        _write_rows(log, _rows(log)[::-1])
+
+    release_study.import_inputs(release_study.input_file)
+    release_study.import_outputs(release_study.output_file)
+    assert [row["index"] for row in release_study.inputs_log] == [0, 1, 2, 3]
+    assert [row["index"] for row in release_study.outputs_log] == [0, 1, 2, 3]
+    assert (
+        release_study.estimate_confidence_interval("max_speed", random_state=1)
+        == expected
+    )
 
 
 def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):

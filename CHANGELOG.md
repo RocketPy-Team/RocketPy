@@ -40,6 +40,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: Seed the `MonteCarlo.simulate_convergence` bootstrap from the study seed and read Monte Carlo logs back in simulation order, so the same seed stops after the same batch, in parallel too. A finished study now warns that nothing was run. [#1198](https://github.com/RocketPy-Team/RocketPy/pull/1198)
 - BUG: fetch Windy forecasts from the official Point Forecast API, which requires an API key [#1254](https://github.com/RocketPy-Team/RocketPy/pull/1254)
 - BUG: Fix inverted and wrong factors in the units conversion table. Results computed with `ft/s^2`, `atm`, `mg`, `g`, `deg` and `grad` change, and those with `lb`, `mmHg` and `inHg` change by at most about 3 parts per million. [#1199](https://github.com/RocketPy-Team/RocketPy/pull/1199)
 - BUG: Use one height unit throughout `EnvironmentAnalysis`. With the imperial unit system, the pressures at 1000, 10000 and 30000 ft change, since they were evaluated at the wrong height. `original_pressure_level_data` now keeps the units of the file. [#1199](https://github.com/RocketPy-Team/RocketPy/pull/1199)
