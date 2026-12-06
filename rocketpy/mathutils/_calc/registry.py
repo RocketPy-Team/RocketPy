@@ -16,6 +16,7 @@ from rocketpy.mathutils._calc.polation_1d import (
     Linear1DPolation,
     Pchip1DPolation,
     Polynomial1DPolation,
+    Previous1DPolation,
     Spline1DPolation,
     Zero1DExtrapolation,
 )
@@ -37,6 +38,7 @@ _INTERP_1D = {
     "akima": Akima1DPolation,
     "pchip": Pchip1DPolation,
     "spline": Spline1DPolation,
+    "previous": Previous1DPolation,
 }
 
 _INTERP_ND = {

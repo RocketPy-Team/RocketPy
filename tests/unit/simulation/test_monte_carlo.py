@@ -705,13 +705,6 @@ def test_simulation_log_check_accepts_an_uppercase_suffix(tmp_path):
     _refuse_logs_this_run_cannot_write(*upper)
 
 
-def _three_logs(tmp_path):
-    """Three distinct, acceptable working logs."""
-    return [
-        str(tmp_path / f"run.{part}.txt") for part in ("inputs", "outputs", "errors")
-    ]
-
-
 def test_working_logs_must_be_three_different_files(tmp_path):
     """``import_results`` points all three at one path, which cannot work.
 

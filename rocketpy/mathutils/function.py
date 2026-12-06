@@ -121,9 +121,10 @@ class Function:  # pylint: disable=too-many-public-methods
             representation and graphing (axis names). Scalar is default.
         interpolation : string, optional
             Interpolation method to be used if source type is ndarray.
-            For 1-D functions, linear, polynomial, akima, pchip and spline are
-            supported. For N-D functions, linear, shepard and rbf are
-            supported. N-D data on a regular grid is interpolated on the
+            For 1-D functions, linear, polynomial, akima, pchip, spline and
+            previous are supported. ``"previous"`` holds each value until the
+            next point, as a sampled signal does. For N-D functions, linear,
+            shepard and rbf are supported. N-D data on a regular grid is interpolated on the
             grid, where linear, nearest, slinear, cubic, quintic and pchip
             are supported, unless shepard or rbf is asked for.
             Default for 1-D functions is spline, for N-D functions is
@@ -460,9 +461,10 @@ class Function:  # pylint: disable=too-many-public-methods
         ----------
         method : string, optional
             Interpolation method to be used if source type is ndarray.
-            For 1-D functions, linear, polynomial, akima, pchip and spline are
-            supported. For N-D functions, linear, shepard and rbf are
-            supported. N-D data on a regular grid is interpolated on the
+            For 1-D functions, linear, polynomial, akima, pchip, spline and
+            previous are supported. ``"previous"`` holds each value until the
+            next point, as a sampled signal does. For N-D functions, linear,
+            shepard and rbf are supported. N-D data on a regular grid is interpolated on the
             grid, where linear, nearest, slinear, cubic, quintic and pchip
             are supported, unless shepard or rbf is asked for.
             Default for 1-D functions is spline, for N-D functions is
@@ -855,9 +857,10 @@ class Function:  # pylint: disable=too-many-public-methods
             Number of samples to be taken from inside range. Default is 200.
         interpolation : string
             Interpolation method to be used if source type is ndarray.
-            For 1-D functions, linear, polynomial, akima, pchip and spline are
-            supported. For N-D functions, linear, shepard and rbf are
-            supported. N-D data on a regular grid is interpolated on the
+            For 1-D functions, linear, polynomial, akima, pchip, spline and
+            previous are supported. ``"previous"`` holds each value until the
+            next point, as a sampled signal does. For N-D functions, linear,
+            shepard and rbf are supported. N-D data on a regular grid is interpolated on the
             grid, where linear, nearest, slinear, cubic, quintic and pchip
             are supported, unless shepard or rbf is asked for.
             Default for 1-D functions is spline, for N-D functions is
@@ -3779,7 +3782,8 @@ class Function:  # pylint: disable=too-many-public-methods
         if isinstance(interpolation, str):
             interpolation = interpolation.lower()
         if self.__dom_dim__ == 1:
-            # possible interpolation values: linear, polynomial, akima and spline
+            # possible interpolation values: linear, polynomial, akima, spline
+            # and previous
             if interpolation is None:
                 interpolation = "spline"
             elif interpolation.lower() not in [
@@ -3787,6 +3791,7 @@ class Function:  # pylint: disable=too-many-public-methods
                 "linear",
                 "polynomial",
                 "akima",
+                "previous",
                 "pchip",
             ]:
                 warnings.warn(

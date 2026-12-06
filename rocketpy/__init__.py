@@ -1,4 +1,9 @@
-from .control import _Controller
+from .control import (
+    ContinuousController,
+    Controller,
+    ForceEffector,
+    ThrustEffector,
+)
 from .environment import Environment, EnvironmentAnalysis
 from .exceptions import (
     InvalidInertiaError,
@@ -38,7 +43,7 @@ from .rocket import (
     AeroSurface,
     AirBrakes,
     Components,
-    ControllableGenericSurface,
+    ControlFins,
     EllipticalFin,
     EllipticalFins,
     Fin,
