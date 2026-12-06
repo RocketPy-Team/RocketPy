@@ -39,6 +39,14 @@ def square_image_fixture(tmp_path):
     return str(path)
 
 
+@pytest.fixture(autouse=True)
+def close_figures():
+    """Close any open matplotlib figures before and after each test."""
+    plt.close("all")
+    yield
+    plt.close("all")
+
+
 @patch("matplotlib.pyplot.show")
 def test_ellipses_without_apogee_data_plots_the_impact_points(mock_show, caplog):  # pylint: disable=unused-argument
     """A results file may hold impacts and no apogees.
@@ -128,7 +136,7 @@ def _box_plot_x_range(axes):
 
 
 @patch("matplotlib.pyplot.show")
-def test_all_draws_horizontal_box_plots_without_deprecated_arguments(mock_show):  # pylint: disable=unused-argument
+def test_all_draws_horizontal_box_plots_without_deprecated_arguments(mock_show):
     """``vert`` is deprecated in Matplotlib 3.11 and removed in 3.13 (#1230)."""
     monte_carlo = MockMonteCarlo(dict(APOGEE))
 
@@ -137,21 +145,22 @@ def test_all_draws_horizontal_box_plots_without_deprecated_arguments(mock_show):
         monte_carlo.plots.all("apogee_x")
 
     assert _box_plot_x_range(plt.gcf().axes[0]) == (100, 300)
-    plt.close("all")
+    mock_show.assert_called_once()
 
 
 @patch("matplotlib.pyplot.show")
-def test_plot_comparison_draws_horizontal_box_plots_without_deprecated_arguments(  # pylint: disable=unused-argument
+def test_plot_comparison_draws_horizontal_box_plots_without_deprecated_arguments(
     mock_show,
 ):
     """The comparison box plot takes the same ``orientation`` argument (#1230)."""
     monte_carlo = MockMonteCarlo(dict(APOGEE))
-    other = MockMonteCarlo(dict(APOGEE), filename="other")
-    monte_carlo.processed_results = other.processed_results = {"apogee_x": None}
+    other = MockMonteCarlo({"apogee_x": [400, 500, 600]}, filename="other")
+    monte_carlo.processed_results = {"apogee_x": None}
+    other.processed_results = {"apogee_x": None}
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", MatplotlibDeprecationWarning)
         monte_carlo.plots.plot_comparison(other)
 
-    assert _box_plot_x_range(plt.gcf().axes[0]) == (100, 300)
-    plt.close("all")
+    assert _box_plot_x_range(plt.gcf().axes[0]) == (100, 600)
+    mock_show.assert_called_once()
