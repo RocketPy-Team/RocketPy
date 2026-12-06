@@ -1535,9 +1535,13 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             if self.env_analysis.forecast:
                 forecast = self.env_analysis.forecast
                 y = self.env_analysis.average_wind_speed_profile_by_hour[hour][1]
-                x = forecast[hour].wind_speed.get_value_opt(y) * convert_units(
-                    1, "m/s", self.env_analysis.unit_system["wind_speed"]
+                altitude_asl_m = (
+                    convert_units(y, self.env_analysis.unit_system["length"], "m")
+                    + self.env_analysis.original_elevation
                 )
+                x = forecast[str(hour)].wind_speed.get_value_opt(
+                    altitude_asl_m
+                ) * convert_units(1, "m/s", self.env_analysis.unit_system["wind_speed"])
                 ax.plot(x, y, "b--")
 
             ax.label_outer()

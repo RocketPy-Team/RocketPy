@@ -1,12 +1,15 @@
 import os
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import matplotlib as plt
+from matplotlib import pyplot
 import numpy as np
 import pytest
 
 from rocketpy import EnvironmentAnalysis, Function
+from rocketpy.plots.environment_analysis_plots import _EnvironmentAnalysisPlots
 from rocketpy.tools import import_optional_dependency
 from rocketpy.units import convert_units
 
@@ -121,6 +124,60 @@ def _analysis_with_synthetic_data(unit_system):
     )
     vars(analysis)["_EnvironmentAnalysis__parse_surface_data"] = (*[None] * 5, 100)
     return analysis
+
+
+def _forecast_plot_with_imperial_heights():
+    """Create an hourly forecast plot input with keys and heights in their
+    respective source units."""
+    heights_agl_ft = np.array([0.0, 1000.0, 2000.0])
+    profile = np.array([1.0, 2.0, 3.0])
+    hours = (0, 6, 12, 18)
+    wind_speed = Function(
+        np.array([[0.0, 0.0], [5000.0, 5.0]]),
+        inputs="Height Above Sea Level (m)",
+        outputs="Wind Speed (m/s)",
+    )
+    forecast = {str(hour): SimpleNamespace(wind_speed=wind_speed) for hour in hours}
+    analysis = SimpleNamespace(
+        hours=list(hours),
+        average_wind_speed_profile_by_hour={
+            hour: [profile, heights_agl_ft] for hour in hours
+        },
+        forecast=forecast,
+        unit_system={"length": "ft", "wind_speed": "m/s"},
+        original_elevation=100,
+    )
+    plots = object.__new__(_EnvironmentAnalysisPlots)
+    plots.env_analysis = analysis
+    return plots, wind_speed, heights_agl_ft
+
+
+def test_wind_speed_profile_grid_handles_string_forecast_keys():
+    """Forecasts keyed by string hours should plot against integer analysis hours."""
+    plots, _, _ = _forecast_plot_with_imperial_heights()
+
+    try:
+        with patch("rocketpy.plots.environment_analysis_plots.show_or_save_plot"):
+            plots.wind_speed_profile_grid()
+            assert len(pyplot.gcf().axes) == 4
+    finally:
+        pyplot.close("all")
+
+
+def test_wind_speed_profile_grid_converts_agl_heights_to_asl_metres():
+    """Forecast profiles use ASL metres, unlike the plotted imperial AGL heights."""
+    plots, wind_speed, heights_agl_ft = _forecast_plot_with_imperial_heights()
+    expected_asl_m = convert_units(heights_agl_ft, "ft", "m") + 100
+    expected_wind_speed = wind_speed.get_value_opt(expected_asl_m)
+
+    try:
+        with patch("rocketpy.plots.environment_analysis_plots.show_or_save_plot"):
+            plots.wind_speed_profile_grid()
+            forecast_line = pyplot.gcf().axes[0].lines[1]
+    finally:
+        pyplot.close("all")
+
+    np.testing.assert_allclose(forecast_line.get_xdata(), expected_wind_speed)
 
 
 @patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
