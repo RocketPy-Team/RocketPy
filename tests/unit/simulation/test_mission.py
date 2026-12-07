@@ -532,10 +532,12 @@ def test_two_stage_mission_splits_separation_delta_v_by_momentum_conservation(
 
 
 def _single_stage_with_deployable_vehicle(
-    deployable_delta_v=0.0, ejection=None, *, payload_com=0.0
+    deployable_delta_v=0.0, ejection=None, *, payload_com=0.0, payload_motor=None
 ):
     """A carrier stage with a payload that ejects at apogee, via a fully
-    built free_rocket (no add_surface() aerodynamics).
+    built free_rocket (no add_surface() aerodynamics). ``payload_motor`` is
+    an optional ``(motor, position)`` for the payload; the deployable's mass
+    is the loaded payload's.
     """
     stage_rocket = Rocket(
         radius=0.1,
@@ -564,11 +566,13 @@ def _single_stage_with_deployable_vehicle(
         power_on_drag=0.5,
         center_of_mass_without_motor=payload_com,
     )
+    if payload_motor is not None:
+        payload_rocket.add_motor(*payload_motor)
 
     vehicle = MultiStageRocket(stages=[stage])
     deployable = vehicle.add_deployable(
         name="payload",
-        mass=1.0,
+        mass=payload_rocket.total_mass(0),
         inertia=(0.001, 0.001, 0.0001),
         position=1.0,
         free_rocket=payload_rocket,
@@ -670,10 +674,47 @@ def test_deployable_handoff_uses_mount_position(
         max_time=20,
     )
 
+    # 1 kg at z=1 m on a 12 kg dry stack puts the stack dry CoM at z=1/12 m.
+    _assert_payload_starts_at(mission, 11 / 12)
+
+
+def test_deployable_handoff_starts_a_loaded_payload_at_its_dry_center_of_mass(
+    example_plain_env,
+):
+    """The mount places the payload's loaded CoM, but Flight tracks its dry
+    CoM, so a payload whose motor sets the two apart starts at the dry one.
+
+    Only the geometry matters here: the payload's motor runs on mission time,
+    so it has burnt out by the release.
+    """
+    motor = PointMassMotor(
+        thrust_source=10, dry_mass=0.5, propellant_initial_mass=0.5, burn_time=0.5
+    )
+    vehicle, _, _ = _single_stage_with_deployable_vehicle(payload_motor=(motor, -0.3))
+
+    mission = Mission(
+        vehicle=vehicle,
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=84,
+        heading=30,
+        max_time=20,
+    )
+
+    # The 2 kg loaded payload at z=1 m on 11 kg of carrier dry mass at z=0
+    # puts the stack dry CoM at z=2/13 m. The payload's dry CoM (1 kg at 0,
+    # 0.5 kg at -0.3 m) is at -0.1 m, 0.05 m above its loaded CoM at
+    # -0.15 m, which is the point on the mount.
+    _assert_payload_starts_at(mission, 1 - 2 / 13 + 0.05)
+
+
+def _assert_payload_starts_at(mission, axial_offset):
+    """The payload's first state is the carrier's last one moved
+    ``axial_offset`` along the body axis, with the velocity of that point.
+    """
     parent_state = mission.flights["carrier"][0].solution[-1]
     child_state = mission.flights["payload"][-1].solution[0]
-    # 1 kg at z=1 m on a 12 kg dry stack puts the stack dry CoM at z=1/12 m.
-    offset = Vector([0, 0, 11 / 12])
+    offset = Vector([0, 0, axial_offset])
     rotation = Matrix.transformation(parent_state[7:11])
     angular_velocity = Vector(parent_state[11:14])
     position = Vector(parent_state[1:4]) + rotation @ offset
