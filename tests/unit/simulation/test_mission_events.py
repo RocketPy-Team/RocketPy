@@ -145,15 +145,12 @@ def test_wrapped_apogee_event_fires_from_a_handoff_state(example_plain_env):
     assert staging_event.triggered_times == [pytest.approx(flight.apogee_time)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Upstream Event bug: when a solver step also holds the apogee, the "
-    "exact-time search starts at the apogee row, so an event due earlier in "
-    "that step fires at the end of the step instead.",
-)
 def test_an_exact_event_due_just_before_apogee_fires_at_its_moment(
     example_plain_env,
 ):
+    # The event is due inside the solver step that also holds the apogee, so
+    # its exact-time search must start at the step's start, not at the
+    # apogee row.
     reference = _flight(example_plain_env, [])
     times = [row[0] for row in reference.solution]
     step_start = max(t for t in times if t < reference.apogee_time - 1e-9)
