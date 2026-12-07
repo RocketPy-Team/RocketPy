@@ -203,7 +203,9 @@ def test_flight_rocket_applies_drag_overrides_to_a_single_stage(
 ):
     """A stack drag override calls for a new configuration."""
     stage = Stage(name="stage_1", rocket=calisto)
-    vehicle = MultiStageRocket(stages=[stage], **{f"stack_{drag_attribute}": 0.0})
+    overrides = {"stack_power_on_drag": None, "stack_power_off_drag": None}
+    overrides[f"stack_{drag_attribute}"] = 0.0
+    vehicle = MultiStageRocket(stages=[stage], **overrides)
 
     composed = vehicle.flight_rocket(active_stages=(stage,))
 

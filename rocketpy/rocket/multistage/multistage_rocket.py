@@ -313,14 +313,7 @@ class MultiStageRocket:
         """
         bottom_rocket = active_stages[0].rocket
         bottom_offset = self._stack_position_of(active_stages[0])
-        if (
-            len(active_stages) == 1
-            and not carried_deployables
-            and not unlit
-            and bottom_offset == 0
-            and self.stack_power_off_drag is None
-            and self.stack_power_on_drag is None
-        ):
+        if self._flies_as_its_own_rocket(active_stages, carried_deployables, unlit):
             return bottom_rocket
 
         total_mass, center_of_mass = self._compose_mass_and_center_of_mass(
@@ -375,6 +368,20 @@ class MultiStageRocket:
                 composed_rocket.add_surfaces(surface, shifted_position)
 
         return composed_rocket
+
+    def _flies_as_its_own_rocket(self, active_stages, carried_deployables, unlit):
+        """Whether a single lit stage flies with nothing changed, so that
+        its own Rocket serves: no deployables, no stack offset and no stack
+        drag overrides.
+        """
+        return (
+            len(active_stages) == 1
+            and not carried_deployables
+            and not unlit
+            and self._stack_position_of(active_stages[0]) == 0
+            and self.stack_power_off_drag is None
+            and self.stack_power_on_drag is None
+        )
 
     def _add_rail_buttons(self, composed_rocket, active_stages):
         """Give ``composed_rocket`` the rail buttons of the lowest active

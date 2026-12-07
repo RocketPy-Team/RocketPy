@@ -104,14 +104,18 @@ def test_plain_rocket_mission_preserves_recovery(example_plain_env):
     mission_rocket = _two_stage_vehicle()[0].rocket
     for rocket in (direct_rocket, mission_rocket):
         rocket.add_parachute("recovery", 1.0, "apogee", lag=0.1)
-    options = dict(
-        environment=example_plain_env, rail_length=1, inclination=90, max_time=15
-    )
+    options = {
+        "environment": example_plain_env,
+        "rail_length": 1,
+        "inclination": 90,
+        "max_time": 15,
+    }
 
     direct = Flight(rocket=direct_rocket, **options)
     mission = Mission(vehicle=mission_rocket, **options)
-    (phase,) = mission.all_flights
 
+    assert len(mission.all_flights) == 1
+    phase = mission.all_flights[0]
     assert phase.rocket is mission_rocket
     assert len(direct.parachute_events) == len(phase.parachute_events) == 1
     np.testing.assert_allclose(
