@@ -277,8 +277,9 @@ class MultiStageRocket:
 
         Composes mass, inertia and CoM of the listed stages and
         deployables (parallel axis theorem), attaches the bottom
-        (first) active stage's motor, and combines the aerodynamic
-        surfaces and drag curves of every active stage.
+        (first) active stage's motor and parachutes, takes the rail
+        buttons of the lowest active stage that has any, and combines the
+        aerodynamic surfaces and drag curves of every active stage.
 
         The bottom stage contributes its structure-only mass/inertia
         (its motor becomes the composed Rocket's own motor). Every
@@ -354,10 +355,7 @@ class MultiStageRocket:
             EmptyMotor() if unlit else bottom_rocket.motor,
             bottom_rocket.motor_position + bottom_offset,
         )
-        for buttons, position in bottom_rocket.rail_buttons:
-            composed_rocket.rail_buttons.add(
-                buttons, position + Vector([0, 0, bottom_offset])
-            )
+        self._add_rail_buttons(composed_rocket, active_stages)
         composed_rocket.parachutes = [
             parachute._copy_for_flight() for parachute in bottom_rocket.parachutes
         ]
@@ -377,6 +375,26 @@ class MultiStageRocket:
                 composed_rocket.add_surfaces(surface, shifted_position)
 
         return composed_rocket
+
+    def _add_rail_buttons(self, composed_rocket, active_stages):
+        """Give ``composed_rocket`` the rail buttons of the lowest active
+        stage that has any, shifted by that stage's stack offset.
+
+        A Rocket rides the rail on one pair of rail buttons, and the lowest
+        pair is the one that decides how the stack leaves the rail: it is
+        guided until its second lowest button leaves, then pivots on the
+        lowest. With every stage stacked above the one below it, those are
+        the two buttons of the lowest stage that has any.
+        """
+        rail_stages = [
+            stage for stage in active_stages if len(stage.rocket.rail_buttons)
+        ]
+        if not rail_stages:
+            return
+        stage = rail_stages[0]
+        offset = self._stack_position_of(stage)
+        for buttons, position in stage.rocket.rail_buttons:
+            composed_rocket.rail_buttons.add(buttons, position + Vector([0, 0, offset]))
 
     def _compose_mass_and_center_of_mass(self, active_stages, deployables, unlit=False):
         """Total structural mass and its center, without the bottom

@@ -1,3 +1,4 @@
+import warnings
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
@@ -239,6 +240,47 @@ def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
     assert recovery._seed == original._seed
     assert recovery.event is not original.event
     assert recovery.noise_signal is not original.noise_signal
+
+
+def test_flight_rocket_uses_the_rail_buttons_of_an_upper_stage():
+    """A stack whose bottom stage has none rides on an upper stage's buttons."""
+    booster, sustainer = _two_stage_vehicle()
+    booster.rocket.add_surfaces(
+        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
+    )
+    sustainer.rocket.add_surfaces(
+        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
+    )
+    buttons = sustainer.rocket.set_rail_buttons(0.4, 0.1)
+    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        composed = vehicle.flight_rocket((booster, sustainer))
+
+    (rail,) = composed.rail_buttons
+    assert rail.component is buttons
+    # The lower button, at 0.1 in the sustainer's own frame, moves with the
+    # sustainer's 0.9 m stack offset (see the interstage offset test above).
+    np.testing.assert_allclose(rail.position.z, 1.0)
+
+
+def test_flight_rocket_rides_on_the_lowest_rail_buttons():
+    """With rail buttons on two stages, the stack rides on the lowest pair.
+
+    The stack is guided until its second lowest button leaves the rail, then
+    pivots on the lowest: the booster's two buttons, so this is exact.
+    """
+    booster, sustainer = _two_stage_vehicle()
+    lowest = booster.rocket.set_rail_buttons(0.5, -0.5)
+    sustainer.rocket.set_rail_buttons(2.5, 1.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        composed = vehicle.flight_rocket((booster, sustainer))
+
+    assert [rail.component for rail in composed.rail_buttons] == [lowest]
 
 
 def test_flight_rocket_composes_mass_and_center_of_mass_with_a_deployable(calisto):
