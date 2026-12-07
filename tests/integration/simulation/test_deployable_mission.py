@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from rocketpy import GenericMotor, Rocket
-from rocketpy.rocket.multistage import MultiStageRocket, Stage, at_apogee
+from rocketpy.rocket.multistage import MultiStageRocket, Stage, at_apogee, at_time
 from rocketpy.simulation.mission import Mission
 
 _PAYLOAD_INERTIA = (0.01, 0.01, 0.002)
@@ -105,3 +105,37 @@ def test_deployable_mission_recovers_both_bodies_downwind(
     np.testing.assert_allclose(touchdown_times, [18, 25], rtol=0, atol=4)
     np.testing.assert_array_less(0, np.sign(wind_east) * drift[:, 0])
     np.testing.assert_allclose(drift[:, 1], 0, atol=0.2)
+
+
+def test_a_release_under_a_parachute_hands_on_no_rotation(
+    example_plain_env, carrier_and_payload
+):
+    """A parachute descent keeps the angular velocity the carrier had at
+    deployment, so a payload released during it starts with the carrier's
+    velocity and no rotation."""
+    carrier, payload = carrier_and_payload
+    example_plain_env.set_atmospheric_model(
+        type="custom_atmosphere", wind_u=6, wind_v=0
+    )
+    vehicle = MultiStageRocket([Stage("carrier", carrier)])
+    vehicle.add_deployable(
+        name="payload",
+        mass=payload.mass,
+        inertia=_PAYLOAD_INERTIA,
+        position=0.6,
+        free_rocket=payload,
+        ejection=at_time(8),
+    )
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1.5, inclination=85, max_time=40
+    )
+
+    ascent = mission.flights["carrier"][0]
+    # The main comes out at apogee, near 5 s, so the release at 8 s is under it
+    assert ascent.parachute_events[0][0] < 8
+    parent_state = ascent.solution[-1]
+    payload_start = mission.flights["payload"][-1].solution[0]
+    assert np.linalg.norm(parent_state[11:14]) > 0.1
+    np.testing.assert_allclose(payload_start[4:7], parent_state[4:7], rtol=0, atol=1e-9)
+    np.testing.assert_array_equal(payload_start[11:14], 0)

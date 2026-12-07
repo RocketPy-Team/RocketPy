@@ -12,6 +12,11 @@ from ..simulation.events.event import PRESETS, Event
 from ..simulation.helpers.dynamics import PARACHUTE_DYNAMICS
 
 
+def _deploy_now(_context):
+    """The trigger of a parachute that was already deployed before a split."""
+    return True
+
+
 class Parachute:
     """Keeps information of the parachute, which is modeled as a hemispheroid.
 
@@ -253,14 +258,18 @@ class Parachute:
         # Prints and plots
         self.prints = _ParachutePrints(self)
 
-    def _copy_for_flight(self):
-        """Copy the configuration with fresh pressure histories and event callbacks."""
+    def _copy_for_flight(self, trigger=None, lag=None):
+        """Copy the configuration with fresh pressure histories and event callbacks.
+
+        ``trigger`` and ``lag`` replace this parachute's own when given, e.g.
+        for a parachute that was already deployed when a Mission splits.
+        """
         parachute = type(self)(
             name=self.name,
             cd_s=self.cd_s,
-            trigger=self.trigger,
+            trigger=self.trigger if trigger is None else trigger,
             sampling_rate=self.sampling_rate,
-            lag=self.lag,
+            lag=self.lag if lag is None else lag,
             noise=self.noise,
             radius=self.radius,
             height=self.height,
@@ -269,6 +278,25 @@ class Parachute:
         )
         if self._seed is not None:
             parachute._set_noise_seed(self._seed)
+        return parachute
+
+    def _deployed_copy(self, time, lag):
+        """A copy that deploys at ``time`` and finishes opening ``lag``
+        seconds later, for a flight that continues one in which this
+        parachute had already deployed.
+
+        A sampled event is checked at the multiples of its sampling interval,
+        so an interval of ``time`` puts the copy's first check there. Copies
+        deployed at the same time apply in decreasing ``lag``: Flight inserts
+        each new phase right after the current one, so that order leaves the
+        phases sorted.
+        """
+        parachute = self._copy_for_flight(trigger=_deploy_now, lag=lag)
+        event = parachute.event
+        event.sampling_rate = 1 / time
+        event.sampling_interval = time
+        # After the sensors (1), and no later than the other parachutes (2)
+        event.priority = 2 - lag / (1 + lag)
         return parachute
 
     def __resolve_radius(self, radius, cd_s, drag_coefficient):

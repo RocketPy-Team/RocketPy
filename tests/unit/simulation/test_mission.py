@@ -1,3 +1,4 @@
+import logging
 import math
 import warnings
 
@@ -197,6 +198,165 @@ def test_shifted_stage_uses_its_own_parachute_event(example_plain_env):
     np.testing.assert_allclose(time, 4.0, rtol=0, atol=1e-6)
     assert parachute is descent.rocket.parachutes[0]
     assert parachute is not original
+
+
+def _carrier_dropping_light_payloads(rocket, *ejections):
+    """``rocket`` as the only stage, dropping one 0.1 g payload per ejection
+    Event, light enough to leave the carrier's own trajectory unchanged.
+    """
+    vehicle = MultiStageRocket([Stage("carrier", rocket)])
+    for number, ejection in enumerate(ejections, start=1):
+        vehicle.add_deployable(
+            f"payload_{number}",
+            mass=1e-4,
+            inertia=(1e-6, 1e-6, 1e-7),
+            position=0.5,
+            free_rocket=Rocket(
+                radius=0.02,
+                mass=1e-4,
+                inertia=(1e-6, 1e-6, 1e-7),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            ejection=ejection,
+        )
+    return vehicle
+
+
+@pytest.mark.parametrize("sampling_rate", [100, 2])
+@pytest.mark.parametrize("delay", [0.5, 2.0], ids=["opening", "open"])
+def test_carrier_parachute_stays_deployed_after_ejection(
+    example_plain_env, delay, sampling_rate
+):
+    """A drogue deployed before an ejection opens on time on the carrier,
+    however seldom its trigger is sampled."""
+    options = {
+        "environment": example_plain_env,
+        "rail_length": 1,
+        "inclination": 90,
+        "max_time": 60,
+    }
+    direct_rocket, mission_rocket = (_two_stage_vehicle()[0].rocket for _ in "ab")
+    for rocket in (direct_rocket, mission_rocket):
+        rocket.add_parachute(
+            "drogue", 1.0, "apogee", sampling_rate=sampling_rate, lag=1.0
+        )
+    direct = Flight(rocket=direct_rocket, **options)
+    assert len(direct.parachute_events) == 1
+    vehicle = _carrier_dropping_light_payloads(
+        mission_rocket, at_time(direct.parachute_events[0][0] + delay)
+    )
+
+    mission = Mission(vehicle, **options)
+
+    ascent, descent = mission.flights["carrier"]
+    ((deployed_at, _),) = ascent.parachute_events
+    ((redeployed_at, drogue),) = descent.parachute_events
+    # Deploys again at the split and opens when it would have
+    np.testing.assert_allclose(
+        [redeployed_at, redeployed_at + drogue.lag],
+        [ascent.t_final, max(deployed_at + 1.0, ascent.t_final)],
+        rtol=0,
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        [descent.t_final, descent.impact_velocity],
+        [direct.t_final, direct.impact_velocity],
+        rtol=1e-3,
+    )
+
+
+def test_a_replaced_parachute_is_not_deployed_again(example_plain_env, caplog):
+    """Once the main replaces the drogue, later configurations fly the main."""
+    options = {
+        "environment": example_plain_env,
+        "rail_length": 1,
+        "inclination": 90,
+        "max_time": 60,
+    }
+    apogee_time = Flight(
+        rocket=_two_stage_vehicle()[0].rocket, terminate_on_apogee=True, **options
+    ).apogee_time
+    main_time = apogee_time + 1.0
+    rocket = _two_stage_vehicle()[0].rocket
+    rocket.add_parachute("drogue", 0.3, "apogee", lag=0.5)
+    rocket.add_parachute("main", 1.5, ("time", main_time), lag=1.0)
+    # The first payload leaves while the main opens, the second once it is open
+    vehicle = _carrier_dropping_light_payloads(
+        rocket, at_time(main_time + 0.5), at_time(main_time + 1.5)
+    )
+
+    with caplog.at_level(logging.WARNING, logger="rocketpy"):
+        mission = Mission(vehicle, **options)
+
+    ascent, main_opening, main_open = mission.flights["carrier"]
+    names = [
+        sorted(parachute.name for _, parachute in flight.parachute_events)
+        for flight in (ascent, main_opening, main_open)
+    ]
+    assert names == [["drogue", "main"], ["drogue", "main"], ["main"]]
+    main_deployed_at = ascent.parachute_events[1][0]
+    ((main_redeployed_at, main),) = [
+        (time, chute)
+        for time, chute in main_opening.parachute_events
+        if chute.name == "main"
+    ]
+    np.testing.assert_allclose(
+        main_redeployed_at + main.lag, main_deployed_at + 1.0, rtol=0, atol=1e-5
+    )
+    # Both deploy at once, and their phases go in without a clash
+    assert not [r for r in caplog.records if "flight phase" in r.getMessage()]
+
+
+def test_departing_stage_keeps_its_opening_parachute(example_plain_env):
+    """A booster that separates while its drogue opens keeps it opening."""
+    booster, sustainer = _two_stage_vehicle(booster_separation=1.9)
+    booster.rocket.add_parachute("drogue", 1.0, "apogee", lag=1.0)
+
+    mission = Mission(
+        MultiStageRocket([booster, sustainer]),
+        example_plain_env,
+        rail_length=1,
+        inclination=90,
+        max_time=60,
+    )
+
+    stack, descent = mission.flights["booster"]
+    ((deployed_at, _),) = stack.parachute_events
+    ((redeployed_at, drogue),) = descent.parachute_events
+    assert deployed_at < stack.t_final < deployed_at + 1.0
+    np.testing.assert_allclose(
+        [redeployed_at, redeployed_at + drogue.lag],
+        [stack.t_final, deployed_at + 1.0],
+        rtol=0,
+        atol=1e-5,
+    )
+
+
+def test_igniting_stage_keeps_its_opening_parachute(example_plain_env):
+    """A sustainer that ignites while its drogue opens keeps it opening."""
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    sustainer.rocket.add_parachute("drogue", 0.3, "apogee", lag=1.0)
+
+    mission = Mission(
+        MultiStageRocket([booster, sustainer]),
+        example_plain_env,
+        rail_length=1,
+        inclination=90,
+        max_time=60,
+    )
+
+    _, coast, ignited = mission.flights["sustainer"]
+    ((deployed_at, _),) = coast.parachute_events
+    ((redeployed_at, drogue),) = ignited.parachute_events
+    assert deployed_at < coast.t_final < deployed_at + 1.0
+    np.testing.assert_allclose(
+        [redeployed_at, redeployed_at + drogue.lag],
+        [coast.t_final, deployed_at + 1.0],
+        rtol=0,
+        atol=1e-5,
+    )
 
 
 def test_mission_timeline_includes_burnout_for_every_stage(example_plain_env):
