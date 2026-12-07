@@ -35,7 +35,7 @@ class _ControllerPrints:
         None
         """
         if self.controller.controller_function.__name__ == "<lambda>":
-            line = getsourcelines(self.controller.trigger)[0][0]
+            line = getsourcelines(self.controller.controller_function)[0][0]
             print("Controller function: " + line.split("=")[0].strip())
         else:
             print(
@@ -46,15 +46,13 @@ class _ControllerPrints:
         else:
             print(f"Controller refresh rate: {self.controller.sampling_rate:.3f} Hz")
 
-    def interactive_objects(self):
-        """Prints interactive objects."""
-        print("interactive Objects")
-        # check if is list
-        if isinstance(self.controller.interactive_objects, list):
-            for obj in self.controller.interactive_objects:
-                print(getattr(obj, "name", str(obj)))
-        else:
-            obj = self.controller.interactive_objects
+    def controlled_objects(self):
+        """Prints the objects the controller acts on."""
+        print("Controlled Objects")
+        objects = self.controller.controlled_objects
+        if not isinstance(objects, (list, tuple)):
+            objects = [objects]
+        for obj in objects:
             print(getattr(obj, "name", str(obj)))
 
     def all(self):
@@ -68,4 +66,4 @@ class _ControllerPrints:
         print("\nController Details\n")
         print(self.controller)
         self.controller_function()
-        self.interactive_objects()
+        self.controlled_objects()

@@ -10,6 +10,7 @@ import numpy as np
 from rocketpy.mathutils.function import Function
 from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.prints.flight_prints import _FlightPrints
+from rocketpy.simulation.solution import Solution
 
 
 class RocketPyEncoder(json.JSONEncoder):
@@ -69,6 +70,11 @@ class RocketPyEncoder(json.JSONEncoder):
             return encoding
         elif isinstance(o, datetime):
             return [o.year, o.month, o.day, o.hour]
+        elif isinstance(o, Solution):
+            # A Solution is iterable, so it has to be encoded from its own
+            # to_dict before the generic iterable branch below would flatten it
+            # into bare rows and lose which states each flight phase integrated.
+            return self._encode_by_to_dict(o)
         elif hasattr(o, "__iter__") and not isinstance(o, str):
             return list(o)
         elif isinstance(o, Function):
@@ -83,16 +89,7 @@ class RocketPyEncoder(json.JSONEncoder):
                 encoding["signature"] = get_class_signature(o)
                 return encoding
         elif hasattr(o, "to_dict"):
-            encoding = o.to_dict(
-                include_outputs=self.include_outputs,
-                discretize=self.discretize,
-                allow_pickle=self.allow_pickle,
-            )
-            encoding = remove_circular_references(encoding)
-
-            encoding["signature"] = get_class_signature(o)
-
-            return encoding
+            return self._encode_by_to_dict(o)
 
         elif hasattr(o, "__dict__"):
             encoding = remove_circular_references(o.__dict__)
@@ -103,6 +100,22 @@ class RocketPyEncoder(json.JSONEncoder):
             return encoding
         else:
             return super().default(o)
+
+    def _encode_by_to_dict(self, o):
+        """Encode an object from its ``to_dict``, stamped with its class.
+
+        The stamp is what lets :class:`RocketPyDecoder` find the class again
+        and rebuild the object through its ``from_dict``.
+        """
+        encoding = o.to_dict(
+            include_outputs=self.include_outputs,
+            discretize=self.discretize,
+            allow_pickle=self.allow_pickle,
+        )
+        encoding = remove_circular_references(encoding)
+        encoding["signature"] = get_class_signature(o)
+
+        return encoding
 
 
 class RocketPyDecoder(json.JSONDecoder):
@@ -202,7 +215,6 @@ def set_minimal_flight_attributes(flight, obj):
         "atol",
         "time_overshoot",
         "name",
-        "solution",
         "out_of_rail_time",
         "tip_off_end_time",
         "apogee_time",
@@ -231,14 +243,30 @@ def set_minimal_flight_attributes(flight, obj):
         "net_thrust",
     )
 
+    # A solution saved by this version has already been rebuilt by the decoder;
+    # older saved flights hold a flat list of canonical rows instead. It is
+    # restored before the attributes above because the fallbacks below read
+    # flight outputs, which are all computed from the solution.
+    raw_solution = obj["solution"]
+    flight.solution = (
+        raw_solution
+        if isinstance(raw_solution, Solution)
+        else Solution.from_legacy_list(raw_solution)
+    )
+
     for attribute in attributes:
         try:
             setattr(flight, attribute, obj[attribute])
         except KeyError:
             # Manual resolution of new attributes
             if attribute == "net_thrust":
-                flight.net_thrust = obj["rocket"].motor.thrust
-                flight.net_thrust.set_discrete_based_on_model(flight.speed)
+                # Resample the thrust curve onto the flight's time grid without
+                # mutating the motor's own thrust Function.
+                flight.net_thrust = obj[
+                    "rocket"
+                ].motor.thrust.set_discrete_based_on_model(
+                    flight.speed, mutate_self=False
+                )
             elif attribute == "tip_off_end_time":
                 # Saved before the tip-off phase existed: there was no window
                 flight.tip_off_end_time = flight.out_of_rail_time
@@ -246,6 +274,26 @@ def set_minimal_flight_attributes(flight, obj):
     # Lower button forces of the tip-off phase, absent from older files
     flight._tip_off_button_forces = obj.get("tip_off_button_forces", [])
     flight.t_initial = flight.initial_solution[0]
+
+    # Integration settings serialized by to_dict. Defaults cover older .rpy
+    # files saved before these fields existed.
+    flight.equations_of_motion = obj.get("equations_of_motion", "standard")
+    flight.ode_solver = obj.get("ode_solver", "LSODA")
+    flight.simulation_mode = obj.get("simulation_mode", "6DOF")
+
+    # Controllers, sensors and custom events are derived by Flight.__init__
+    # from the (already-decoded) rocket and constructor args; they are not
+    # serialized separately. Mirror that derivation here so prints/plots that
+    # iterate them work on flights loaded from .rpy files (which bypass
+    # __init__).
+    flight._controllers = getattr(flight.rocket, "_controllers", [])[:]
+    flight.sensors = flight.rocket.sensors.get_components()
+    flight.sensors_by_name = flight.rocket.sensors_by_name
+    # TODO: custom_events are lost when loading from .rpy because they hold
+    # user-defined callables that are not currently serialized. Add proper
+    # serialization/deserialization for custom_events and restore them here
+    # instead of defaulting to an empty list.
+    flight.custom_events = []
 
 
 def get_class_signature(obj):

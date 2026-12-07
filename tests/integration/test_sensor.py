@@ -109,9 +109,7 @@ def test_export_all_sensors_data(flight_calisto_with_sensors):
         Pytest fixture for the flight of the calisto rocket with a set of ideal
         sensors.
     """
-    FlightDataExporter(flight_calisto_with_sensors).export_sensor_data(
-        "test_sensor_data.json"
-    )
+    FlightDataExporter(flight_calisto_with_sensors).sensor_data("test_sensor_data.json")
     # read the json and parse as dict
     filename = "test_sensor_data.json"
     with open(filename, "r") as f:
@@ -164,7 +162,7 @@ def test_export_single_sensor_data(flight_calisto_with_sensors):
         Pytest fixture for the flight of the calisto rocket with a set of ideal
         sensors.
     """
-    FlightDataExporter(flight_calisto_with_sensors).export_sensor_data(
+    FlightDataExporter(flight_calisto_with_sensors).sensor_data(
         "test_sensor_data.json", "Gyroscope"
     )
     # read the json and parse as dict

@@ -8,6 +8,9 @@ import logging
 import numpy as np
 import simplekml
 
+from rocketpy.mathutils.function import Function
+from rocketpy.tools import deprecated
+
 logger = logging.getLogger(__name__)
 
 
@@ -29,16 +32,17 @@ class FlightDataExporter:
     def __repr__(self):
         return f"FlightDataExporter(name='{self.name}', flight='{type(self._flight).__name__}')"
 
-    def export_pressures(self, file_name, time_step):
-        """Exports the pressure experienced by the rocket during the flight to
-        an external file, the '.csv' format is recommended, as the columns will
-        be separated by commas. It can handle flights with or without
-        parachutes, although it is not possible to get a noisy pressure signal
-        if no parachute is added.
+    def pressures(self, file_name, time_step):
+        """Exports the static pressure experienced by the rocket during flight
+        to an external file. The '.csv' format is recommended; columns are
+        separated by commas.
 
-        If a parachute is added, the file will contain 3 columns: time in
-        seconds, clean pressure in Pascals and noisy pressure in Pascals.
-        For flights without parachutes, the third column will be discarded
+        The file contains 2 columns: time in seconds and static pressure in Pa.
+
+        .. note::
+            Noisy pressure signal export has been removed. To export noisy
+            pressure readings, add a Barometer Sensor with the desired noise
+            model to the rocket and access its data via ``flight.sensor_data``.
 
         This function was created especially for the 'Projeto Jupiter'
         Electronics Subsystems team and aims to help in configuring
@@ -59,20 +63,33 @@ class FlightDataExporter:
         time_points = np.arange(0, f.t_final, time_step)
         # pylint: disable=W1514
         with open(file_name, "w") as file:
-            if len(f.rocket.parachutes) == 0:
-                logger.info("No parachutes in the rocket, saving static pressure.")
-                for t in time_points:
-                    file.write(f"{t:f}, {f.pressure.get_value_opt(t):.5f}\n")
-            else:
-                for parachute in f.rocket.parachutes:
-                    for t in time_points:
-                        p_cl = parachute.clean_pressure_signal_function.get_value_opt(t)
-                        p_ns = parachute.noisy_pressure_signal_function.get_value_opt(t)
-                        file.write(f"{t:f}, {p_cl:.5f}, {p_ns:.5f}\n")
-                    # We need to save only 1 parachute data
-                    break
+            for t in time_points:
+                file.write(f"{t:f}, {f.pressure.get_value_opt(t):.5f}\n")
 
-    def export_data(self, file_name, *variables, time_step=None):
+    def _variable_function(self, variable):
+        """Return the Function of one exportable variable.
+
+        A Flight attribute wins; otherwise the variable is read from the flight
+        solution by state name, which covers states that only some flight
+        phases integrate.
+        """
+        f = self._flight
+        if variable in f.__dict__:
+            return f.__dict__[variable]
+        try:
+            return getattr(f, variable)
+        except AttributeError:
+            pass
+        try:
+            history = f.solution[variable]
+        except KeyError as exc:
+            raise AttributeError(
+                f"Variable '{variable}' is neither a Flight attribute nor a state "
+                f"of this flight's solution."
+            ) from exc
+        return Function(history, "Time (s)", variable, "linear", "constant")
+
+    def data(self, file_name, *variables, time_step=None):
         """Exports flight data to a comma separated value file (.csv).
 
         Data is exported in columns, with the first column representing time
@@ -86,10 +103,15 @@ class FlightDataExporter:
             Do not use forbidden characters, such as / in Linux/Unix and
             `<, >, :, ", /, \\, | ?, *` in Windows.
         variables : strings, optional
-            Names of the data variables which shall be exported. Must be Flight
-            class attributes which are instances of the Function class. Usage
-            example: test_flight.export_data('test.csv', 'z', 'angle_of_attack',
-            'mach_number').
+            Names of the data variables which shall be exported. Each is a
+            Flight attribute that is a Function (``'z'``, ``'angle_of_attack'``,
+            ``'mach_number'``) or the name of a state stored in the flight
+            solution, which is how a state only some flight phases integrate
+            is exported. Usage example:
+            test_flight.exports.data('test.csv', 'z', 'angle_of_attack',
+            'mach_number'). With no names and no ``time_step``, the 14-column
+            state table ``[t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2,
+            w3]`` is written at every integration time step.
         time_step : float, optional
             Time step desired for the data. If None, all integration time steps
             will be exported. Otherwise, linear interpolation is carried out to
@@ -101,7 +123,7 @@ class FlightDataExporter:
         if time_step is None and len(variables) == 0:
             np.savetxt(
                 file_name,
-                f.solution,
+                f.solution.canonical_array,
                 fmt="%.6f",
                 delimiter=",",
                 header=""
@@ -109,6 +131,9 @@ class FlightDataExporter:
                 "X (m),"
                 "Y (m),"
                 "Z (m),"
+                "Vx (m/s),"
+                "Vy (m/s),"
+                "Vz (m/s),"
                 "E0,"
                 "E1,"
                 "E2,"
@@ -147,16 +172,7 @@ class FlightDataExporter:
 
         # Loop through variables, get points and names (for the header)
         for variable in variables:
-            if variable in f.__dict__:
-                variable_function = f.__dict__[variable]
-            # Deal with decorated Flight methods
-            else:
-                try:
-                    variable_function = getattr(f, variable)
-                except AttributeError as exc:
-                    raise AttributeError(
-                        f"Variable '{variable}' not found in Flight class"
-                    ) from exc
+            variable_function = self._variable_function(variable)
             variable_points = variable_function(time_points)
             exported_matrix += [variable_points]
             exported_header += f",{variable_function.__outputs__[0]}"
@@ -172,7 +188,7 @@ class FlightDataExporter:
             encoding="utf-8",
         )
 
-    def export_sensor_data(self, file_name, sensor=None):
+    def sensor_data(self, file_name, sensor=None):
         """Exports sensors data to a file. The file format can be either .csv or
         .json.
 
@@ -215,7 +231,7 @@ class FlightDataExporter:
             json.dump(data_dict, file)
         logger.info("Sensor data exported to: %s", file_name)
 
-    def export_kml(
+    def kml(
         self,
         file_name="trajectory.kml",
         time_step=None,
@@ -299,3 +315,21 @@ class FlightDataExporter:
         # Save the KML
         kml.save(file_name)
         logger.info("File %s saved with success!", file_name)
+
+    # Deprecated aliases -- kept for backward compatibility with the
+    # ``export_*`` method names used prior to v1.15.
+    @deprecated(version="v1.16.0", alternative="pressures")
+    def export_pressures(self, file_name, time_step):
+        return self.pressures(file_name, time_step)
+
+    @deprecated(version="v1.16.0", alternative="data")
+    def export_data(self, file_name, *variables, time_step=None):
+        return self.data(file_name, *variables, time_step=time_step)
+
+    @deprecated(version="v1.16.0", alternative="sensor_data")
+    def export_sensor_data(self, file_name, sensor=None):
+        return self.sensor_data(file_name, sensor)
+
+    @deprecated(version="v1.16.0", alternative="kml")
+    def export_kml(self, *args, **kwargs):
+        return self.kml(*args, **kwargs)

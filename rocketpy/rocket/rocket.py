@@ -357,6 +357,7 @@ class Rocket:
         self.center_of_mass_without_motor = center_of_mass_without_motor
         self.radius = radius
         self.area = np.pi * self.radius**2
+        self._is_point_mass = False
 
         # Eccentricity data initialization
         self.cm_eccentricity_x = 0
@@ -371,6 +372,7 @@ class Rocket:
         self._controllers = []
         self.air_brakes = []
         self.sensors = Components()
+        self.sensors_by_name = {}
         self.aerodynamic_surfaces = Components()
         self.surfaces_cp_to_cdm = {}
         self.rail_buttons = Components()
@@ -1714,20 +1716,15 @@ class Rocket:
             Defines the trigger condition for the parachute ejection system. It
             can be one of the following:
 
-            - A callable function that takes three arguments: \
-
-                1. Freestream pressure in pascals.
-                2. Height in meters above ground level.
-                3. The state vector of the simulation, which is defined as: \
-
-                    .. code-block:: python
-
-                        u = [x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]
-
-                .. note::
-
-                    The function should return ``True`` if the parachute \
-                    ejection system should be triggered and ``False`` otherwise.
+            - A callable function ``trigger(context)`` that returns ``True`` \
+                if the parachute ejection system should be triggered and \
+                ``False`` otherwise. ``context`` holds the simulation values \
+                at the moment of the check, such as ``context.pressure`` \
+                (Pa), ``context.height_agl`` (m), ``context.state`` (the \
+                rocket's states, read by name, such as ``context.state.vz``) \
+                and ``context.previous_state``. See :ref:`triggerdetails` \
+                for how to write a trigger and the values it can read. The \
+                legacy form ``trigger(p, h, y)`` is deprecated.
             - A float value, representing an absolute height in meters. In this \
                 case, the parachute will be ejected when the rocket reaches this \
                 height above ground level.
@@ -1735,7 +1732,8 @@ class Rocket:
                 when the rocket reaches its highest point and starts descending.
             - A tuple ``("time", t_deploy)`` that triggers when flight time \
                 ``t >= t_deploy`` (seconds from flight start). It must be \
-                positive and after the rail exit, or ``Flight`` raises. For a \
+                positive and after both rail buttons leave the rail, or \
+                ``Flight`` raises. For a \
                 delay charge referenced to motor burnout, use \
                 ``("time", motor.burn_out_time + delay)``.
 
@@ -1752,10 +1750,17 @@ class Rocket:
             consider the rocket as flying without a parachute. Default value
             is 0. Must be given in seconds.
         noise : tuple, list, optional
-            List in the format (mean, standard deviation, time-correlation).
-            The values are used to add noise to the pressure signal which is
-            passed to the trigger function. Default value is (0, 0, 0). Units
-            are in pascal.
+            Deprecated, will be removed in v1.16. A list in the format
+            (mean, standard deviation, time-correlation), in Pa. The values
+            are used to add noise to the pressure passed to a trigger written
+            as ``trigger(p, h, y)``, and to the height, worked out from that
+            pressure, that such a trigger and a trigger given as a height
+            use. A trigger written as ``trigger(context)`` reads the pressure
+            and height without noise. A warning is raised if any of the three
+            values is not zero. To trigger a parachute from a measurement with
+            noise, add a Sensor such as a :class:`rocketpy.Barometer` to the
+            rocket and read it inside the trigger function. Default value is
+            (0, 0, 0).
         radius : float, optional
             Length of the non-unique semi-axis (radius) of the inflated
             hemispheroid parachute. If not provided, it is estimated from
@@ -1777,14 +1782,11 @@ class Rocket:
             `radius` is not provided. Typical values: 1.4 for hemispherical
             canopies (default), 0.75 for flat circular canopies, 1.5 for
             extended-skirt canopies. Has no effect when `radius` is given.
-
         Returns
         -------
         parachute : Parachute
-            Parachute containing trigger, sampling_rate, lag, cd_s, noise,
-            radius, drag_coefficient, height, porosity and name. Furthermore,
-            it stores clean_pressure_signal, noise_signal and
-            noisyPressureSignal which are filled in during Flight simulation.
+            Parachute containing trigger, sampling_rate, lag, cd_s, radius,
+            drag_coefficient, height, porosity and name.
         """
         parachute = Parachute(
             name,
@@ -1823,10 +1825,31 @@ class Rocket:
             position = (0, 0, position)
         position = Vector(position)
         self.sensors.add(sensor, position)
+
+        # Update sensors_by_name property
+        if sensor.name in self.sensors_by_name:
+            existing = self.sensors_by_name[sensor.name]
+            if isinstance(existing, list):
+                existing.append(sensor)
+            else:
+                self.sensors_by_name[sensor.name] = [existing, sensor]
+        else:
+            self.sensors_by_name[sensor.name] = sensor
+
+        # Keep track of how many times the sensor is attached to the rocket
         try:
             sensor._attached_rockets[self] += 1
         except KeyError:
             sensor._attached_rockets[self] = 1
+
+        # Create and store a position-specific event for this sensor-position
+        # This allows several objects of the same sensor type to be added to the
+        # rocket in different positions.
+        if not hasattr(self, "_sensor_events"):
+            self._sensor_events = []
+
+        event = sensor.to_event(position)
+        self._sensor_events.append(event)
 
     def add_air_brakes(
         self,
@@ -1836,6 +1859,7 @@ class Rocket:
         clamp=True,
         reference_area=None,
         initial_observed_variables=None,
+        memory=None,
         override_rocket_drag=False,
         return_controller=False,
         name="AirBrakes",
@@ -1874,49 +1898,22 @@ class Rocket:
                 the air brakes are completely retracted and do not contribute to
                 the drag of the rocket.
 
-        controller_function : function, callable
-            An user-defined function responsible for controlling the simulation.
-            This function is expected to take the following arguments, in order:
-
-            1. `time` (float): The current simulation time in seconds.
-            2. `sampling_rate` (float or None): The rate at which the controller
-               function is called, measured in Hertz (Hz). It is None for
-               continuous controllers (called every solver step), so any
-               `1 / sampling_rate` computation must guard against None.
-            3. `state` (list): The state vector of the simulation, structured as
-               `[x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]`.
-            4. `state_history` (list): A record of the rocket's state at each
-               step throughout the simulation. It is organized as a list of
-               lists, ordered oldest to newest, where each sublist is a
-               *time-prefixed* state row `[t, x, y, z, vx, vy, vz, e0, e1, e2,
-               e3, wx, wy, wz]` (the same layout as `Flight.solution`, one
-               leading `time` element ahead of the `state` layout in item 3).
-               The last item corresponds to the most recent recorded step.
-            5. `observed_variables` (list): A list containing the variables that
-               the controller function returns. The initial value in the first
-               step of the simulation of this list is provided by the
-               `initial_observed_variables` argument.
-            6. `interactive_objects` (list): A list containing the objects that
-               the controller function can interact with. The objects are
-               listed in the same order as they are provided in the
-               `interactive_objects` argument.
-            7. `sensors` (list): A list of sensors that are attached to the
-                rocket. The most recent measurements of the sensors are provided
-                with the ``sensor.measurement`` attribute. The sensors are
-                listed in the same order as they are added to the rocket.
-            8. `environment` (Environment): The environment object containing
-                atmospheric conditions, wind data, gravity, and other
-                environmental parameters. This allows the controller to access
-                environmental data locally without relying on global variables.
-
-            This function will be called during the simulation at the specified
-            sampling rate. The function should evaluate and change the observed
-            objects as needed. The function should return None.
-
-            .. note::
-
-                The function will be called according to the sampling rate specified.
-
+        controller_function : callable
+            Function that executes the control logic, with signature
+            ``controller_function(context) -> dict or None``. Invoked once per
+            sample; its return value is appended to the controller log. Set
+            ``air_brakes.deployment_level`` to apply the control action.
+            ``context`` holds the values listed in :class:`rocketpy.Event`
+            (``context.time``, ``context.state``, ``context.height_agl``,
+            ``context.sensors``, ``context.environment``, ``context.rocket``,
+            ``context.flight``, ``context.state_dot``, ``context.pressure``,
+            ``context.previous_state`` and so on) plus ``context.controller``
+            (the :class:`_Controller`) and ``context.controlled.air_brakes``
+            (the :class:`AirBrakes` being controlled).
+            The legacy positional form
+            ``controller_function(time, sampling_rate, state, state_history,
+            observed_variables, interactive_objects[, sensors[, environment]])``
+            is deprecated.
         sampling_rate : float
             The sampling rate of the controller function in Hertz (Hz). This
             means that the controller function will be called every
@@ -1935,6 +1932,17 @@ class Rocket:
             function returns. This list is used to initialize the
             `observed_variables` argument of the controller function. The
             default value is None, which initializes the list as an empty list.
+
+            .. deprecated:: 1.13
+                Passing `initial_observed_variables` directly to
+                ``add_air_brakes`` is deprecated. Provide initial observed
+                variables via the ``memory`` parameter as
+                ``memory={'observed_variables': [...]}`` instead. Support
+                for the positional argument will be removed in v1.14.
+        memory : dict, optional
+            The controller's own dictionary, kept from one run to the next.
+            Read and write it as ``context.controller.memory`` inside
+            ``controller_function``. Defaults to an empty dict.
         override_rocket_drag : bool, optional
             If False, the air brakes drag coefficient will be added to the
             rocket's power off drag coefficient curve. If True, during the
@@ -1951,7 +1959,6 @@ class Rocket:
         controller_name : string, optional
             Controller name. Has no impact in simulation, as it is only used to
             display data in a more organized matter.
-
         Returns
         -------
         air_brakes : AirBrakes
@@ -1968,11 +1975,86 @@ class Rocket:
             deployment_level=0,
             name=name,
         )
+        # Prepare controller memory and compatibility wrapper for
+        # controller_function. The signature is `controller_function(context)`.
+        # To avoid breaking existing user code, wrap legacy functions that
+        # accept positional args.
+        controller_memory = memory.copy() if memory is not None else {}
+
+        # Map initial_observed_variables into controller memory for the
+        # new API while emitting a deprecation warning for the positional
+        # argument usage.
+        if initial_observed_variables is not None:
+            warnings.warn(
+                "Passing `initial_observed_variables` to `add_air_brakes` is "
+                "deprecated; supply them via `memory={'observed_variables': ...}` "
+                "instead. Support for this argument will be removed in v1.14.",
+                DeprecationWarning,
+            )
+            controller_memory["observed_variables"] = initial_observed_variables
+
+        orig_controller = controller_function
+        signature = inspect.signature(orig_controller)
+        parameters = tuple(signature.parameters.values())
+        accepts_var_args = any(
+            p.kind == inspect.Parameter.VAR_POSITIONAL for p in parameters
+        )
+        positional_parameter_count = sum(
+            p.kind
+            in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            )
+            for p in parameters
+        )
+
+        if positional_parameter_count == 1 and not accepts_var_args:
+            controller_wrapper = orig_controller
+        else:
+            # A legacy positional controller must accept one of the supported
+            # signatures (5, 6 or 7 arguments). Reject any other count early so
+            # the user gets a clear error instead of a runtime failure mid-flight.
+            if not accepts_var_args and positional_parameter_count not in (5, 6, 7):
+                raise ValueError(
+                    "controller_function must take the event context as its "
+                    "single argument, like `def controller(context): ...`. A "
+                    "legacy positional controller_function must have 5, 6, or 7 "
+                    f"arguments, but {positional_parameter_count} were given."
+                )
+            warnings.warn(
+                "Calling controller_function with positional arguments is "
+                "deprecated; use controller_function(context) instead. "
+                "Support for positional controller arguments will be removed "
+                "in v1.16.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
+            def controller_wrapper(context):
+                # Build positional args in the historical order described in
+                # the docs.
+                pos_args = [
+                    context["time"],
+                    sampling_rate,
+                    context["canonical_state"],
+                    controller_memory.get("observed_variables", []),
+                    air_brakes,
+                    context["sensors"],
+                    context["environment"],
+                ]
+                if accepts_var_args:
+                    legacy_args = pos_args
+                else:
+                    legacy_args = pos_args[:positional_parameter_count]
+                return orig_controller(*legacy_args)
+
+        # TODO: should this be in the airbrakes object instead?
         _controller = _Controller(
-            interactive_objects=air_brakes,
-            controller_function=controller_function,
+            controller_function=controller_wrapper,
+            controlled_objects=air_brakes,
+            controlled_objects_name="air_brakes",
             sampling_rate=sampling_rate,
-            initial_observed_variables=initial_observed_variables,
+            memory=controller_memory,
             name=controller_name,
         )
         self.air_brakes.append(air_brakes)

@@ -1,7 +1,6 @@
 import json
 import os
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import matplotlib as plt
 import numpy as np
@@ -10,6 +9,7 @@ from scipy import optimize
 
 from rocketpy import Components, Environment, Flight, Function, Rocket
 from rocketpy.simulation import FlightDataExporter
+from rocketpy.simulation.helpers.flight_derivatives import u_dot, u_dot_generalized
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -85,63 +85,30 @@ def setup_rocket_with_given_static_margin(rocket, static_margin):
 # Tests
 
 
-def _make_impact_event_state():
-    flight = object.__new__(Flight)
-    flight.env = SimpleNamespace(elevation=0)
-    flight.solution = [
-        [10.0, 0, 0, 1, 0, 0, -1],
-        [11.0, 0, 0, -1, 0, 0, -1],
-    ]
-    flight.flight_phases = SimpleNamespace(
-        flush_after=MagicMock(), add_phase=MagicMock()
+def test_solution_time_is_monotonically_non_decreasing(flight_calisto_robust):
+    """Test that solution timestamps never go backwards across all phase transitions.
+
+    This covers flights with exact-time events and new flight phases (drogue and
+    main parachute deployments), which are the scenarios most likely to produce
+    out-of-order timestamps at phase boundaries.
+
+    Parameters
+    ----------
+    flight_calisto_robust : rocketpy.Flight
+        Full flight with both drogue and main parachutes enabled.
+    """
+    times = flight_calisto_robust.solution.time
+    backward_steps = np.where(np.diff(times) < 0)[0]
+    assert backward_steps.size == 0, (
+        f"Solution time goes backward at {backward_steps.size} step(s). "
+        f"First occurrence: index {backward_steps[0]}, "
+        f"t={times[backward_steps[0]]:.6f} -> t={times[backward_steps[0] + 1]:.6f}"
     )
-
-    solver = SimpleNamespace(
-        step_size=1.0,
-        dense_output=lambda: lambda _: np.array([2, 3, 0, 4, 5, -6]),
-        status="running",
+    # Confirm both parachutes actually fired so the phase transitions were exercised
+    assert len(flight_calisto_robust.parachute_events) >= 2, (
+        "Expected at least 2 parachute events (drogue + main) but got "
+        f"{len(flight_calisto_robust.parachute_events)}"
     )
-    time_nodes = SimpleNamespace(flush_after=MagicMock(), add_node=MagicMock())
-    phase = SimpleNamespace(solver=solver, time_nodes=time_nodes)
-    return flight, phase
-
-
-@pytest.mark.parametrize(
-    "roots, match",
-    [
-        ([-1 + 0j, 2 + 0j], "No valid roots found"),
-        ([0.25 + 0j, 0.75 + 0j], "Multiple roots found"),
-    ],
-)
-def test_handle_impact_event_reports_invalid_root_counts(roots, match):
-    flight, phase = _make_impact_event_state()
-
-    with patch(
-        "rocketpy.simulation.flight.find_roots_cubic_function", return_value=roots
-    ):
-        with pytest.raises(ValueError, match=match):
-            flight._Flight__handle_impact_event(phase, phase_index=1, node_index=2)
-
-
-def test_handle_impact_event_uses_single_valid_root():
-    flight, phase = _make_impact_event_state()
-
-    with patch(
-        "rocketpy.simulation.flight.find_roots_cubic_function",
-        return_value=[0.5 + 0j],
-    ):
-        handled = flight._Flight__handle_impact_event(
-            phase, phase_index=1, node_index=2
-        )
-
-    assert handled is True
-    assert flight.t == flight.t_final == pytest.approx(10.5)
-    assert flight.impact_velocity == -6
-    assert phase.solver.status == "finished"
-    flight.flight_phases.flush_after.assert_called_once_with(1)
-    flight.flight_phases.add_phase.assert_called_once_with(10.5)
-    phase.time_nodes.flush_after.assert_called_once_with(2)
-    phase.time_nodes.add_node.assert_called_once_with(10.5, [], [], [])
 
 
 def test_get_solution_at_time(flight_calisto):
@@ -196,7 +163,10 @@ def test_get_controller_observed_variables(flight_calisto_air_brakes):
     working as intended."""
     obs_vars = flight_calisto_air_brakes.get_controller_observed_variables()
     assert isinstance(obs_vars, list)
-    assert len(obs_vars) == 0
+    # The basic air brakes controller mutates the deployment level but does not
+    # return observed variables, so every logged entry is None.
+    assert len(obs_vars) > 0
+    assert all(var is None for var in obs_vars)
 
 
 def test_initial_solution_from_flight_sets_initial_time(
@@ -271,9 +241,7 @@ def test_export_sensor_data(flight_calisto_with_sensors):
     flight_calisto_with_sensors : Flight
         Pytest fixture for the flight of the calisto rocket with an ideal accelerometer and a gyroscope.
     """
-    FlightDataExporter(flight_calisto_with_sensors).export_sensor_data(
-        "test_sensor_data.json"
-    )
+    FlightDataExporter(flight_calisto_with_sensors).sensor_data("test_sensor_data.json")
     # read the json and parse as dict
     filename = "test_sensor_data.json"
     with open(filename, "r") as f:
@@ -843,49 +811,6 @@ def test_surface_wind(flight_calisto_custom_wind):
     assert pytest.approx(-5.0, abs=atol) == test.lateral_surface_wind
 
 
-@pytest.mark.skip(reason="legacy tests")
-@pytest.mark.parametrize(
-    "rail_length, out_of_rail_time",
-    [
-        (0.52, 0.5180212542878443),
-        (5.2, 5.180378138072207),
-        (50.2, 50.00897551720473),
-        (100000, 100003.35594050681),
-    ],
-)
-def test_rail_length(calisto_robust, example_plain_env, rail_length, out_of_rail_time):
-    """Tests the rail length parameter of the Flight class. This test simply
-    simulate the flight using different rail lengths and checks if the expected
-    out of rail altitude is achieved. Four different rail lengths are
-    tested: 0.001, 1, 10, and 100000 meters. This provides a good test range.
-    Currently, if a rail length of 0 is used, the simulation will fail in a
-    ZeroDivisionError, which is not being tested here.
-
-    Parameters
-    ----------
-    calisto_robust : rocketpy.Rocket
-        The rocket to be simulated. In this case, the fixture rocket is used.
-        See the conftest.py file for more information.
-    example_plain_env : rocketpy.Environment
-        The environment to be simulated. In this case, the fixture environment
-        is used. See the conftest.py file for more information.
-    rail_length : float, int
-        The length of the rail in meters. It must be a positive number. See the
-        Flight class documentation for more information.
-    out_of_rail_time : float, int
-        The expected time at which the rocket leaves the rail in seconds.
-    """
-    test_flight = Flight(
-        rocket=calisto_robust,
-        environment=example_plain_env,
-        rail_length=rail_length,
-        inclination=85,
-        heading=0,
-        terminate_on_apogee=True,
-    )
-    assert abs(test_flight.z(test_flight.out_of_rail_time) - out_of_rail_time) < 1e-6
-
-
 @patch("matplotlib.pyplot.show")
 def test_lat_lon_conversion_robust(mock_show, example_spaceport_env, calisto_robust):  # pylint: disable=unused-argument
     test_flight = Flight(
@@ -1045,20 +970,20 @@ def test_max_acceleration_power_off_time_with_controllers(
 def _coasting_state(flight, seconds_after_burnout=3.0):
     """Return ``(t, state)`` a few seconds into the coast of a flown flight."""
     t = flight.rocket.motor.burn_out_time + seconds_after_burnout
-    return t, list(flight.get_solution_at_time(t)[1:])
+    return t, list(flight.solution.at(t).values())[:13]
 
 
 def _burning_state(flight, seconds_after_ignition=1.5):
     """Return ``(t, state)`` during the motor burn of a flown flight."""
     t = flight.rocket.motor.burn_start_time + seconds_after_ignition
-    return t, list(flight.get_solution_at_time(t)[1:])
+    return t, list(flight.solution.at(t).values())[:13]
 
 
 def _with_rates(state, w1=0.0, w2=0.0, w3=0.0):
     return [*state[:10], w1, w2, w3]
 
 
-@pytest.mark.parametrize("derivative", [Flight.u_dot, Flight.u_dot_generalized])
+@pytest.mark.parametrize("derivative", [u_dot, u_dot_generalized])
 def test_an_angular_rate_is_aerodynamically_damped(flight_calisto_robust, derivative):
     """A rate about any body axis must produce an angular acceleration against it.
 
@@ -1092,8 +1017,8 @@ def test_solid_propulsion_and_generalized_equations_agree_when_rotating(
     flight = flight_calisto_robust
     t, state = _coasting_state(flight)
     pitching = _with_rates(state, w1=2.0)
-    solid = Flight.u_dot(flight, t, pitching)
-    generalized = Flight.u_dot_generalized(flight, t, pitching)
+    solid = u_dot(flight, t, pitching)
+    generalized = u_dot_generalized(flight, t, pitching)
     assert solid[10] == pytest.approx(generalized[10], rel=0.1)
     assert solid[3:6] == pytest.approx(generalized[3:6], rel=0.05)
 
@@ -1109,8 +1034,8 @@ def test_solid_propulsion_roll_gives_no_lateral_acceleration_in_the_burn(
     """
     flight = flight_calisto_robust
     t, state = _burning_state(flight)
-    still = Flight.u_dot(flight, t, _with_rates(state))
-    rolling = Flight.u_dot(flight, t, _with_rates(state, w3=20.0))
+    still = u_dot(flight, t, _with_rates(state))
+    rolling = u_dot(flight, t, _with_rates(state, w3=20.0))
     assert flight.rocket.motor.propellant_mass(t) > 1
     assert rolling[3:6] == pytest.approx(still[3:6], abs=1e-6)
 
@@ -1131,13 +1056,13 @@ def test_solid_propulsion_and_generalized_equations_agree_in_the_burn(
     rotating = _with_rates(state, w1=1.5, w2=-1.0, w3=15.0)
     pitching = _with_rates(state, w1=2.0)
 
-    solid = Flight.u_dot(flight, t, rotating)
-    generalized = Flight.u_dot_generalized(flight, t, rotating)
+    solid = u_dot(flight, t, rotating)
+    generalized = u_dot_generalized(flight, t, rotating)
     assert solid[3:6] == pytest.approx(generalized[3:6], abs=0.3)
 
     damping = [
         derivative(flight, t, pitching)[10] - derivative(flight, t, still)[10]
-        for derivative in (Flight.u_dot, Flight.u_dot_generalized)
+        for derivative in (u_dot, u_dot_generalized)
     ]
     assert damping[0] < 0
     assert damping[0] == pytest.approx(damping[1], rel=0.03)
@@ -1186,7 +1111,7 @@ def test_time_trigger_before_rail_exit_is_refused(
         ValueError,
         match=(
             rf"Parachute 'early' is set to deploy at {t_deploy:g} s, "
-            r"before the rocket leaves the rail at 0\.363 s"
+            r"while the rocket is still on the rail"
         ),
     ):
         _fly(rocket, example_plain_env, time_overshoot=time_overshoot)
@@ -1199,7 +1124,7 @@ def test_callable_trigger_on_the_rail_is_refused(
     rocket = _calisto_with_early_chute(
         calisto_motorless, cesaroni_m1670, lambda p, h, y: y[2] > 0.5
     )
-    with pytest.raises(ValueError, match="before the rocket leaves the rail"):
+    with pytest.raises(ValueError, match="while the rocket is still on the rail"):
         _fly(rocket, example_plain_env)
 
 

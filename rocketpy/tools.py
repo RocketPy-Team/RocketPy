@@ -178,6 +178,18 @@ def find_roots_cubic_function(a, b, c, d):
         Note that the roots may be complex numbers. The roots are ordered
         in the tuple as x1, x2, x3.
 
+        Always three values, so that a caller can unpack them without checking
+        the shape of the function first. When the function is not really cubic
+        (``a`` is zero, so it is a quadratic, a line, or a constant), the
+        positions with no root to report hold ``nan``.
+
+    Notes
+    -----
+    A cubic Hermite fit over a step where the quantity changes at a constant
+    rate, a rocket descending at its terminal speed for example, has no cubic
+    term at all. The degenerate cases below are the ordinary way that shows up,
+    not an error.
+
     References
     ----------
     - Cardano's method: https://en.wikipedia.org/wiki/Cubic_function#Cardano's_method
@@ -197,10 +209,47 @@ def find_roots_cubic_function(a, b, c, d):
     number.
     >>> x1.real, x2.real, x3.real
     (-1.0, 3.0, 1.0)
+
+    A straight line only has one root, so the other two are ``nan``:
+    >>> x1, x2, x3 = find_roots_cubic_function(0, 0, 2, -4)
+    >>> x1.real
+    2.0
     """
+    no_root = complex(float("nan"), float("nan"))
+
+    if a == 0:
+        # Not a cubic. Fall back to the quadratic, linear or constant case.
+        if b == 0:
+            if c == 0:
+                return no_root, no_root, no_root
+            return complex(-d / c), no_root, no_root
+        # The textbook formula subtracts two nearly equal numbers when b is
+        # tiny next to c, which ruins the root near -d / c. Adding terms of
+        # the same sign instead keeps both roots accurate.
+        discriminant = complex(c**2 - 4 * b * d) ** 0.5
+        if c * discriminant.real >= 0:
+            q = -(c + discriminant) / 2
+        else:
+            q = -(c - discriminant) / 2
+        if q == 0:
+            # c and d are both zero: b * x**2 has a double root at zero
+            return complex(0), complex(0), no_root
+        return q / b, d / q, no_root
+
     delta_0 = b**2 - 3 * a * c
     delta_1 = 2 * b**3 - 9 * a * b * c + 27 * d * a**2
-    c1 = ((delta_1 + (delta_1**2 - 4 * delta_0**3) ** (0.5)) / 2) ** (1 / 3)
+
+    if delta_0 == 0 and delta_1 == 0:
+        # The cubic is a perfect cube, so all three roots sit at the same place.
+        triple_root = complex(-b / (3 * a))
+        return triple_root, triple_root, triple_root
+
+    root_term = (delta_1**2 - 4 * delta_0**3) ** 0.5
+    c1 = ((delta_1 + root_term) / 2) ** (1 / 3)
+    if c1 == 0:
+        # The two terms cancelled. The other sign of the square root gives a
+        # usable cube root, and either one solves the same cubic.
+        c1 = ((delta_1 - root_term) / 2) ** (1 / 3)
 
     c2_0 = c1
     x1 = -(1 / (3 * a)) * (b + c2_0 + delta_0 / c2_0)
@@ -444,6 +493,47 @@ def inverted_haversine(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
     lon1_deg = np.rad2deg(lon1_rad)
 
     return lat1_deg, lon1_deg
+
+
+def inverted_haversine_array(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
+    """Array-capable inverse haversine. Identical to :func:`inverted_haversine`
+    but uses numpy ufuncs so ``distance`` and ``bearing`` may be numpy arrays.
+
+    Parameters
+    ----------
+    lat0 : float
+        Origin latitude coordinate, in degrees.
+    lon0 : float
+        Origin longitude coordinate, in degrees.
+    distance : float or np.ndarray
+        Distance from the origin point, in meters.
+    bearing : float or np.ndarray
+        Azimuth (or bearing compass) from the origin point, in degrees.
+    earth_radius : float, optional
+        Earth radius, in meters. Default value is 6.3781e6.
+
+    Returns
+    -------
+    lat1 : float or np.ndarray
+        New latitude coordinate(s), in degrees.
+    lon1 : float or np.ndarray
+        New longitude coordinate(s), in degrees.
+    """
+    lat0_rad = np.deg2rad(lat0)
+    lon0_rad = np.deg2rad(lon0)
+    bearing_rad = np.deg2rad(bearing)
+
+    lat1_rad = np.arcsin(
+        np.sin(lat0_rad) * np.cos(distance / earth_radius)
+        + np.cos(lat0_rad) * np.sin(distance / earth_radius) * np.cos(bearing_rad)
+    )
+
+    lon1_rad = lon0_rad + np.arctan2(
+        np.sin(bearing_rad) * np.sin(distance / earth_radius) * np.cos(lat0_rad),
+        np.cos(distance / earth_radius) - np.sin(lat0_rad) * np.sin(lat1_rad),
+    )
+
+    return np.rad2deg(lat1_rad), np.rad2deg(lon1_rad)
 
 
 def mercator_to_wgs84(x, y, earth_radius=6.3781e6):

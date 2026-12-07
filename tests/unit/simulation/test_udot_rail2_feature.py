@@ -105,10 +105,9 @@ def _bare_flight(grain_density=1815, **kwargs):
 
 
 def _phase_names(flight):
-    return [
-        phase.derivative.__name__ if phase.derivative is not None else None
-        for phase in flight.flight_phases.list
-    ]
+    """Names of the kinds of phase the flight went through, in order:
+    "rail", "tip_off", "six_dof", "parachute" and so on."""
+    return [phase.dynamics.name for phase in flight.solution.phases]
 
 
 def _lower_button_body_position(rocket):
@@ -143,9 +142,9 @@ def test_udot_rail2_runs_between_the_rail_phase_and_free_flight(
     flight = _make_flight(calisto_robust, example_spaceport_env)
     names = _phase_names(flight)
 
-    assert "udot_rail2" in names
-    assert names.index("udot_rail1") < names.index("udot_rail2")
-    assert names.index("udot_rail2") < names.index("u_dot_generalized")
+    assert "tip_off" in names
+    assert names.index("rail") < names.index("tip_off")
+    assert names.index("tip_off") < names.index("six_dof")
 
 
 def test_udot_rail2_window_starts_and_ends_at_the_button_exits(
@@ -334,7 +333,8 @@ def test_udot_rail2_reports_the_accelerations_it_integrates():
     assert abs(u_dot[10]) > 0.1
     assert flight.alpha1(time) == pytest.approx(u_dot[10], rel=1e-9)
     assert flight.alpha2(time) == pytest.approx(u_dot[11], rel=1e-9)
-    assert flight.alpha3(time) == 0
+    # Zero up to the round-off of the spline through the stored values
+    assert flight.alpha3(time) == pytest.approx(0, abs=1e-12)
     assert flight.ax(time) == pytest.approx(u_dot[3], abs=1e-9)
     assert flight.ay(time) == pytest.approx(u_dot[4], rel=1e-9)
     assert flight.az(time) == pytest.approx(u_dot[5], rel=1e-9)
@@ -418,7 +418,7 @@ def test_udot_rail2_is_skipped_where_it_cannot_run(
     flight.prints.out_of_rail_conditions()
     flight.plots._mark_tip_off_window(axes)
 
-    assert "udot_rail2" not in _phase_names(flight)
+    assert "tip_off" not in _phase_names(flight)
     assert flight.tip_off_end_time == flight.out_of_rail_time
     assert flight.tip_off_duration == 0
     assert "Tip-Off State" not in capsys.readouterr().out
@@ -438,7 +438,7 @@ def test_udot_rail2_is_skipped_for_a_given_initial_solution(
         calisto_robust, example_spaceport_env, initial_solution=mid_flight_state
     )
 
-    assert "udot_rail2" not in _phase_names(continuation)
+    assert "tip_off" not in _phase_names(continuation)
     assert continuation.tip_off_duration == 0
 
 
@@ -498,24 +498,19 @@ def test_udot_rail2_window_survives_saving_the_flight(
     )
 
 
-def test_udot_rail2_gives_way_to_a_parachute_opened_inside_the_window(
+def test_udot_rail2_refuses_a_parachute_triggered_inside_the_window(
     calisto_robust, example_spaceport_env
 ):
-    """A parachute that opens while the lower button is still on the rail takes
-    over the flight. The lower button exit must not hand it back to free
-    flight afterwards, and no complete window is reported."""
+    """The lower button is still on the rail during the window, so a parachute
+    cannot open there any more than with both buttons on the rail."""
     window = _make_flight(calisto_robust, example_spaceport_env)
     inside = 0.5 * (window.out_of_rail_time + window.tip_off_end_time)
     calisto_robust.add_parachute(
         name="early", cd_s=1.0, trigger=("time", inside), sampling_rate=500
     )
 
-    flight = _make_flight(calisto_robust, example_spaceport_env)
-    names = _phase_names(flight)
-
-    assert "udot_rail2" in names
-    assert "u_dot_generalized" not in names[names.index("u_dot_parachute") :]
-    assert flight.tip_off_duration == 0
+    with pytest.raises(ValueError, match="'early' .* while the rocket is still on"):
+        _make_flight(calisto_robust, example_spaceport_env)
 
 
 def test_udot_rail2_reports_no_window_when_the_flight_ends_inside_it(
@@ -529,8 +524,8 @@ def test_udot_rail2_reports_no_window_when_the_flight_ends_inside_it(
     flight = _make_flight(calisto_robust, example_spaceport_env, max_time=inside)
 
     names = _phase_names(flight)
-    assert "udot_rail2" in names
-    assert "u_dot_generalized" not in names
+    assert "tip_off" in names
+    assert "six_dof" not in names
     assert flight.tip_off_duration == 0
 
 
@@ -549,5 +544,5 @@ def test_udot_rail2_is_skipped_when_the_upper_button_starts_off_the_rail(
     )
 
     assert flight.effective_1rl < 0 < flight.effective_2rl
-    assert "udot_rail2" not in _phase_names(flight)
+    assert "tip_off" not in _phase_names(flight)
     assert flight.tip_off_duration == 0

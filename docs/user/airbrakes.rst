@@ -1,3 +1,5 @@
+.. _airbrakes:
+
 Air Brakes
 ==========
 
@@ -118,6 +120,12 @@ reaches 1500 meters above the ground. The deployment level will be function of t
 vertical velocity at the current time step and of the vertical velocity at the
 previous time step.
 
+To read the vertical velocity from the previous controller call, use
+``context.previous_state``. That is the state from the previous run of
+*this controller*, so it is always exactly one control step back. Reading the
+flight solution instead would give you the last stored trajectory point, which
+advances on the solver's schedule rather than the controller's.
+
 Also, the controller function will check for the burnout of the rocket's motor
 and only deploy the air brakes if the rocket has reached burnout.
 
@@ -129,13 +137,16 @@ Lets define the controller function:
 
 .. jupyter-execute::
 
-    def controller_function(
-        time, sampling_rate, state, state_history, observed_variables, air_brakes, sensors, environment
-    ):
-        # state = [x, y, z, vx, vy, vz, e0, e1, e2, e3, wx, wy, wz]
-        altitude_ASL = state[2]
-        altitude_AGL = altitude_ASL - environment.elevation
-        vx, vy, vz = state[3], state[4], state[5]
+    def controller_function(context):
+        time = context.time
+        state = context.state  # the states, by name
+        sampling_rate = context.sampling_rate
+        motor = context.rocket.motor
+        environment = context.environment
+        air_brakes = context.controlled.air_brakes
+        altitude_ASL = state.z
+        altitude_AGL = context.height_agl
+        vx, vy, vz = state.vx, state.vy, state.vz
 
         # Get winds in x and y directions
         wind_x, wind_y = environment.wind_velocity_x(altitude_ASL), environment.wind_velocity_y(altitude_ASL)
@@ -146,16 +157,16 @@ Lets define the controller function:
         ) ** 0.5
         mach_number = free_stream_speed / environment.speed_of_sound(altitude_ASL)
 
-        # Get previous state from state_history
-        previous_state = state_history[-1]
-        previous_vz = previous_state[5]
+        # Get the state from the previous controller call
+        previous_state = context.previous_state
+        previous_vz = previous_state.vz if previous_state is not None else vz
 
         # If we wanted to we could get the returned values from observed_variables:
         # returned_time, deployment_level, drag_coefficient = observed_variables[-1]
 
         # Check if the rocket has reached burnout
-        if time < Pro75M1670.burn_out_time:
-            return None
+        if time < motor.burn_out_time:
+            air_brakes.deployment_level = 0
 
         # If below 1500 meters above ground level, air_brakes are not deployed
         if altitude_AGL < 1500:
@@ -326,13 +337,6 @@ controller function. If you want to disable this feature, set ``clamp`` to
 Simulating a Flight
 -------------------
 
-.. important::
-
-    To simulate the air brakes successfully, we must set ``time_overshoot`` to
-    ``False``. This way the simulation will run at the time step defined by our
-    controller sampling rate. Be aware that this will make the simulation run
-    **much** slower.
-
 We will be terminating the simulation at apogee, by setting
 ``terminate_at_apogee`` to ``True``. This way the simulation will stop when the
 rocket reaches apogee, and we will save some time.
@@ -345,7 +349,6 @@ rocket reaches apogee, and we will save some time.
         rail_length=5.2,
         inclination=85,
         heading=0,
-        time_overshoot=False,
         terminate_on_apogee=True,
     )
 
@@ -368,7 +371,7 @@ Then we can plot the data we want.
 
     time_list, deployment_level_list, drag_coefficient_list = [], [], []
 
-    obs_vars = test_flight.get_controller_observed_variables()
+    obs_vars = test_flight._controllers[0].log
 
     for time, deployment_level, drag_coefficient in obs_vars:
         time_list.append(time)
