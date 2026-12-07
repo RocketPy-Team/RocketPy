@@ -11,6 +11,7 @@ from rocketpy.mathutils.function import Function
 from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.prints.flight_prints import _FlightPrints
 from rocketpy.simulation.events.views import sensor_positions
+from rocketpy.simulation.helpers.dynamics import FULL_POST_PROCESS_VARS
 from rocketpy.simulation.flight_data_exporter import FlightDataExporter
 from rocketpy.simulation.solution import Solution, _ResultsDict
 
@@ -272,6 +273,15 @@ def set_minimal_flight_attributes(flight, obj):
             elif attribute == "tip_off_end_time":
                 # Saved before the tip-off phase existed: there was no window
                 flight.tip_off_end_time = flight.out_of_rail_time
+
+    # The solution cannot work out its post-process variables again without
+    # the equations of motion, so it gives the histories saved with the flight
+    flight.solution._saved_post = {
+        name: np.asarray(obj[name].source)
+        for name in FULL_POST_PROCESS_VARS
+        if isinstance(obj.get(name), Function)
+        and isinstance(obj[name].source, np.ndarray)
+    }
 
     # Lower button forces of the tip-off phase, absent from older files
     flight._tip_off_button_forces = obj.get("tip_off_button_forces", [])

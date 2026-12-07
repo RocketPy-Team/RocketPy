@@ -14,15 +14,17 @@ from rocketpy.simulation.events.event_context import (
 from rocketpy.simulation.events.event_execution import (
     apply_event_commands,
     apply_event_list_updates,
-    apply_rollback_command,
-    rewind,
+    call_events,
+    cut_step,
+    run_step_events,
+    split_events,
 )
 from rocketpy.simulation.helpers.dynamics import (
     CANONICAL_STATE_NAMES,
     SIX_DOF_DYNAMICS,
     _PhaseDynamics,
 )
-from rocketpy.simulation.helpers.flight_phase import _FlightPhases, _TimeNodes
+from rocketpy.simulation.helpers.flight_phase import _FlightPhases
 from rocketpy.simulation.solution import Solution
 
 
@@ -71,8 +73,12 @@ def _callback_record_kwargs(context):
     context.record(time=context["time"], vz=context["state"][5])
 
 
-def _trigger_returns_int(_context) -> int:
-    return 1
+def _trigger_returns_numpy_bool(_context) -> np.bool_:
+    return np.bool_(True)
+
+
+def _trigger_annotated_as_text(_context) -> "np.bool_":
+    return np.bool_(True)
 
 
 def _enable_on_raises(_context):
@@ -187,6 +193,14 @@ def test_trigger_rejects_unknown_preset():
         Event(callback=_callback_record_kwargs, trigger="unknown")
 
 
+@pytest.mark.parametrize("sampling_rate", [0, -10])
+def test_sampling_rate_must_be_positive(sampling_rate):
+    """A zero or negative sampling rate cannot be checked in time."""
+
+    with pytest.raises(ValueError, match="must be a positive"):
+        Event(callback=_callback_record_kwargs, sampling_rate=sampling_rate)
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
@@ -215,10 +229,6 @@ def test_callback_validation_rejects_invalid_callbacks(kwargs, message):
             {"trigger": lambda: True, "callback": _callback_record_kwargs},
             "Trigger function must take the event context as its single",
         ),
-        (
-            {"trigger": _trigger_returns_int, "callback": _callback_record_kwargs},
-            "Trigger function return annotation must be bool when provided",
-        ),
     ],
 )
 def test_trigger_validation_rejects_invalid_triggers(kwargs, message):
@@ -226,6 +236,17 @@ def test_trigger_validation_rejects_invalid_triggers(kwargs, message):
 
     with pytest.raises(ValueError, match=message):
         Event(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "trigger", [_trigger_returns_numpy_bool, _trigger_annotated_as_text]
+)
+def test_a_trigger_return_annotation_is_not_checked(trigger):
+    """What a trigger returns is read as true or false, whatever its
+    annotation says, as with NumPy booleans or postponed annotations."""
+    event = Event(callback=_callback_record_kwargs, trigger=trigger)
+
+    assert event.trigger is trigger
 
 
 @pytest.mark.parametrize(
@@ -396,8 +417,8 @@ def test_call_supports_trigger_only_callback_only_and_disable_commands():
     assert event.commands._disabled is True
 
 
-def test_enable_on_is_checked_before_the_trigger_and_disable_on_after():
-    """When both gates are true on one check, the event fires and ends disabled."""
+def test_an_event_is_not_turned_on_while_its_disable_on_holds():
+    """Turned on, it would run and be turned off again at every check."""
 
     event = Event(
         callback=_callback_record_kwargs,
@@ -407,11 +428,35 @@ def test_enable_on_is_checked_before_the_trigger_and_disable_on_after():
         disable_on=_always_true,
     )
 
-    assert event(_context(time=1.0, state=[0.0] * 13)) is True
-    assert len(event._records["time"]) == 1
-    # enable_on queued an enable, then disable_on queued a disable: the disable
-    # is what the simulation applies
-    assert event.commands._disabled is True
+    assert event(_context(time=1.0, state=[0.0] * 13)) is False
+    assert not event._records
+    assert event.commands._disabled is None
+
+
+@pytest.mark.parametrize("sampling_rate", [None, 1])
+def test_enable_on_and_disable_on_bound_the_time_an_event_runs(sampling_rate):
+    """``enable_on=10`` with ``disable_on=12`` runs the event from 10 s to
+    12 s: it is turned on once, and off once."""
+    ran = []
+    event = Event(
+        lambda context: ran.append(context.time),
+        sampling_rate=sampling_rate,
+        enabled=False,
+        enable_on=10.0,
+        disable_on=12.0,
+        name="Window",
+    )
+    flight, phase, _ = _flight_in_a_step()
+    flight.events = flight._events_by_priority = [event]
+
+    for time in (9.0, 10.0, 11.0, 12.0, 13.0, 14.0):
+        flight.t = time
+        call_events(flight, [event], phase, 0, time, flight.y_sol)
+
+    assert ran == [10.0, 11.0, 12.0]
+    assert event.enabled_times == [10.0]
+    assert event.disabled_times == [12.0]
+    assert event.enabled is False
 
 
 def test_call_returns_false_when_enable_gate_is_absent_or_raises():
@@ -498,6 +543,7 @@ def test_call_returns_false_when_enable_gate_is_absent_or_raises():
     trigger_phase_blocked_event = Event(
         callback=_callback_record_kwargs,
         trigger=_always_true,
+        enabled=False,
     )
     trigger_phase_blocked_event._call_enable_on = lambda _context: False
     assert (
@@ -525,13 +571,14 @@ def test_call_returns_false_when_trigger_fails_and_disable_gate_handles_errors()
     )
 
     assert (
-        event._call_trigger(
+        event(
             _context(
                 time=1.0,
                 flight=SimpleNamespace(solution=[]),
                 phase=None,
                 state=np.zeros(13),
-            )
+            ),
+            trigger_only=True,
         )
         is True
     )
@@ -594,6 +641,34 @@ def test_call_refines_exact_time():
     assert event._records["vz"][0][1] == pytest.approx(0.0)
     assert event.commands.exact_time == pytest.approx(0.5)
     assert event.commands.exact_state[5] == pytest.approx(0.0)
+
+
+def test_exact_time_searches_the_whole_step_past_an_inserted_row():
+    """Another event of the step inserted its row after the crossing: the
+    search still runs from the step's start and finds it."""
+    solution = _canonical_solution(_sample_state(0.0, 1.0))
+    solution._append_step(list(_sample_state(1.0, -1.0)))
+    solution._insert_in_step(list(_sample_state(0.8, -0.6)))
+    flight = SimpleNamespace(solution=solution, env=SimpleNamespace(elevation=0.0))
+    phase = _FakePhase(_linear_interpolator)
+
+    event = Event(
+        callback=_callback_record_kwargs,
+        trigger=_always_true,
+        exact_time_function=_exact_time_function,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        event(
+            _context(
+                flight=flight,
+                phase=phase,
+                time=1.0,
+                state=_sample_state(1.0, -1.0)[1:],
+            )
+        )
+
+    assert event.commands.exact_time == pytest.approx(0.5)
 
 
 def test_call_falls_back_to_sampled_time_when_exact_time_solver_fails():
@@ -848,21 +923,6 @@ def test_dt_is_none_on_the_first_check_without_a_sampling_rate():
     assert dts == [None, 0.5]
 
 
-def test_going_back_in_time_drops_what_happened_after():
-    event = Event(callback=_callback_record_kwargs)
-    for t in (1.0, 2.0, 3.0):
-        event(_context(time=t, state=[0.0] * 13))
-    event.disabled_times.extend([1.5, 2.5])
-    event.enabled_times.append(2.8)
-
-    event._drop_after(2.0)
-
-    assert event.triggered_times == [1.0, 2.0]
-    assert event.disabled_times == [1.5]
-    assert event.enabled_times == []
-    assert [t for t, _ in event._records["time"]] == [1.0, 2.0]
-
-
 def test_a_verbose_event_reports_its_checks_at_info():
     messages = []
     handler = logging.Handler(logging.INFO)
@@ -967,12 +1027,11 @@ def test_previous_state_is_built_once_per_check():
 def test_reset_clears_previous_state():
     event = Event(callback=lambda context: None, trigger=lambda context: False)
     event(EventContext(_build_event_call_kwargs(1.0, [1.0] * 13)))
-    assert event._previous_state is not None
+    assert event._previous_check_values[0] is not None
 
     event.reset()
 
-    assert event._previous_state is None
-    assert event._previous_time is None
+    assert event._previous_check_values == (None, None, None, ())
 
 
 # ---------------------------------------------------------------------------
@@ -983,19 +1042,13 @@ def test_reset_clears_previous_state():
 def test_sample_on_a_step_boundary_is_checked_exactly_once():
     """A sampled check landing on a step boundary must run once, in one step.
 
-    Drives the real scheduling code in :class:`Flight` rather than restating
-    what it is supposed to do, so that reverting either half of the fix fails
-    here: the node list no longer carrying a skipped sentinel at the step end,
-    or the consumer walking every node instead of dropping the last one.
+    Drives the flight's own step loop rather than restating what it is
+    supposed to do: the step that ends on a sampling time runs it, and the
+    step that starts there does not run it again.
 
     Uses a 4 Hz rate so the sampling times are exact in binary and the boundary
     genuinely coincides with a check.
     """
-    # imported here only to keep Flight out of this module's import graph
-    from rocketpy.simulation.flight import (  # pylint: disable=import-outside-toplevel
-        Flight,
-    )
-
     checked = []
 
     def trigger(context):
@@ -1009,16 +1062,17 @@ def test_sample_on_a_step_boundary_is_checked_exactly_once():
     )
 
     def run_one_step(start, end):
-        """Run Flight's sampled-event pass over a single solver step."""
+        """Run the flight's events over a single solver step."""
         solution = Solution()
         solution._start_phase(
             SIX_DOF_DYNAMICS, tuple([0.0] * 13), t_start=0.0, name="test"
         )
         solution._append([start, *[start] * 13])
-        solution._append([end, *[end] * 13])
+        solution._append_step([end, *[end] * 13])
 
         flight = SimpleNamespace(
-            _overshootable_events=[event],
+            _events_by_priority=[event],
+            time_overshoot=True,
             solution=solution,
             t=end,
             y_sol=[end] * 13,
@@ -1033,15 +1087,10 @@ def test_sample_on_a_step_boundary_is_checked_exactly_once():
             dynamics=SIX_DOF_DYNAMICS,
             solver=SimpleNamespace(
                 step_size=end - start,
-                dense_output=lambda: lambda t: [t] * 13,
+                dense_output=lambda: lambda t: np.array([t] * 13),
             ),
         )
-        # The real node builder, so both halves of the fix are under test: the
-        # nodes this produces, and how the caller below walks them.
-        flight._Flight__build_overshootable_nodes = lambda: (
-            Flight._Flight__build_overshootable_nodes(flight)
-        )
-        Flight._Flight__process_overshootable_nodes(flight, phase, 0, 0)
+        run_step_events(flight, phase, 0)
 
     checked.clear()
     run_one_step(0.25, 0.5)
@@ -1067,22 +1116,9 @@ def _flight_shell_for_added_events():
         solution=Solution(),
         events=[],
         custom_events=[],
-        _overshootable_events=[],
-        _non_overshootable_events=[],
+        _events_by_priority=[],
         _output_events={},
         time_overshoot=False,
-    )
-
-
-def _phase_shell():
-    """A stand-in flight phase whose time nodes accept a new event."""
-    return SimpleNamespace(
-        time_nodes=SimpleNamespace(
-            add_event=lambda *_args, **_kwargs: None,
-            sort=lambda: None,
-            merge=lambda: None,
-        ),
-        time_bound=10.0,
     )
 
 
@@ -1092,11 +1128,10 @@ def test_adding_an_ordinary_event_does_not_warn():
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        apply_event_list_updates(
-            flight, SimpleNamespace(new_events=[added]), _phase_shell(), 1.0
-        )
+        apply_event_list_updates(flight, SimpleNamespace(new_events=[added]))
 
     assert flight.events == [added]
+    assert split_events(flight)[0] == [added]
 
 
 # ---------------------------------------------------------------------------
@@ -1301,7 +1336,7 @@ def test_binding_swaps_the_values_that_belong_to_one_event():
     """Two events at the same node must not read each other's history."""
     context = _context(time=1.0, state=[0.0] * 13)
     watcher = _tracking_event("watcher")
-    watcher._previous_time = 0.5
+    watcher._previous_check_values = (None, 0.5, None, ())
     plain = _tracking_event("plain")
 
     context.bind(watcher)
@@ -1460,13 +1495,12 @@ def test_resetting_an_event_forgets_the_phase_it_was_in():
     )
     phase = SimpleNamespace(name="ascent")
     event(_phase_context(0.0, phase, 0.25))
-    assert event._previous_raw_state is not None
-    assert event._previous_phase_names == ("x", "heading")
+    assert event._previous_check_values[2] is not None
+    assert event._previous_check_values[3] == ("x", "heading")
 
     event.reset()
 
-    assert event._previous_raw_state is None
-    assert event._previous_phase_names == ()
+    assert event._previous_check_values == (None, None, None, ())
 
 
 # ---------------------------------------------------------------------------
@@ -1683,8 +1717,8 @@ def test_a_phase_state_cannot_take_a_name_the_state_uses(taken):
         _PhaseDynamics("custom", None, ("x", "y", "z", taken))
 
 
-# A rollback and the flight's schedule: its phases, its events and which are
-# enabled, its surface switches and its parachutes
+# The flight's schedule: its phases, its events and which are enabled, its
+# surface switches and its parachutes
 
 
 class _Surface:
@@ -1711,10 +1745,6 @@ def _flight_in_a_step(t=2.0):
     events = [every_step, stepped_over, stopped_at]
     phases = _FlightPhases(t_initial=0.0, initial_dynamics=None, max_time=100.0)
     phase = phases[0]
-    phase.time_nodes = _TimeNodes()
-    for node_time in (0.0, 50.0, 100.0):
-        phase.time_nodes.add_node(node_time, [])
-    phase.time_nodes.add_continuous_events([every_step])
     phase.solver = SimpleNamespace(status="running")
     surface = _Surface()
     flight = SimpleNamespace(
@@ -1724,17 +1754,18 @@ def _flight_in_a_step(t=2.0):
         flight_phases=phases,
         events=list(events),
         custom_events=list(events),
-        _overshootable_events=[stepped_over],
-        _non_overshootable_events=[every_step, stopped_at],
+        _events_by_priority=list(events),
         _output_events={},
         _surface_switches={},
         parachute_events=[],
         # Off the rail and past the tip-off, where a parachute may come out
         tip_off_end_state=_sample_state(1.0, 1.0),
+        out_of_rail_state=_sample_state(1.0, 1.0),
         time_overshoot=True,
         _controls={},
-        _step_log={},
-        _schedule_log=[],
+        _control_limits={},
+        _sensors_by_key={},
+        env=SimpleNamespace(elevation=0.0),
         rocket=SimpleNamespace(aerodynamic_surfaces=[(surface, None)]),
     )
     return flight, phase, surface
@@ -1744,13 +1775,11 @@ def _schedule(flight, phase):
     """Everything of the flight's schedule, as plain values to compare."""
     return (
         [(kept.name, kept.t, kept.time_bound) for kept in flight.flight_phases.list],
-        [(node.t, list(node.events)) for node in phase.time_nodes.list],
-        list(phase.time_nodes.continuous_events),
+        phase.over,
         phase.solver.status,
         [(event.name, event.enabled) for event in flight.events],
         [event.name for event in flight.custom_events],
-        [event.name for event in flight._overshootable_events],
-        [event.name for event in flight._non_overshootable_events],
+        [[event.name for event in events] for events in split_events(flight)],
         dict(flight._output_events),
         {s.name: list(rows) for s, rows in flight._surface_switches.items()},
         list(flight.parachute_events),
@@ -1764,8 +1793,8 @@ def _apply(flight, phase, time, queue, event=None):
     event.commands.reset()
     queue(event.commands, flight)
     if event.commands.changes_trajectory and time < flight.t:
-        apply_rollback_command(flight, time, flight.y_sol, event.commands)
-    apply_event_commands(flight, event, event.commands, phase, 0, 0, time)
+        cut_step(flight, time, flight.y_sol)
+    apply_event_commands(flight, event, event.commands, phase, 0, time)
     return event
 
 
@@ -1836,54 +1865,19 @@ _SCHEDULE_CHANGES = [
 @pytest.mark.parametrize(
     "change", _SCHEDULE_CHANGES, ids=lambda change: change.__name__
 )
-def test_a_rollback_undoes_what_an_event_did_to_the_schedule(change):
-    """Whatever an event's commands changed after the time the flight goes
-    back to is put back as it was."""
+def test_what_an_event_asks_for_changes_the_schedule(change):
     flight, phase, _ = _flight_in_a_step()
     before = _schedule(flight, phase)
     event = flight.events[0] if change is _disable_itself else None
 
-    _apply(flight, phase, 2.0, change, event)  # at the step end
+    _apply(flight, phase, 2.0, change, event)
+
     assert _schedule(flight, phase) != before
 
-    rewind(flight, 1.5)
 
-    assert _schedule(flight, phase) == before
-    assert not flight._schedule_log
-
-
-@pytest.mark.parametrize(
-    "change", _SCHEDULE_CHANGES, ids=lambda change: change.__name__
-)
-def test_a_rollback_keeps_what_an_event_did_before_the_time_it_goes_back_to(change):
-    flight, phase, _ = _flight_in_a_step()
-    event = flight.events[0] if change is _disable_itself else None
-    _apply(flight, phase, 1.2, change, event)
-    kept = _schedule(flight, phase)
-
-    rewind(flight, 1.5)
-
-    assert _schedule(flight, phase) == kept
-
-
-def test_a_rollback_undoes_only_the_changes_made_after_its_time():
-    """An event added at 1.2 s stays; the surface switched and the phase
-    started at the step end, both after the time gone back to, do not."""
-    flight, phase, _ = _flight_in_a_step()
-    _apply(flight, phase, 1.2, _add_a_sampled_event)
-    kept = _schedule(flight, phase)
-    _apply(flight, phase, 2.0, _switch_the_surface)
-    _apply(flight, phase, 2.0, _start_a_phase_after_a_lag)
-
-    rewind(flight, 1.5)
-
-    assert _schedule(flight, phase) == kept
-    assert [event.name for event in flight.events][-1] == "Added"
-
-
-def test_the_event_that_cuts_the_step_keeps_what_it_changed():
+def test_an_event_inside_the_step_cuts_it_and_ends_the_phase():
     """An event at a sampling time the step went past cuts the step there and
-    then starts its phase: going back to its own time does not undo it."""
+    then starts its phase, which ends the one being flown."""
     flight, phase, surface = _flight_in_a_step()
 
     def switch_and_start(commands, flight):
@@ -1893,43 +1887,157 @@ def test_the_event_that_cuts_the_step_keeps_what_it_changed():
     _apply(flight, phase, 1.2, switch_and_start)
 
     assert flight.t == 1.2
+    assert flight.solution.raw_row(-1)[0] == 1.2
     assert [kept.name for kept in flight.flight_phases.list] == [
         "initial_phase",
         "new_phase",
         "max_time_stop",
     ]
     assert flight._surface_switches == {surface: [(1.2, True)]}
+    assert phase.over is True
     assert phase.solver.status == "finished"
 
 
-def test_an_exact_time_event_undoes_the_sampled_event_it_is_found_before():
-    """A sampled event starts a phase and switches a surface at 1.8 s. An
-    event checked at the step end is then found to have happened at 1.5 s and
-    starts its own phase: the flight goes back to 1.5 s, where the sampled
-    event has not happened yet."""
+# The events of a solver step run in time order
+
+
+def _run_a_step(continuous, sampled=()):
+    """Run the flight's event loop over the step from 1 s to 2 s of
+    :func:`_flight_in_a_step`, with ``continuous`` checked at every step and
+    ``sampled`` at their sampling times."""
     flight, phase, _ = _flight_in_a_step()
+    flight.events = [*continuous, *sampled]
+    flight._events_by_priority = [*continuous, *sampled]
+    phase.solver.dense_output = lambda: _dense_output
+    run_step_events(flight, phase, 0)
+    return flight
 
-    def switch_and_start(commands, flight):
-        _switch_the_surface(commands, flight)
-        commands.start_flight_phase("sampled_phase")
 
-    _apply(flight, phase, 1.8, switch_and_start)
+def _dense_output(times):
+    """As a solver's dense output: the state at one time, or the states at
+    several, one per column."""
+    if np.ndim(times) == 0:
+        return _sample_state(times, 1.0)[1:]
+    return np.array([_sample_state(time, 1.0)[1:] for time in times]).T
 
-    def start_at_the_exact_time(commands, _flight):
-        commands.start_flight_phase("exact_phase")
-        commands.exact_time = 1.5
-        commands.exact_state = _sample_state(1.5, 1.0)[1:]
 
-    _apply(flight, phase, 1.8, start_at_the_exact_time)
+def _ends_the_flight_at(time, calls):
+    return Event(
+        lambda context: (
+            calls.append((context.event.name, round(context.time, 9))),
+            context.commands.terminate_flight(),
+        ),
+        trigger=lambda context: context.time >= time,
+        exact_time_function=lambda context: context.time - time,
+        name=f"Ends at {time}",
+    )
 
-    assert flight.t == 1.5
-    assert [(kept.name, kept.t) for kept in flight.flight_phases.list] == [
-        ("initial_phase", 0.0),
-        ("exact_phase", 1.5),
-        ("max_time_stop", 100.0),
-    ]
-    assert not flight._surface_switches
-    assert phase.time_bound == 1.5
+
+def test_the_events_of_a_step_run_in_the_order_they_happened():
+    """Two events found at exact times in the same step both end the flight.
+    The later one is checked first, but only the earlier one runs: the flight
+    never reaches the later one's time."""
+    calls = []
+    late, early = _ends_the_flight_at(1.8, calls), _ends_the_flight_at(1.5, calls)
+
+    flight = _run_a_step([late, early])
+
+    assert calls == [("Ends at 1.5", 1.5)]
+    assert flight.t == pytest.approx(1.5)
+    assert late.triggered_times == []
+
+
+def test_a_sampled_event_does_not_run_past_an_event_found_before_it():
+    """A sampled event is not run at the sampling times after an event that
+    ends the flight at an exact time inside the step."""
+    calls = []
+    sampled = Event(
+        lambda context: calls.append(round(context.time, 9)),
+        sampling_rate=10,
+        name="Sampled",
+    )
+
+    _run_a_step([_ends_the_flight_at(1.45, calls)], [sampled])
+
+    assert calls == [1.1, 1.2, 1.3, 1.4, ("Ends at 1.45", 1.45)]
+
+
+@pytest.mark.parametrize("how", ["enable_event", "add_event"])
+def test_an_event_turned_on_inside_a_step_ends_the_step_there(how):
+    """So it is checked from that moment on, not from the end of the step."""
+    calls = []
+    late = Event(
+        lambda context: calls.append(("late", round(context.time, 9))),
+        sampling_rate=10,
+        enabled=how == "add_event",
+        name="Late",
+    )
+    starter = Event(
+        lambda context: (
+            calls.append(("starter", round(context.time, 9))),
+            getattr(context.commands, how)(late),
+        ),
+        sampling_rate=10,
+        trigger=lambda context: context.time >= 1.2,
+        trigger_only_once=True,
+        name="Starter",
+    )
+
+    flight = _run_a_step([], [starter] if how == "add_event" else [starter, late])
+
+    assert calls == [("starter", 1.2)]
+    assert flight.t == pytest.approx(1.2)
+    assert late.enabled and late in flight._events_by_priority
+
+
+def test_the_events_of_a_node_run_once_when_one_of_them_starts_a_phase():
+    """The phase begins at that same node, whose events already ran, even when
+    its start is a rounding error away from the node."""
+    # imported here only to keep Flight out of this module's import graph
+    from rocketpy.simulation.flight import (  # pylint: disable=import-outside-toplevel
+        Flight,
+    )
+
+    run_node_events = Flight._Flight__run_node_events
+    flight, phase, _ = _flight_in_a_step()
+    calls = []
+    starter = Event(
+        lambda context: (
+            calls.append("starter"),
+            context.commands.start_flight_phase("next"),
+        ),
+        sampling_rate=1,
+        time_overshootable=False,
+        priority=0,
+        name="Starter",
+    )
+    other = Event(
+        lambda context: calls.append("other"),
+        sampling_rate=1,
+        time_overshootable=False,
+        priority=1,
+        name="Other",
+    )
+    flight.events = flight._events_by_priority = [starter, other]
+    flight._last_node_run = None
+
+    phase.node = 2.0
+    run_node_events(flight, phase, 0)
+    assert calls == ["starter", "other"]
+    assert phase.over
+
+    started = flight.flight_phases[1]
+    assert started.name == "next"
+    for start in (2.0, 2.0 + 1e-12):
+        started.node = start
+        run_node_events(flight, started, 1)
+        assert calls == ["starter", "other"]
+
+    # the next node is another one
+    started.solver = SimpleNamespace(status="running")
+    started.node = 3.0
+    run_node_events(flight, started, 1)
+    assert calls == ["starter", "other", "starter", "other"]
 
 
 # ``enabled`` set by the user, and by a flight
@@ -1961,19 +2069,6 @@ def test_what_a_flight_did_to_enabled_is_undone_at_the_next_flight():
     every_step.reset()
     stopped_at.reset()
     assert every_step.enabled is True and stopped_at.enabled is False
-
-
-def test_a_rollback_does_not_change_how_the_event_starts_a_flight():
-    event = Event(lambda context: None, name="Logger")
-    saved = event._check_state()
-    event._enabled = False  # as a flight turns it off
-    event._restore_check_state(saved)
-    assert event.enabled is True
-
-    event._restore_check_state((False, *saved[1:]))
-    assert event.enabled is False
-    event.reset()
-    assert event.enabled is True
 
 
 # An event checked by hand
@@ -2016,3 +2111,45 @@ def test_a_context_built_by_hand_with_the_time_and_the_state_is_enough():
     )
 
     assert fired is True and seen == [12.0]
+
+
+@pytest.mark.parametrize(
+    "sampling_rate, time_overshootable, kind",
+    [(None, True, 0), (10, True, 1), (10, False, 2)],
+    ids=["every step", "sampled, stepped over", "sampled, stopped at"],
+)
+def test_an_event_turned_off_stays_checked_for_its_enable_on(
+    sampling_rate, time_overshootable, kind
+):
+    """An event turned off during a flight is still checked when it has an
+    ``enable_on``, so that condition can turn it back on. Turning it back on
+    warns nothing."""
+    event = Event(
+        lambda context: None,
+        sampling_rate=sampling_rate,
+        time_overshootable=time_overshootable,
+        enable_on=6.0,
+        name="Comes back",
+    )
+    flight, phase, _ = _flight_in_a_step()
+    flight.events.append(event)
+    flight._events_by_priority.append(event)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _apply(flight, phase, 2.0, lambda commands, _: commands.disable(), event)
+        assert event.enabled is False
+        assert event in split_events(flight)[kind]
+
+        _apply(flight, phase, 2.0, lambda commands, _: commands.enable(), event)
+        assert event.enabled is True
+        assert event in split_events(flight)[kind]
+
+
+def test_an_event_turned_off_for_good_is_no_longer_checked():
+    flight, phase, _ = _flight_in_a_step()
+    every_step = flight.events[0]
+
+    _apply(flight, phase, 2.0, lambda commands, _: commands.disable(), every_step)
+
+    assert every_step not in split_events(flight)[0]

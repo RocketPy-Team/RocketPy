@@ -1,28 +1,260 @@
-import pickle
 import warnings
-from copy import deepcopy
+from operator import itemgetter
+
+import numpy as np
 
 from ...control._helpers import check_writes
 from ..helpers.dynamics import _BoundDynamics
 from .event import Event
-from .event_context import build_event_kwargs
+from .event_builders import out_of_rail_trigger, tip_off_end_trigger
+from .event_context import build_event_kwargs, refresh_event_kwargs
 from .views import output_events
 
 
-def call_event(
-    flight,
-    event,
-    context,
-    phase,
-    phase_index,
-    node_index,
-):
+def split_events(flight):
+    """Split the events the flight checks by how each one is checked.
+
+    Returns
+    -------
+    tuple of list
+        The events checked at every solver step, the sampled events whose
+        sampling times the solver steps over, and the sampled events whose
+        sampling times it stops at, each in order of priority. An event that
+        is off is left out, unless its ``enable_on`` can turn it on.
+    """
+    every_step, stepped_over, stopped_at = [], [], []
+    overshoot = flight.time_overshoot
+    for event in flight._events_by_priority:
+        if not event._enabled and event.enable_on is None:
+            continue
+        if event.sampling_rate is None:
+            every_step.append(event)
+        elif overshoot and event.time_overshootable:
+            stepped_over.append(event)
+        else:
+            stopped_at.append(event)
+    return every_step, stepped_over, stopped_at
+
+
+def sampling_moments(events, start, end):
+    """List the moments ``events`` are sampled at after ``start`` and up to
+    ``end``, included, in time order, each with the events sampled at it.
+
+    Sampling times within a rounding error of each other, as ``30 * 0.01``
+    and ``3 * 0.1``, are one moment, at the earliest of them. Its events come
+    in the order of ``events``, their order of priority, whichever of their
+    times is the earliest: a sensor is read before the controller that uses
+    it. A moment falls in the solver step that holds its earliest time, so in
+    exactly one step, even when a step ends between two of its times.
+
+    Returns
+    -------
+    list of tuple
+        Each moment as ``(time, events)``.
+    """
+    if not events:
+        return []
+    interval = events[0].sampling_interval
+    if all(event.sampling_interval == interval for event in events):
+        # Sampled together, so their times are the same ones, already in order
+        return [(time, events) for time in events[0]._sampling_times(start, end)]
+    # A little past both ends, to see every time of a moment near one of them
+    samples = [
+        (time, order, event)
+        for order, event in enumerate(events)
+        for time in event._sampling_times(start - 1e-7, end + 1e-7)
+    ]
+    samples.sort(key=itemgetter(0, 1))
+    # Sorted, so the times of one moment follow each other. Two times are
+    # rounded only when close enough to round to the same value
+    moments = []
+    first = together = None
+    for time, order, event in samples:
+        if first is not None and (
+            time == first or (time - first < 2e-7 and round(time, 7) == round(first, 7))
+        ):
+            together.append((order, event))
+        else:
+            first, together = time, [(order, event)]
+            moments.append((time, together))
+    return [
+        (time, [event for _, event in sorted(together, key=itemgetter(0))])
+        for time, together in moments
+        if start < time <= end
+    ]
+
+
+def events_sampled_at(events, time):
+    """Return those of ``events`` that have a sampling time at ``time``, give
+    or take a rounding error, in the order of ``events``: their order of
+    priority."""
+    return [event for event in events if event._sampling_time_at(time) is not None]
+
+
+def run_step_events(flight, phase, phase_index):
+    """Run the events of the solver step just taken, in the order of the
+    moments they happen at.
+
+    The events checked at every step are checked at the step's end. Those with
+    an exact time are checked before any callback runs: the ones found to have
+    happened inside the step run among the sampling times the step went past,
+    in time order. Then the others run at the step's end, in order of
+    priority. An event whose commands change the trajectory cuts the step at
+    its time: nothing after that time runs, and the events checked at every
+    step that have not run are checked where the step now ends.
+
+    Parameters
+    ----------
+    flight : Flight
+        Flight instance being updated.
+    phase : _FlightPhase
+        Current flight phase.
+    phase_index : int
+        Index of the current flight phase.
+    """
+    end = flight.t
+    every_step, stepped_over, _ = split_events(flight)
+    context = build_event_kwargs(flight, end, flight.y_sol, phase)
+
+    # 1. The events with an exact time are checked, to learn when they
+    # happened. ``waiting`` holds what the others found: the context to run
+    # with at the step's end, or ``None`` for one that did not fire
+    waiting, checked, moments = {}, [], []
+    sampled_context, on_rail = None, False
+    for order, event in enumerate(every_step):
+        if event.exact_time_function is None:
+            continue
+        checked.append((event, event._previous_check_values))
+        found = event._call_trigger(context)
+        if found is not None and found[0]["time"] < end:
+            moments.append((found[0]["time"], 1, order, event, found))
+        else:
+            waiting[event] = found
+    found_inside = len(moments)
+    if stepped_over:
+        step_start = flight.solution.raw_row(flight.solution._step_start)[0]
+        # After the step's start: one on it belongs to the step before
+        sampled = sampling_moments(stepped_over, step_start, end)
+        if sampled:
+            # The state at every sampling time, interpolated in one call: one
+            # call per time costs several times more
+            times = np.array([time for time, _ in sampled])
+            states = np.asarray(phase.solver.dense_output()(times)).T.copy()
+            moments += [
+                (time, 0, 0, events, state)
+                for (time, events), state in zip(sampled, states)
+            ]
+            sampled_context = build_event_kwargs(flight, end, flight.y_sol, phase)
+            # Whether a rail button is still on the rail, so a sampling time
+            # of this step may come after it leaves
+            on_rail = (
+                len(flight.out_of_rail_state) == 1
+                or flight.solution.phases[-1].dynamics.name == "tip_off"
+            )
+    # In time order. At the same moment, a sampling time runs first. The
+    # sampling times come in order, so only an event found inside the step has
+    # to be sorted in
+    if found_inside and len(moments) > 1:
+        moments.sort(key=itemgetter(0, 1, 2))
+
+    # 2. What happened inside the step, in time order, up to a cut
+    ran = set()
+    for time, kind, _, item, found in moments:
+        if kind == 0:
+            # A sampling time: ``item`` is its events, ``found`` the state
+            refresh_event_kwargs(sampled_context, time, found)
+            # A sampling time past the impact or a rail exit, where the step
+            # is cut, is not run. The first test is the impact's trigger
+            if not (
+                sampled_context["height_agl"] < 0
+                or on_rail
+                and (
+                    out_of_rail_trigger(flight, sampled_context)
+                    or tip_off_end_trigger(flight, sampled_context)
+                )
+            ):
+                for event in item:
+                    call_event(flight, event, sampled_context, phase, phase_index)
+        elif _fire_checked_event(flight, item, found, phase, phase_index):
+            ran.add(item)
+        if flight.t < end:
+            break
+
+    if flight.t < end:
+        # The step was cut, so the checks made at its old end are of a moment
+        # that never came. An event that ran keeps a check, moved to where the
+        # step now ends. The others are checked again there.
+        context = build_event_kwargs(flight, flight.t, flight.y_sol, phase)
+        cut_check = (
+            context["canonical_state"],
+            context["time"],
+            context["raw_state"],
+            context["phase_names"],
+        )
+        for event, previous_check in checked:
+            event._previous_check_values = cut_check if event in ran else previous_check
+        waiting = {}
+
+    # 3. The step's end, in order of priority. The events are listed again,
+    # since one that ran may have added an event or turned one on or off. An
+    # event checked only now happens now, even if it has an exact time: found
+    # earlier, it could come before an event that already ran.
+    for event in split_events(flight)[0]:
+        if event in ran:
+            continue
+        if event not in waiting:
+            call_event(flight, event, context, phase, phase_index, find_time=False)
+        elif waiting[event] is not None:
+            _fire_checked_event(flight, event, waiting[event], phase, phase_index)
+        elif event.commands._disabled is False:
+            # Turned on by its enable_on, though its trigger did not fire
+            apply_enable_commands(flight, event.commands, event, end)
+
+
+def _fire_checked_event(flight, event, found, phase, phase_index):
+    """Run the callback of an event checked earlier in the step, at the moment
+    it happened, unless an event that ran since turned it off. Returns whether
+    it ran."""
+    if not (event._enabled or event.commands._disabled is False):
+        return False
+    context, check = found
+    before = dict(flight._controls)
+    event._call_callback(context, check)
+    _apply_run(flight, event, context, before, True, phase, phase_index)
+    return True
+
+
+def call_events(flight, events, phase, phase_index, time, state):
+    """Run ``events`` in order at ``time``, the flight's current time, applying
+    what each asks for.
+
+    Parameters
+    ----------
+    flight : Flight
+        Flight instance being updated.
+    events : list of Event
+        The events to run, in order.
+    phase : _FlightPhase
+        Current flight phase.
+    phase_index : int
+        Index of the current flight phase.
+    time : float
+        The time the events run at, in seconds.
+    state : sequence of float
+        The current phase's raw state at ``time``.
+    """
+    context = build_event_kwargs(flight, time, state, phase)
+    for event in events:
+        call_event(flight, event, context, phase, phase_index)
+
+
+def call_event(flight, event, context, phase, phase_index, find_time=True):
     """Run one event inside ``flight`` and apply what it asked for.
 
-    Before the event runs, what a rollback needs is saved. After it runs, what
-    it wrote to the control inputs is checked: a changed value is kept inside
-    its limits and marks the event's commands, since the
-    trajectory changes from then on (see ``Commands.changes_trajectory``).
+    After the event runs, what it wrote to the control inputs is checked: a
+    changed value is kept inside its limits and marks the event's commands,
+    since the trajectory changes from then on (see
+    ``Commands.changes_trajectory``).
 
     If the event fired, its commands are applied. When they change the
     trajectory and ``context`` describes a moment before the flight's current
@@ -42,21 +274,39 @@ def call_event(
         Current flight phase.
     phase_index : int
         Index of the current flight phase.
-    node_index : int
-        Index of the current time node.
+    find_time : bool, optional
+        Whether an event with an ``exact_time_function`` looks for the exact
+        time it happened inside the solver step. ``False`` once other events
+        of the step have run: it then happens at ``context``'s time, so that
+        it never happens before an event that already ran. Default ``True``.
 
     Returns
     -------
     bool
         Whether the event fired.
     """
+    before = dict(flight._controls)
+    found = event._call_trigger(context, find_time)
+    if found is None:
+        # Most checks end here: nothing fired, written or turned on
+        if flight._controls != before or event.commands._disabled is False:
+            _apply_run(flight, event, context, before, False, phase, phase_index)
+        return False
+    event._call_callback(*found)
+    _apply_run(flight, event, context, before, True, phase, phase_index)
+    return True
+
+
+def _apply_run(flight, event, context, before, fired, phase, phase_index):
+    """Handle what one run of ``event`` at ``context`` did: its control writes,
+    and the commands it asked for if it fired. ``before`` is a copy of the
+    control inputs before it ran."""
     controls = flight._controls
-    before = dict(controls)
-    save_for_rollback(flight, event, context["time"], before, phase)
-    fired = event(context)
-    limits = flight._control_limits  # pylint: disable=protected-access
-    changes = check_writes(controls, before, limits, event.name)
-    event.commands.control_changes.update(changes)
+    changes = None
+    if controls != before:
+        limits = flight._control_limits  # pylint: disable=protected-access
+        changes = check_writes(controls, before, limits, event.name)
+        event.commands.control_changes.update(changes)
     if changes:
         # In a phase whose equations read no control input, as under a
         # parachute, the write is kept but the trajectory goes on as it was
@@ -70,211 +320,20 @@ def call_event(
         # An event turned on by its enable_on stays on, even if its trigger
         # did not fire in the same check
         if event.commands._disabled is False:
-            save_schedule(flight, phase, context["time"])
-            apply_enable_commands(
-                flight, event.commands, node_index, event, phase, context["time"]
-            )
-        return fired
-    # The rollback writes into the solution, so it uses the raw phase-layout
-    # state, not the reconstructed canonical one
-    if event.commands.changes_trajectory and context["time"] < flight.t:
-        apply_rollback_command(
-            flight, context["time"], context["raw_state"], event.commands
-        )
+            apply_enable_commands(flight, event.commands, event, context["time"])
+        return
+    # The cut writes into the solution, so it uses the raw phase-layout state,
+    # not the reconstructed canonical one. An event that found its exact time
+    # is cut there by apply_exact_time_result instead.
+    if (
+        event.commands._ends_step
+        and event.commands.exact_time is None
+        and context["time"] < flight.t
+    ):
+        cut_step(flight, context["time"], context["raw_state"])
     apply_event_commands(
-        flight=flight,
-        event=event,
-        event_results=event.commands,
-        phase=phase,
-        phase_index=phase_index,
-        node_index=node_index,
-        command_time=context["time"],
+        flight, event, event.commands, phase, phase_index, context["time"]
     )
-    return fired
-
-
-def save_for_rollback(flight, event, time, controls, phase):
-    """Save what ``event`` is before its first run at ``time`` in the solver
-    step (its memory, whether it is enabled and its previous check), with
-    ``controls``, a copy of the flight's controls then, so a rollback to an
-    earlier time can put them back (see :func:`rewind`)."""
-    # There is no log before the first solver step, when nothing can be cut
-    log = getattr(flight, "_step_log", None)
-    if log is None:
-        return
-    # Keyed by time and event, so finding an earlier run of the event at this
-    # time does not take a pass over every run of the step
-    key = (time, id(event))
-    if key in log:
-        return
-    memory = _copy_of(event.memory) if event.memory else {}
-    log[key] = (time, event, controls, memory, event._check_state(), phase)
-
-
-def save_schedule(flight, phase, time):
-    """Save what the flight's schedule is before an event run at ``time``
-    changes it, so a rollback to an earlier time can put it back (see
-    :func:`rewind`).
-
-    The schedule is everything an event's commands can change besides the
-    control inputs: the flight phases and where each ends, the time nodes of
-    the current phase and its solver's status, the events and which are
-    enabled, the surfaces switched on or off, and the parachutes noted as
-    deployed.
-    """
-    # There is no log before the first solver step, when nothing can be cut
-    log = getattr(flight, "_schedule_log", None)
-    if log is None:
-        return
-    nodes = phase.time_nodes
-    log.append(
-        (
-            # The time the event has in the step's log: its sampling time, or
-            # the flight's time once an exact time cut the step
-            min(time, flight.t),
-            phase,
-            [(kept, kept.time_bound) for kept in flight.flight_phases.list],
-            [(node, list(node.events)) for node in nodes.list],
-            list(nodes.continuous_events),
-            phase.solver.status,
-            [(event, event._enabled) for event in flight.events],
-            list(flight.custom_events),
-            list(flight._overshootable_events),
-            list(flight._non_overshootable_events),
-            dict(flight._output_events),
-            {surface: len(rows) for surface, rows in flight._surface_switches.items()},
-            len(flight.parachute_events),
-        )
-    )
-
-
-def restore_schedule(flight, time):
-    """Put the flight's schedule back to what it was at ``time``: as it was
-    before the first event that changed it after ``time`` in this step (see
-    :func:`save_schedule`). Nothing is done when no event did."""
-    log = getattr(flight, "_schedule_log", None)
-    if not log:
-        return
-    # Saved in the order the events ran, which is also in order of time
-    later = [saved for saved in log if saved[0] > time]
-    if not later:
-        return
-    log[:] = [saved for saved in log if saved[0] <= time]
-    (
-        _,
-        phase,
-        phases,
-        nodes,
-        continuous_events,
-        solver_status,
-        events,
-        custom_events,
-        overshootable,
-        non_overshootable,
-        outputs,
-        switches,
-        parachutes,
-    ) = later[0]
-
-    # In place, so every list stays the object the flight and its loops hold
-    flight.flight_phases.list[:] = [kept for kept, _ in phases]
-    for kept, time_bound in phases:
-        kept.time_bound = time_bound
-    phase.time_nodes.list[:] = [node for node, _ in nodes]
-    for node, node_events in nodes:
-        node.events[:] = node_events
-    phase.time_nodes.continuous_events[:] = continuous_events
-    phase.solver.status = solver_status
-
-    flight.events[:] = [event for event, _ in events]
-    for event, enabled in events:
-        event._enabled = enabled
-    flight.custom_events[:] = custom_events
-    flight._overshootable_events[:] = overshootable
-    flight._non_overshootable_events[:] = non_overshootable
-    flight._output_events.clear()
-    flight._output_events.update(outputs)
-
-    for surface in list(flight._surface_switches):
-        kept = switches.get(surface, 0)
-        if kept:
-            del flight._surface_switches[surface][kept:]
-        else:
-            del flight._surface_switches[surface]
-    del flight.parachute_events[parachutes:]
-
-
-def _copy_of(memory):
-    """Return a deep copy of an event's memory. Plain data is copied through
-    pickle, several times faster than ``deepcopy`` for a long history."""
-    try:
-        return pickle.loads(pickle.dumps(memory, pickle.HIGHEST_PROTOCOL))
-    except Exception:  # pylint: disable=broad-exception-caught
-        return deepcopy(memory)
-
-
-def process_overshootable_event(
-    flight,
-    event,
-    event_kwargs,
-    phase,
-    phase_index,
-    node_index,
-    rolled_back,
-):
-    """Run one event at a sampling time inside the solver step just taken.
-
-    The callback runs at the sampling time. If its commands change the
-    trajectory (a new flight phase, new equations of motion, termination, a
-    surface switch, a change to the rocket or a control write), the rest of the
-    step is no longer valid: :func:`call_event` cuts it back to this time
-    before applying them, so their effects start exactly here.
-
-    Returns
-    -------
-    bool
-        Whether the step was cut, by this event or by an earlier one
-        (``rolled_back``). After a cut, later sampling times in the step are not
-        checked, and the solver is restarted from here if the phase goes on.
-    """
-    fired = call_event(flight, event, event_kwargs, phase, phase_index, node_index)
-    return rolled_back or (fired and event.commands.changes_trajectory)
-
-
-def call_events(
-    flight,
-    events,
-    phase,
-    phase_index,
-    node_index,
-    time,
-    state,
-):
-    """Run ``events`` in order at ``time``, applying what each asks for.
-
-    An event that happened at an exact time before ``time`` and changed the
-    trajectory takes the flight back to that time. The events after it then
-    run there, at the flight's new time and state, since the stretch up to
-    ``time`` was never flown.
-
-    Returns
-    -------
-    bool
-        Whether a fired event changed the trajectory.
-    """
-    event_kwargs = build_event_kwargs(
-        flight=flight, time=time, state=state, phase=phase
-    )
-
-    trajectory_changed = False
-    for event in events:
-        if call_event(flight, event, event_kwargs, phase, phase_index, node_index):
-            trajectory_changed |= event.commands.changes_trajectory
-        if flight.t < event_kwargs["time"]:
-            event_kwargs = build_event_kwargs(
-                flight=flight, time=flight.t, state=flight.y_sol, phase=phase
-            )
-    return trajectory_changed
 
 
 def apply_event_commands(
@@ -283,7 +342,6 @@ def apply_event_commands(
     event_results,
     phase,
     phase_index,
-    node_index,
     command_time,
 ):
     """Apply the command results returned by an event solver.
@@ -300,8 +358,6 @@ def apply_event_commands(
         Current flight phase.
     phase_index : int
         Index of the current flight phase.
-    node_index : int
-        Index of the current time node.
     command_time : float
         The time the commands apply at, in seconds. Replaced by the event's
         exact time when it solved one.
@@ -311,36 +367,26 @@ def apply_event_commands(
         t_apply = event_results.exact_time
         apply_exact_time_result(flight, event_results)
 
-    # Saved only before commands that change the schedule: the phases, the
-    # events and which are enabled, the surface switches or the flight's end.
-    # Written out, since this runs after every call of every event
-    if (  # pylint: disable=too-many-boolean-expressions
+    # Each kind of command is asked for first: most events that fire, such as
+    # a sensor taking a measurement, queue none
+    # Before a new phase is started, so its solver begins with these surfaces
+    if event_results.surface_switches:
+        apply_surface_switches(flight, event_results, time=t_apply)
+
+    if (
         event_results.new_flight_phase is not None
         or event_results.new_dynamics is not None
-        or event_results._terminate
-        or event_results.surface_switches
-        or event_results.new_events
-        or event_results.enable_events
-        or event_results.disable_events
-        or event_results._disabled is not None
     ):
-        save_schedule(flight, phase, command_time)
+        apply_new_phase_or_dynamics(flight, event_results, phase, phase_index, t_apply)
+    if event_results._terminate:
+        apply_termination(flight, event_results, phase, phase_index, t_apply)
 
-    # Before a new phase is started, so its solver begins with these surfaces
-    apply_surface_switches(flight, event_results, time=t_apply)
-
-    apply_new_phase_or_dynamics(
-        flight, event_results, phase, phase_index, node_index, time=t_apply
-    )
-    apply_termination(
-        flight, event_results, phase, phase_index, node_index, time=t_apply
-    )
-
-    apply_event_list_updates(flight, event_results, phase, time=t_apply)
-    apply_enable_commands(flight, event_results, node_index, event, phase, time=t_apply)
-    apply_disable_commands(
-        flight, event_results, node_index, event, phase, time=t_apply
-    )
+    if event_results.new_events:
+        apply_event_list_updates(flight, event_results)
+    if event_results.enable_events or event_results._disabled is False:
+        apply_enable_commands(flight, event_results, event, t_apply)
+    if event_results.disable_events or event_results._disabled:
+        apply_disable_commands(event_results, event, t_apply)
 
 
 def apply_surface_switches(flight, event_results, time):
@@ -371,185 +417,59 @@ def apply_surface_switches(flight, event_results, time):
         flight._surface_switches.setdefault(surface, []).append((time, active))
 
 
-def apply_rollback_command(flight, time, state, event_results=None):
-    """Apply a rollback request returned by an event trigger.
+def cut_step(flight, time, state):
+    """End the solver step just taken at ``time``, a moment inside it.
+
+    The flight stands at ``time`` and the stored rows after it are dropped.
+    The events of a step run in time order, so nothing has run after ``time``
+    and there is nothing else to undo.
 
     Parameters
     ----------
     flight : Flight
         Flight instance being updated.
     time : float
-        Interpolated simulation time to restore.
+        The time the step now ends at, in seconds.
     state : array_like
-        Interpolated flight state vector to restore.
-    event_results : Commands, optional
-        The commands of the event that asked for the rollback. The controls
-        its callback wrote and its memory are kept.
-
-    Returns
-    -------
-    None
-        This function updates flight state/history in place.
+        The current phase's raw state at ``time``.
     """
-    rewind(flight, time, event_results)
     flight.t = time
     flight.y_sol = state
-    flight.solution._replace_last([time, *state])
+    flight.solution._cut_step([time, *state])
 
 
-def rewind(flight, time, event_results=None):
-    """Undo what the events did after ``time`` in the step being cut.
-
-    Nothing is done when ``time`` is not before the flight's current time,
-    since nothing is cut then. Otherwise the control inputs go back to what
-    they were before the first event run after ``time`` in this step, and
-    every event run after ``time`` gets back its memory, whether it was
-    enabled and its previous check (all saved by :func:`save_for_rollback`).
-    The records, the outputs and the sensor readings made after ``time`` are
-    dropped, with the times events ran or were turned on or off after it. The
-    flight's schedule goes back too (see :func:`save_schedule`): a phase
-    started, an event added, enabled or disabled, a surface switched, a
-    parachute deployed or the flight ended after ``time`` is undone. The
-    event that cuts the step happened at ``time``, so its control writes, its
-    memory and its own state stand, and its commands are applied afterwards.
+def apply_disable_commands(event_results, event, time):
+    """Turn off the events an event asked to turn off, itself included.
 
     Parameters
     ----------
-    flight : Flight
-        Flight instance being updated.
-    time : float
-        The time the flight goes back to, in seconds.
-    event_results : Commands, optional
-        The commands of the event that cuts the step.
-    """
-    log = getattr(flight, "_step_log", None)
-    if log is None or not time < flight.t:
-        return
-    # Before the events are given back their own state, which is the state
-    # before their first run after ``time`` and may be older than the save
-    restore_schedule(flight, time)
-    # In the order the events ran, as the log was filled
-    later = [entry for entry in log.values() if entry[0] > time]
-    for entry in later:
-        del log[(entry[0], id(entry[1]))]
-    controls = flight._controls
-    if later:
-        controls.update(later[0][2])
-    restored = set()
-    for _, event, _, memory, check_state, phase in later:
-        if id(event) in restored or event.commands is event_results:
-            continue
-        restored.add(id(event))
-        # In place, so the dictionary a callback reads stays the same object
-        event.memory.clear()
-        event.memory.update(memory)
-        was_enabled = event._enabled
-        event._restore_check_state(check_state)  # pylint: disable=protected-access
-        if event._enabled and not was_enabled and event.sampling_rate is None:
-            # Turned off after ``time``: checked at every step again
-            continuous = phase.time_nodes.continuous_events
-            if event not in continuous:
-                continuous.append(event)
-    if event_results is not None:
-        controls.update(event_results.control_changes)
-    for event in flight.events:
-        event._drop_after(time)  # pylint: disable=protected-access
-    rewind_sensors(flight, time)
-
-
-def rewind_sensors(flight, time):
-    """Take the sensors back to ``time``: the solution and their
-    ``measured_data`` lose the readings made after it, their ``measurement``
-    is again the last one kept, so a controller reading a sensor never sees a
-    reading from the stretch of trajectory the flight went back over, and the
-    random walk of their noise loses the steps of those readings.
-
-    Parameters
-    ----------
-    flight : Flight
-        Flight instance being updated.
-    time : float
-        The time the flight goes back to, in seconds.
-    """
-    positions_by_key = getattr(flight, "_sensors_by_key", None)
-    if positions_by_key is None:
-        return
-    solution = flight.solution
-    solution._drop_readings_after(time)  # pylint: disable=protected-access
-    positions = {}
-    latest = {}
-    for sensor, event in positions_by_key.values():
-        # A sensor added more than once keeps one list per position
-        index = positions.get(id(sensor), 0)
-        positions[id(sensor)] = index + 1
-        data = sensor.measured_data
-        rows = data[index] if data and isinstance(data[0], list) else data
-        while rows and rows[-1][0] > time:
-            rows.pop()
-        sensor._drop_drift_after(time)  # pylint: disable=protected-access
-        readings = [
-            solution._latest_reading(event._position_name, label)  # pylint: disable=protected-access
-            for label, _ in sensor.channels
-        ]
-        if not all(reading is not None for reading in readings):
-            latest.setdefault(id(sensor), (None, sensor, None))
-            continue
-        read_at = readings[0][0]
-        kept = latest.get(id(sensor))
-        # Of a sensor added more than once, the position read last
-        if kept is None or kept[0] is None or read_at >= kept[0]:
-            values = tuple(value for _, value in readings)
-            latest[id(sensor)] = (read_at, sensor, values)
-    for _, sensor, values in latest.values():
-        if values is None:
-            sensor.measurement = None
-        else:
-            sensor.measurement = values if len(values) > 1 else values[0]
-
-
-def apply_disable_commands(_, event_results, node_index, event, phase, time):
-    """Apply disable commands returned by an event solver.
-
-    Parameters
-    ----------
-    _ : Flight
-        Flight instance (unused; accepted for a uniform command signature).
     event_results : Commands
         The commands the event queued.
-    node_index : int
-        Index of the current time node.
     event : Event
         Event currently being processed.
-    phase : _FlightPhase
-        Current flight phase.
     time : float
         Simulation time at which the events are disabled.
-
     """
-    if event_results.disable_events:
-        for event_to_disable in event_results.disable_events:
-            event_to_disable._enabled = False
-            event_to_disable.disabled_times.append(time)
-            _safe_disable_time_nodes_event(
-                phase=phase,
-                node_index=node_index,
-                event=event_to_disable,
-                time=time,
-            )
-
+    to_disable = list(event_results.disable_events or ())
     if event_results._disabled:
-        event._enabled = False
-        event.disabled_times.append(time)
-        _safe_disable_time_nodes_event(
-            phase=phase,
-            node_index=node_index,
-            event=event,
-            time=time,
-        )
+        to_disable.append(event)
+    for disabled in to_disable:
+        if (
+            not disabled._enabled
+            and disabled.enable_on is None
+            and disabled.sampling_rate is None
+        ):
+            warnings.warn(
+                f"Event '{disabled.name}' was requested to disable at t={time}, "
+                "but it was already disabled.",
+                UserWarning,
+            )
+        disabled._enabled = False
+        disabled.disabled_times.append(time)
 
 
-def apply_enable_commands(flight, event_results, node_index, event, phase, time):
-    """Apply enable commands returned by an event solver.
+def apply_enable_commands(flight, event_results, event, time):
+    """Turn on the events an event asked to turn on, itself included.
 
     Parameters
     ----------
@@ -557,41 +477,29 @@ def apply_enable_commands(flight, event_results, node_index, event, phase, time)
         Flight instance being updated.
     event_results : Commands
         The commands the event queued.
-    node_index : int
-        Index of the current time node.
     event : Event
         Event currently being processed.
-    phase : _FlightPhase
-        Current flight phase.
     time : float
         Simulation time at which the events are enabled.
-
     """
-    if event_results.enable_events:
-        for event_to_enable in event_results.enable_events:
-            event_to_enable._enabled = True
-            event_to_enable.enabled_times.append(time)
-            if event_to_enable in flight._non_overshootable_events:
-                _safe_enable_time_nodes_event(
-                    phase=phase,
-                    node_index=node_index,
-                    event=event_to_enable,
-                    time=time,
-                )
-
+    to_enable = list(event_results.enable_events or ())
     # Commands API uses `_disabled` flag: True -> disable, False -> enable
     if event_results._disabled is False:
-        event._enabled = True
-        event.enabled_times.append(time)
-
-        # if the event is non-overshootable, we need to create discrete nodes
-        if event in flight._non_overshootable_events:
-            _safe_enable_time_nodes_event(
-                phase=phase,
-                node_index=node_index,
-                event=event,
-                time=time,
+        to_enable.append(event)
+    for enabled in to_enable:
+        stepped_over = (
+            flight.time_overshoot
+            and enabled.sampling_rate is not None
+            and enabled.time_overshootable
+        )
+        if enabled._enabled and enabled.enable_on is None and not stepped_over:
+            warnings.warn(
+                f"Event '{enabled.name}' was requested to enable at t={time}, "
+                "but it was already enabled.",
+                UserWarning,
             )
+        enabled._enabled = True
+        enabled.enabled_times.append(time)
 
 
 def apply_exact_time_result(flight, event_results):
@@ -600,8 +508,9 @@ def apply_exact_time_result(flight, event_results):
     When the event changes what happens after it (a new phase, new equations of
     motion, or the end of the flight), the part of the step flown past the event
     no longer happened, so the exact row takes the place of the step's end and
-    the flight carries on from it. Otherwise the step stands as flown and the
-    exact row is added just before its end.
+    the flight carries on from it, and the rows other events of the step added
+    after it go too. Otherwise the step stands as flown and the exact row is
+    added among the step's rows, in time order.
 
     Parameters
     ----------
@@ -613,56 +522,19 @@ def apply_exact_time_result(flight, event_results):
     time = event_results.exact_time
     state = event_results.exact_state
     solution = flight.solution
-    previous_time = solution.raw_row(-2)[0] if len(solution) > 1 else None
-    if event_results.changes_trajectory:
-        rewind(flight, time, event_results)
-        if time == previous_time:
-            # The event happened right where the step began, which is stored.
-            solution._drop_last()
-        else:
-            solution._replace_last([time, *state])
-        flight.t = time
-        flight.y_sol = state
-    elif previous_time is not None and previous_time < time < solution.raw_row(-1)[0]:
-        solution._insert_before_last([time, *state])
-        solution._set_controls(-2, dict(flight._controls))
+    # The step's start, not the row before its end: another event of the step
+    # may have inserted its own row in between
+    step_start = (
+        solution.raw_row(solution._step_start)[0] if len(solution) > 1 else None
+    )
+    if event_results._ends_step:
+        cut_step(flight, time, state)
+    elif step_start is not None and step_start < time < solution.raw_row(-1)[0]:
+        position = solution._insert_in_step([time, *state])
+        solution._set_controls(position, dict(flight._controls))
 
 
-def bind_new_dynamics(flight, event_results):
-    """Attach the dynamics an event asked for to the flight that is running.
-
-    An event names the equations it wants to switch to without knowing anything
-    about binding, so the two accepted forms are resolved here, where the flight
-    is at hand:
-
-    - a :class:`_PhaseDynamics`, such as one of the built-in phases, is bound to
-      this flight;
-    - dynamics already bound to a flight, such as ``flight.u_dot_generalized``
-      (which is whichever ascent equations this flight was configured with), is
-      re-bound so that any values the event supplied come along.
-
-    Parameters
-    ----------
-    flight : Flight
-        Flight instance being updated.
-    event_results : Commands
-        The commands the event queued.
-
-    Returns
-    -------
-    Bound dynamics, or ``None`` if the event did not ask for a change.
-    """
-    dynamics = event_results.new_dynamics
-    if dynamics is None:
-        return None
-    if isinstance(dynamics, _BoundDynamics):
-        dynamics = dynamics.dynamics
-    return dynamics.bind(flight, **event_results.new_dynamics_kwargs)
-
-
-def apply_new_phase_or_dynamics(
-    flight, event_results, phase, phase_index, node_index, time
-):
+def apply_new_phase_or_dynamics(flight, event_results, phase, phase_index, time):
     """Apply a flight-phase transition or a change of the equations of motion.
 
     Parameters
@@ -675,15 +547,8 @@ def apply_new_phase_or_dynamics(
         Current flight phase.
     phase_index : int
         Index of the current flight phase.
-    node_index : int
-        Index of the current time node.
     time : float
         Simulation time at which the new phase or derivative takes effect.
-
-    Returns
-    -------
-    None
-        This function mutates the flight phase list and time-node state in place.
     """
     if event_results.new_flight_phase is None and event_results.new_dynamics is None:
         return
@@ -692,7 +557,17 @@ def apply_new_phase_or_dynamics(
     lag = event_results.new_flight_phase_lag
 
     # No new dynamics means the new phase keeps flying the current equations.
-    dynamics = bind_new_dynamics(flight, event_results) or phase.dynamics
+    # Otherwise the dynamics the event asked for are bound to this flight,
+    # with the values the event supplied. Ones already bound to a flight, such
+    # as ``flight.u_dot_generalized``, are bound again so those values come
+    # along.
+    dynamics = event_results.new_dynamics
+    if dynamics is None:
+        dynamics = phase.dynamics
+    else:
+        if isinstance(dynamics, _BoundDynamics):
+            dynamics = dynamics.dynamics
+        dynamics = dynamics.bind(flight, **event_results.new_dynamics_kwargs)
 
     # A parachute coming out: the flight notes it, with the time it happened
     parachute = event_results.new_dynamics_kwargs.get("parachute")
@@ -716,24 +591,18 @@ def apply_new_phase_or_dynamics(
         name=event_results.new_flight_phase_name,
     )
 
-    # Rollback solution to the trigger time
-    apply_rollback_command(
-        flight, when_time, flight.solution.raw_row(-1)[1:], event_results
-    )
+    # The step ends at the trigger time
+    cut_step(flight, when_time, flight.solution.raw_row(-1)[1:])
 
     if lag == 0:
-        # Prepare to leave loops and start new flight phase
-        phase.time_nodes.flush_after(node_index)
-        phase.time_nodes.add_node(when_time, [])
+        # The current phase is over, and the flight goes on to the new one
+        phase.over = True
         phase.solver.status = "finished"
-    else:
-        # The current phase keeps flying its own equations until the new one
-        # begins. Its schedule now ends there; the solver loop restarts the
-        # solver from the rolled-back state.
-        phase.time_nodes.truncate(phase.time_bound)
+    # With a lag, the current phase keeps flying its own equations until the
+    # new one begins, which is where the current phase now ends
 
 
-def apply_termination(flight, event_results, phase, phase_index, node_index, time):
+def apply_termination(flight, event_results, phase, phase_index, time):
     """Apply flight termination results.
 
     Parameters
@@ -746,16 +615,8 @@ def apply_termination(flight, event_results, phase, phase_index, node_index, tim
         Current flight phase.
     phase_index : int
         Index of the current flight phase.
-    node_index : int
-        Index of the current time node.
     time : float
         Simulation time at which the flight is terminated.
-
-    Returns
-    -------
-    None
-        This function mutates the flight and phase objects in place when the
-        event requests termination.
     """
     if not event_results._terminate:
         return
@@ -763,20 +624,19 @@ def apply_termination(flight, event_results, phase, phase_index, node_index, tim
     when_time = time
 
     flight.t_final = when_time
-    phase.solver.status = "finished"
 
     # Set last flight phase
     flight.flight_phases.flush_after(phase_index)
     flight.flight_phases.add_phase(when_time, name="event_termination_phase")
 
-    # Prepare to leave loops and start new flight phase
-    phase.time_nodes.flush_after(node_index)
-    phase.time_nodes.add_node(when_time, [])
+    # The current phase is over
+    phase.over = True
     phase.solver.status = "finished"
 
 
-def apply_event_list_updates(flight, event_results, phase, time):
-    """Update the event lists based on event solver results.
+def apply_event_list_updates(flight, event_results):
+    """Add to the flight the events an event asked to add. They are checked
+    from then on, like the flight's other events.
 
     Parameters
     ----------
@@ -784,101 +644,18 @@ def apply_event_list_updates(flight, event_results, phase, time):
         Flight instance being updated.
     event_results : Commands
         The commands the event queued.
-    phase : _FlightPhase
-        Current flight phase.
-    time : float
-        Simulation time at which the new events are scheduled.
-
     """
-    if event_results.new_events:
-        # Normalize new_events to always be a list for consistent iteration
-        new_events = event_results.new_events
-        if isinstance(new_events, Event):
-            new_events = [new_events]
+    if not event_results.new_events:
+        return
+    # Normalize new_events to always be a list for consistent iteration
+    new_events = event_results.new_events
+    if isinstance(new_events, Event):
+        new_events = [new_events]
 
-        for new_event in new_events:
-            flight.events.append(new_event)
-            # Its outputs are read and written like those of any other event
-            flight._output_events.update(output_events([new_event]))
-            flight.custom_events.append(new_event)
-            is_new_event_overshootable = (
-                flight.time_overshoot
-                and new_event.sampling_rate is not None
-                and new_event.time_overshootable
-            )
-            if is_new_event_overshootable:
-                flight._overshootable_events.append(new_event)
-            else:
-                flight._non_overshootable_events.append(new_event)
-                phase.time_nodes.add_event(new_event, time, phase.time_bound)
-                phase.time_nodes.sort()
-                phase.time_nodes.merge()
-
-        flight._overshootable_events.sort(key=lambda x: x.priority)
-        flight._non_overshootable_events.sort(key=lambda x: x.priority)
-        return True
-
-    return False
-
-
-def _safe_disable_time_nodes_event(phase, node_index, event, time):
-    """Disable an event in the time-node schedule without raising on repeats."""
-    if event.sampling_rate is None:
-        if event not in phase.time_nodes.continuous_events:
-            warnings.warn(
-                (
-                    f"Event '{event.name}' was requested to disable at t={time}, "
-                    "but it was already disabled."
-                ),
-                UserWarning,
-            )
-            return
-
-    try:
-        phase.time_nodes.disable_event(node_index, event)
-    except ValueError:
-        warnings.warn(
-            (
-                f"Event '{event.name}' was requested to disable at t={time}, "
-                "but it was already disabled."
-            ),
-            UserWarning,
-        )
-
-
-def _safe_enable_time_nodes_event(phase, node_index, event, time):
-    """Enable an event in the time-node schedule without duplicating nodes."""
-    if event.sampling_rate is None:
-        if event in phase.time_nodes.continuous_events:
-            warnings.warn(
-                (
-                    f"Event '{event.name}' was requested to enable at t={time}, "
-                    "but it was already enabled."
-                ),
-                UserWarning,
-            )
-            return
-    else:
-        active = any(
-            event in node.events for node in phase.time_nodes.list[node_index + 1 :]
-        )
-        if active:
-            warnings.warn(
-                (
-                    f"Event '{event.name}' was requested to enable at t={time}, "
-                    "but it was already enabled."
-                ),
-                UserWarning,
-            )
-            return
-
-    try:
-        phase.time_nodes.enable_event(node_index, event)
-    except ValueError:
-        warnings.warn(
-            (
-                f"Event '{event.name}' was requested to enable at t={time}, "
-                "but it could not be scheduled."
-            ),
-            UserWarning,
-        )
+    for new_event in new_events:
+        flight.events.append(new_event)
+        # Its outputs are read and written like those of any other event
+        flight._output_events.update(output_events([new_event]))
+        flight.custom_events.append(new_event)
+        flight._events_by_priority.append(new_event)
+    flight._events_by_priority.sort(key=lambda event: event.priority)

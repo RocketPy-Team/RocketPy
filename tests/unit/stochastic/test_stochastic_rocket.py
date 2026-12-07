@@ -5,6 +5,7 @@ import pytest
 
 from rocketpy import (
     Accelerometer,
+    AirBrakes,
     Barometer,
     ControlFins,
     Controller,
@@ -202,6 +203,22 @@ def test_the_air_brakes_controller_is_carried_once(
     sampled = stochastic_calisto.create_object()
 
     assert [c.name for c in sampled.controllers] == [brakes_controller.name, "Logger"]
+
+
+def test_air_brakes_not_on_the_rocket_fly_their_controller(stochastic_calisto):
+    """Air brakes given only to the stochastic rocket fly the controller given
+    with them, each sampled rocket its own copy."""
+    brakes = AirBrakes(0.5, reference_area=0.01, name="Brakes")
+    controller = Controller(lambda context: None, sampling_rate=10, name="Loop")
+    stochastic_calisto.add_air_brakes(brakes, controller)
+
+    one = stochastic_calisto.create_object()
+    other = stochastic_calisto.create_object()
+
+    for sampled in (one, other):
+        assert [c.name for c in sampled.controllers] == ["Loop"]
+        assert sampled.controllers[0] is not controller
+    assert one.controllers[0] is not other.controllers[0]
 
 
 def test_sensors_are_carried_as_copies(stochastic_calisto, calisto_robust):

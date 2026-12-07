@@ -8,9 +8,11 @@ from rocketpy import AirBrakes, Controller, GenericSurface, Rocket
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 from rocketpy.control._helpers import initial_controls
 from rocketpy.control._legacy import _PositionalController
+from rocketpy.prints.flight_prints import _FlightPrints
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.events.event_execution import call_event
 from rocketpy.simulation.events.views import output_events
+from rocketpy.tools import to_hex_encode
 
 
 def _air_brakes(name="AirBrakes"):
@@ -62,7 +64,7 @@ def _run(controller, flight, time=0.0, sensors=None, sharing=()):
         solution=flight.solution,
         output_events=output_events(sharing),
     )
-    call_event(flight, controller, context, None, 0, 0)
+    call_event(flight, controller, context, None, 0)
 
 
 def test_a_controller_writes_the_flight_controls_not_the_object():
@@ -169,7 +171,7 @@ def test_a_output_holds_any_value_and_is_written_by_its_event_only():
     assert estimator._outputs["mode"] == "coast"
 
 
-def test_a_output_goes_back_with_the_flight_and_starts_again():
+def test_an_output_starts_again_at_the_next_flight():
     controller = Controller(
         lambda context: None,
         sampling_rate=10,
@@ -177,11 +179,12 @@ def test_a_output_goes_back_with_the_flight_and_starts_again():
         outputs={"setpoint": 0.05, "path": None},
     )
     controller._write_output(0.1, "setpoint", 0.2)
-    controller._write_output(0.2, "setpoint", 0.3)
     controller._write_output(0.2, "path", [1, 2])
-    controller._drop_after(0.1)
-    assert controller._outputs == {"setpoint": 0.2, "path": None}
-    assert controller.output_history == {"setpoint": [(0.1, 0.2)], "path": []}
+    assert controller._outputs == {"setpoint": 0.2, "path": [1, 2]}
+    assert controller.output_history == {
+        "setpoint": [(0.1, 0.2)],
+        "path": [(0.2, [1, 2])],
+    }
     controller.reset()
     assert controller._outputs == {"setpoint": 0.05, "path": None}
     assert controller.output_history == {}
@@ -473,6 +476,27 @@ def test_a_controller_saved_by_the_old_class_loads():
     assert loaded.name == "Old"
 
 
+def _v113_controller(  # pylint: disable=unused-argument
+    time, sampling_rate, state, state_history, observed_variables, air_brakes
+):
+    return None
+
+
+def test_a_v113_controller_loads_with_its_initial_observed_variables():
+    """A positional controller saved by v1.13 starts its ``observed_variables``
+    from the ``initial_observed_variables`` it was saved with."""
+    data = {
+        "controller_function": to_hex_encode(_v113_controller),
+        "sampling_rate": 10,
+        "name": "Old",
+        "initial_observed_variables": [0.5, 1.0],
+        "signature": {"module": "rocketpy.control.controller", "name": "_Controller"},
+    }
+    with pytest.warns(DeprecationWarning):
+        loaded = json.loads(json.dumps(data), cls=RocketPyDecoder)
+    assert loaded.controller_function.observed_variables == [[0.5, 1.0]]
+
+
 def test_a_controller_can_be_copied():
     controller = Controller(_saved_function, sampling_rate=10, memory={"a": [1]})
     copied = copy.deepcopy(controller)
@@ -534,3 +558,19 @@ def test_enabled_set_after_the_controller_is_built_is_kept_and_saved():
 
     assert controller.enabled is False
     assert controller.to_dict()["enabled"] is False
+
+
+def test_controllers_with_the_same_name_print_as_their_records_name(capsys):
+    """Two controllers named alike print as ``flight.records`` names them."""
+    first = Controller(_saved_function, sampling_rate=10, name="Ctl")
+    second = Controller(_saved_function, sampling_rate=10, name="Ctl")
+    flight = SimpleNamespace(
+        events=[first, second],
+        controllers=[first, second],
+        rocket=SimpleNamespace(continuous_controllers=()),
+        state_history={},
+    )
+    _FlightPrints(flight).controllers()
+    out = capsys.readouterr().out
+    assert "Controller: Ctl\n" in out
+    assert "Controller: Ctl 2\n" in out

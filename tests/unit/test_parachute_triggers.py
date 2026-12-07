@@ -29,7 +29,7 @@ def _check(**values):
 
 
 def _legacy_parachute(name, trigger):
-    with pytest.warns(DeprecationWarning, match="Positional-argument"):
+    with pytest.warns(FutureWarning, match="Positional-argument"):
         return Parachute(name=name, cd_s=1.0, trigger=trigger, sampling_rate=100)
 
 

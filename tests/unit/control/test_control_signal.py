@@ -12,11 +12,7 @@ from rocketpy.control.controllable import Controllable
 from rocketpy.simulation.events import Event
 from rocketpy.simulation.events.commands import Commands
 from rocketpy.simulation.events.event_context import EventContext
-from rocketpy.simulation.events.event_execution import (
-    call_event,
-    rewind,
-    save_for_rollback,
-)
+from rocketpy.simulation.events.event_execution import call_event
 from rocketpy.simulation.events.views import ControlsView
 from rocketpy.simulation.helpers.dynamics import (
     PARACHUTE_DYNAMICS,
@@ -313,7 +309,7 @@ def _run_callback(callback, controls, limits, **event_options):
         raw_state=[0.0] * 13,
         phase_names=(),
     )
-    assert call_event(flight, event, context, None, 0, 0)
+    assert call_event(flight, event, context, None, 0)
     return event
 
 
@@ -437,31 +433,19 @@ def test_the_air_brakes_drag_follows_their_channel(
 
 
 # ---------------------------------------------------------------------------
-# Rollbacks and records
+# Control writes in a flight, and records
 # ---------------------------------------------------------------------------
 
 
 def _flight_in_a_step(controls, events=(), t=2.0):
     """A stand-in flight at the end of a solver step that began with
-    ``controls``, holding only what a rollback reads."""
+    ``controls``, holding only what running an event reads."""
     return SimpleNamespace(
         t=t,
         _controls=dict(controls),
         _control_limits=dict.fromkeys(controls),
-        _step_log={},
         events=list(events),
     )
-
-
-def _run(event, flight, time):
-    """Run ``event``'s callback at ``time`` in ``flight``'s step, as the flight
-    does, without applying its commands."""
-    controls = flight._controls
-    before = dict(controls)
-    save_for_rollback(flight, event, time, before, None)
-    event(EventContext(time=time, controls=controls), callback_only=True)
-    changes = check_writes(controls, before, flight._control_limits)
-    event.commands.control_changes.update(changes)
 
 
 def _writer(name, value, **kwargs):
@@ -488,7 +472,7 @@ def test_an_event_that_writes_a_nan_is_named_in_the_error():
     )
 
     with pytest.raises(ValueError, match="set to nan by 'Write nan'"):
-        call_event(flight, event, context, None, 0, 0)
+        call_event(flight, event, context, None, 0)
 
     assert flight._controls == {"canards.deflection": 0.1}
 
@@ -513,106 +497,11 @@ def test_a_control_write_changes_the_trajectory_only_where_controls_are_read(
     )
     phase = SimpleNamespace(dynamics=SimpleNamespace(dynamics=dynamics))
 
-    assert call_event(flight, event, context, phase, 0, 0)
+    assert call_event(flight, event, context, phase, 0)
 
     assert flight._controls == {"canards.deflection": 0.1}
     assert event.commands.control_changes == {"canards.deflection": 0.1}
     assert event.commands.changes_trajectory is cuts
-
-
-def test_a_rollback_undoes_writes_made_after_the_time_it_goes_back_to():
-    flight = _flight_in_a_step({"canards.deflection": 0.0})
-    _run(_writer("canards.deflection", 0.1), flight, 2.0)  # at the step end
-
-    rewind(flight, 1.5)
-
-    assert flight._controls == {"canards.deflection": 0.0}
-
-
-def test_a_rollback_keeps_writes_made_before_the_time_it_goes_back_to():
-    flight = _flight_in_a_step({"canards.deflection": 0.0})
-    _run(_writer("canards.deflection", 0.1), flight, 1.0)
-    _run(_writer("canards.deflection", 0.2), flight, 2.0)
-
-    rewind(flight, 1.5)
-
-    assert flight._controls == {"canards.deflection": 0.1}
-
-
-def test_a_rollback_keeps_the_writes_of_the_event_that_asks_for_it():
-    """The event wrote at the time the flight goes back to, so its writes
-    stand."""
-    flight = _flight_in_a_step({"canards.deflection": 0.0, "tab.trim": 0.0})
-    _run(_writer("canards.deflection", 0.1), flight, 2.0)
-    cutter = _writer("tab.trim", 0.3)
-    _run(cutter, flight, 2.0)
-
-    rewind(flight, 1.5, cutter.commands)
-
-    assert flight._controls == {"canards.deflection": 0.0, "tab.trim": 0.3}
-
-
-def test_going_back_to_the_current_time_cuts_nothing():
-    flight = _flight_in_a_step({"canards.deflection": 0.0})
-    _run(_writer("canards.deflection", 0.1), flight, 2.0)
-
-    rewind(flight, flight.t)
-
-    assert flight._controls == {"canards.deflection": 0.1}
-
-
-def test_the_controls_object_is_kept_through_a_rollback():
-    """``context.controls`` is the same dict before and after."""
-    flight = _flight_in_a_step({"canards.deflection": 0.0})
-    controls = flight._controls
-    _run(_writer("canards.deflection", 0.1), flight, 2.0)
-    rewind(flight, 1.0)
-    assert flight._controls is controls
-
-
-def _counter():
-    def callback(context):
-        memory = context.memory
-        memory["runs"] = memory.get("runs", 0) + 1
-        memory.setdefault("times", []).append(context.time)
-
-    return Event(callback=callback, name="Counter", memory={"runs": 0})
-
-
-def test_a_rollback_puts_the_memory_back_as_it_was_at_its_time():
-    counter = _counter()
-    flight = _flight_in_a_step({}, events=[counter])
-    for time in (0.5, 1.0, 1.8, 2.0):
-        _run(counter, flight, time)
-    memory = counter.memory
-
-    rewind(flight, 1.5)
-
-    assert counter.memory == {"runs": 2, "times": [0.5, 1.0]}
-    assert counter.memory is memory
-
-
-def test_a_rollback_keeps_the_memory_of_the_event_that_asks_for_it():
-    counter = _counter()
-    flight = _flight_in_a_step({}, events=[counter])
-    _run(counter, flight, 2.0)
-
-    rewind(flight, 1.5, counter.commands)
-
-    assert counter.memory == {"runs": 1, "times": [2.0]}
-
-
-def test_an_event_checked_twice_at_one_time_is_saved_once():
-    """A trigger check and then the callback at the same time: the memory to
-    go back to is the one from before the check."""
-    counter = _counter()
-    flight = _flight_in_a_step({}, events=[counter])
-    _run(counter, flight, 2.0)
-    _run(counter, flight, 2.0)
-
-    rewind(flight, 1.5)
-
-    assert counter.memory == {"runs": 0}
 
 
 def test_an_event_records_named_values_with_their_time():
@@ -656,17 +545,6 @@ def test_a_record_keeps_a_number_as_it_was_given():
     assert event.records["flag"] == [(0.0, True)]
     assert event.records["flag"][0][1] is True
     assert event.records["rate"] == [(0.0, np.float32(0.5))]
-
-
-def test_a_rollback_drops_the_records_made_after_its_time():
-    event = Event(callback=lambda context: context.record(x=1.0), name="Recorder")
-    for time in (0.5, 1.0, 1.8):
-        event(EventContext(time=time), callback_only=True)
-    flight = _flight_in_a_step({}, events=[event])
-
-    rewind(flight, 1.5)
-
-    assert event.records["x"] == [(0.5, 1.0), (1.0, 1.0)]
 
 
 def test_an_event_keeps_what_its_callback_changed():
@@ -770,21 +648,6 @@ def test_a_control_is_also_read_and_written_by_name():
         view.canards["fin_9"] = 0.1
     with pytest.raises(KeyError, match="no control named 'fin_9'"):
         _ = view.canards["fin_9"]
-
-
-def test_a_rollback_restores_the_previous_check_and_the_enabled_flag():
-    """An event run in the part of the step that is cut is as it was before:
-    its next run does not see a check that never happened."""
-    flight = _flight_in_a_step({"canards.deflection": 0.0})
-    event = _writer("canards.deflection", 0.1, sampling_rate=10)
-    _run(event, flight, 2.0)
-    event._previous_time = 2.0
-    event._enabled = False  # as a flight turns it off
-
-    rewind(flight, 1.5)
-
-    assert event._previous_time is None
-    assert event.enabled is True
 
 
 def test_a_control_named_as_a_method_of_the_view_is_read_by_name():

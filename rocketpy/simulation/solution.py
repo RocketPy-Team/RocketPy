@@ -387,7 +387,7 @@ class Solution:
         self._controls = [None] * len(self._rows)
         # What the sensors read, at their own sampling times: sensor position
         # name to channel name to ``[(time, reading), ...]``. Saved with the
-        # rows, and cut with them when the flight goes back in time.
+        # rows.
         self._sensors = {}
         # Bumped by every change to the rows. The canonical table and the
         # histories of non-canonical states are cached against it.
@@ -405,6 +405,12 @@ class Solution:
         # and kept until the rows or their control inputs change
         self._post_tables = None
         self._post_key = None
+        # The post-process histories of a flight read back from a file, by
+        # name, used where the phases cannot work them out again
+        self._saved_post = {}
+        # The row the current solver step started from. Rows the events of the
+        # step insert come after it, so it stays the step's start
+        self._step_start = 0
         self._validate_starts()
 
     def __repr__(self):
@@ -717,6 +723,18 @@ class Solution:
         self._controls.append(None)
         self._version += 1
 
+    def _append_step(self, row):
+        """Append the row a solver step ended at, and remember the row it
+        started from, which the events of the step search from.
+
+        Parameters
+        ----------
+        row : sequence of float
+            Time followed by the states the current phase integrates.
+        """
+        self._step_start = len(self._rows) - 1
+        self._append(row)
+
     def _set_controls(self, index, controls):
         """Store the control inputs in force from one row's time on.
 
@@ -736,35 +754,24 @@ class Solution:
         self._controls[self._normalize(int(index))] = controls
         self._post_version += 1
 
-    def _replace_last(self, row):
-        """Overwrite the most recent row with a raw state row ``[t, *state]``.
-
-        Parameters
-        ----------
-        row : sequence of float
-            Time followed by the states the row's phase integrates, in the
-            order that phase integrates them.
-
-        Raises
-        ------
-        IndexError
-            If the flight has no rows yet.
-        """
-        self._rows[-1] = row
-        self._controls[-1] = None
-        self._version += 1
-
-    def _insert_before_last(self, row):
-        """Insert a raw state row ``[t, *state]`` just before the most recent one.
+    def _insert_in_step(self, row):
+        """Insert a raw state row ``[t, *state]`` among the rows of the
+        current solver step, in time order, before the step's last row.
 
         Used to record the exact time of an event without discarding the step
-        the solver already took past it.
+        the solver already took past it. Another event of the same step may
+        have inserted its own row already.
 
         Parameters
         ----------
         row : sequence of float
             Time followed by the states the row's phase integrates, in the
             order that phase integrates them.
+
+        Returns
+        -------
+        int
+            The position the row was inserted at.
 
         Raises
         ------
@@ -772,10 +779,31 @@ class Solution:
             If the flight has no rows yet.
         """
         position = len(self._rows) - 1
+        while position - 1 > self._step_start and self._rows[position - 1][0] > row[0]:
+            position -= 1
         self._rows.insert(position, row)
         self._controls.insert(position, None)
         self._shift_starts_after(position, 1)
         self._version += 1
+        return position
+
+    def _cut_step(self, row):
+        """End the current solver step at a raw state row ``[t, *state]``.
+
+        The rows of the step after ``t``, the rows other events inserted
+        included, are dropped and ``row`` ends the step. A ``t`` at the
+        step's start drops every row after it, as that row is stored already.
+
+        Parameters
+        ----------
+        row : sequence of float
+            Time followed by the states the row's phase integrates, in the
+            order that phase integrates them.
+        """
+        while len(self._rows) - 1 > self._step_start and self._rows[-1][0] >= row[0]:
+            self._drop_last()
+        if self._rows[-1][0] < row[0]:
+            self._append(row)
 
     def _drop_last(self):
         """Remove and return the most recent row, in its own phase's states.
@@ -1029,8 +1057,8 @@ class Solution:
         integrate it), so its history covers the whole flight. A state only
         some phases integrate covers those phases, and a warning names the
         ones left out. A post-process variable covers the phases that can be
-        worked out: all of them on a live flight, none on a flight read back
-        from a file. A control input covers every row, with the value in
+        worked out: all of them on a live flight. A flight read back from a
+        file gives the history saved with it, if there is one. A control input covers every row, with the value in
         force from that row's time on, or what a continuous controller's law
         left at that row.
 
@@ -1063,7 +1091,7 @@ class Solution:
             return self.canonical_array[:, [0, slot + 1]]
         if name in self.control_names:
             return self._control_history(name)[0]
-        if name in self.post_process_names:
+        if name in self.post_process_names or name in self._saved_post:
             return self._post_series(name)
         return self._state_series(name)
 
@@ -1290,23 +1318,16 @@ class Solution:
         points = self._sensors.get(name, {}).get(channel)
         return points[-1] if points else None
 
-    def _drop_readings_after(self, time):
-        """Forget every reading made after ``time``, when the flight goes back
-        to it."""
-        for channels in self._sensors.values():
-            for points in channels.values():
-                while points and points[-1][0] > time:
-                    points.pop()
-
     # -- Post-process variables --------------------------------------------
     # On its way to each state derivative, a flight phase works out quantities
     # it never integrates: the accelerations, the aerodynamic forces and
     # moments, the net thrust. They are worked out again after the flight
     # from the stored rows, each with its control inputs and with the surface
     # switches replayed by time, the first time one is read, and kept until
-    # the rows or their control inputs change. They are not saved to file: a
-    # flight read back from one cannot report them, since that needs the
-    # equations of motion.
+    # the rows or their control inputs change. They are not saved with the
+    # rows: a flight read back from a file cannot work them out again, since
+    # that needs the equations of motion, and gives the histories the flight
+    # saved beside the solution instead (``_saved_post``).
 
     def _phase_table(self, phase, start, stop):
         """Return the post-process values of a phase holding rows ``start`` to
@@ -1390,6 +1411,8 @@ class Solution:
         """The history of one post-process variable, or a ``KeyError`` when
         the flight cannot work it out."""
         result = self._post_series_or_none(name)
+        if result is None:
+            result = self._saved_post.get(name)
         if result is None:
             raise KeyError(
                 f"The post-process variable '{name}' cannot be worked out for "

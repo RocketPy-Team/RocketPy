@@ -121,6 +121,28 @@ def test_from_input_rejects_unmappable_callable():
         AeroCoefficient(lambda x, y, z: x, name="cL")
 
 
+@pytest.mark.parametrize(
+    "function, at_rest, in_flight",
+    [
+        (lambda mach: 0.3 / mach, 0.3 / 1e-3, 0.3 / 0.5),
+        (lambda reynolds: 0.074 * reynolds**-0.2, 0.074 * 1e3**-0.2, 0.074 * 1e6**-0.2),
+        (lambda mach: np.float64(0.3) / np.float64(mach), 0.3 / 1e-3, 0.3 / 0.5),
+    ],
+)
+def test_function_not_defined_with_the_air_at_rest(function, at_rest, in_flight):
+    """A function that divides by the Mach or the Reynolds number reads a very
+    low value of them in place of zero, and is unchanged everywhere else."""
+    coefficient = AeroCoefficient(function, name="cD")
+    assert coefficient(0, 0, 0, 0, 0, 0, 0) == pytest.approx(at_rest)
+    assert (coefficient * 2)(0, 0, 0, 0, 0, 0, 0) == pytest.approx(2 * at_rest)
+    assert coefficient(0, 0, 0.5, 1e6, 0, 0, 0) == pytest.approx(in_flight)
+
+
+def test_function_defined_with_the_air_at_rest_is_called_at_zero():
+    coefficient = AeroCoefficient(lambda mach: 0.3 + mach, name="cD")
+    assert coefficient(0, 0, 0, 0, 0, 0, 0) == pytest.approx(0.3)
+
+
 # -- constructor inference: Function -----------------------------------------------------
 
 

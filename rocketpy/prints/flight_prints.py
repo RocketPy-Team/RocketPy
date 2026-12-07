@@ -11,6 +11,8 @@ Notes
 - The _FlightPrints is a private class, it is subjected to change without notice.
 """
 
+from rocketpy.tools import unique_names
+
 
 class _FlightPrints:
     """Class that holds prints methods for Flight class.
@@ -311,11 +313,13 @@ class _FlightPrints:
             print("No readings were recorded.")
             return
         width = max(len(name) for name in series)
-        print(f"{'Reading':{width}s}  {'Min':>10s}  {'Max':>10s}  {'Final':>10s}")
+        # Seven significant digits, so a GNSS latitude or longitude still
+        # shows a movement of a few meters
+        print(f"{'Reading':{width}s}  {'Min':>12s}  {'Max':>12s}  {'Final':>12s}")
         for name, values in series.items():
             print(
-                f"{name:{width}s}  {min(values):10.4g}  "
-                f"{max(values):10.4g}  {values[-1]:10.4g}"
+                f"{name:{width}s}  {min(values):12.7g}  "
+                f"{max(values):12.7g}  {values[-1]:12.7g}"
             )
 
     def sensor_events(self):
@@ -419,8 +423,11 @@ class _FlightPrints:
             print("No controllers were registered.")
             return
 
+        # Named as flight.records names them: repeats numbered from 2
+        events = list(getattr(self.flight, "events", ())) or self.flight.controllers
+        keys = dict(zip(map(id, events), unique_names([e.name for e in events])))
         for controller in self.flight.controllers:
-            print(f"Controller: {controller.name}")
+            print(f"Controller: {keys.get(id(controller), controller.name)}")
             print(f"\tSampling Rate: {controller.sampling_rate:.3f} Hz")
             print(f"\tEnabled at end of simulation: {controller.enabled}")
             print(f"\tRun Count: {len(controller.triggered_times)}")

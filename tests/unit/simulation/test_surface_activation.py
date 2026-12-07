@@ -36,7 +36,6 @@ def _switch(flight, time, **commands):
         event.commands,
         phase=SimpleNamespace(),
         phase_index=0,
-        node_index=0,
         command_time=time,
     )
 

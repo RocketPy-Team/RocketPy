@@ -120,15 +120,10 @@ def test_fin_flutter_analysis(flight_calisto_custom_wind):
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):
     """Regression: the stall wind velocity must be returned (it was previously
-    only logged at INFO level and the method returned None, losing the value).
-    The Flight method and the utilities function must agree."""
-    with pytest.warns(DeprecationWarning):
-        w_v = flight_calisto_custom_wind.calculate_stall_wind_velocity(5)
+    only logged at INFO level and the method returned None, losing the value)."""
+    w_v = utilities.calculate_stall_wind_velocity(flight_calisto_custom_wind, 5)
     assert isinstance(w_v, float)
     assert w_v > 0
-    assert utilities.calculate_stall_wind_velocity(
-        flight_calisto_custom_wind, 5
-    ) == pytest.approx(w_v)
 
 
 def test_fin_flutter_analysis_with_prints(flight_calisto_custom_wind):

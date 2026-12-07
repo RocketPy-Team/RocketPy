@@ -1167,8 +1167,9 @@ class _AirBrakesPlots(_GenericSurfacePlots):
         ----------
         levels : sequence of float, optional
             The deployment levels drawn. Default ``None``: the levels of the
-            curve's data points, or 0.25, 0.5, 0.75 and 1 for a curve given as
-            a number or a function.
+            curve's data points the air brakes can reach (within 0 and 1 when
+            ``clamp=True``), or 0.25, 0.5, 0.75 and 1 for a curve given as a
+            number or a function.
         mach : tuple of float, optional
             ``(low, high)``: the Mach range drawn. Default ``None``: the range
             of the curve's data points, or 0.05 to 0.95.
@@ -1176,12 +1177,17 @@ class _AirBrakesPlots(_GenericSurfacePlots):
             Where to save the figure. ``None`` (the default) shows it.
         """
         points = self._data_points()
-        if levels is None:
-            levels = (
-                [level for level in np.unique(points[:, 0]) if level > 0]
-                if points is not None
-                else (0.25, 0.5, 0.75, 1.0)
-            )
+        if levels is None and points is None:
+            levels = (0.25, 0.5, 0.75, 1.0)
+        elif levels is None:
+            # Only the levels the air brakes can reach
+            limits = self.aero_surface.control_limits["deployment_level"]
+            low, high = limits if limits is not None else (-np.inf, np.inf)
+            levels = [
+                level
+                for level in np.unique(points[:, 0])
+                if level > 0 and low <= level <= high
+            ]
         if mach is None:
             mach = (
                 (points[:, 1].min(), points[:, 1].max())

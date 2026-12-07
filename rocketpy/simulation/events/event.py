@@ -1,6 +1,7 @@
 import inspect
 import keyword
 import logging
+import math
 import warnings
 from copy import deepcopy
 from numbers import Real
@@ -148,7 +149,10 @@ class Event:
             When a disabled event is turned on: ``"apogee"``, ``"burnout"``, a
             simulation time in s, or a function ``f(context)`` that returns
             ``True`` when the event should be turned on. The times it happens
-            are kept in ``event.enabled_times``. Default ``None``, never.
+            are kept in ``event.enabled_times``. An event is not turned on
+            while its ``disable_on`` condition holds, so ``enable_on=10`` with
+            ``disable_on=12`` runs it from 10 s to 12 s. Default ``None``,
+            never.
         disable_on : str, float or callable, optional
             When the event is turned off, in the same forms as ``enable_on``.
             The times it happens are kept in ``event.disabled_times``. Default
@@ -215,8 +219,9 @@ class Event:
             function of the context alone, if a name given to ``trigger``,
             ``enable_on`` or ``disable_on`` is not ``"apogee"`` or
             ``"burnout"``, if an output name cannot be used, if
-            ``exact_time_config`` has a key its solver does not take, or if
-            ``exact_time_function`` is given with a ``sampling_rate``.
+            ``exact_time_config`` has a key its solver does not take, if
+            ``exact_time_function`` is given with a ``sampling_rate``, or if
+            ``sampling_rate`` is zero or negative.
         TypeError
             If ``enable_on`` or ``disable_on`` is not one of the accepted
             forms.
@@ -233,7 +238,7 @@ class Event:
         self._output_defaults = self.__validate_outputs(outputs)
         self._outputs = deepcopy(self._output_defaults)
         self._output_history = {}
-        self.sampling_rate = sampling_rate
+        self.sampling_rate = self.__validate_sampling_rate(sampling_rate)
         self.trigger_only_once = trigger_only_once
         self.priority = priority
         self.time_overshootable = bool(time_overshootable)
@@ -244,7 +249,10 @@ class Event:
         self.verbose = verbose
         self.triggered_times = []
         self._records = {}
-        self._forget_previous_check()
+        # What the event saw the last time it was checked: the canonical
+        # state, time, raw state and phase names
+        self._previous_check_values = (None, None, None, ())
+        self._previous_state_cache = None
 
         self.is_discrete = self.sampling_rate is not None
         self.sampling_interval = (
@@ -296,7 +304,7 @@ class Event:
 
     # Running the event
 
-    def __call__(self, context, trigger_only=False, callback_only=False, reset=True):
+    def __call__(self, context, trigger_only=False, callback_only=False):
         """Check the event: evaluate its trigger and, if it fires, run its
         callback.
 
@@ -313,9 +321,6 @@ class Event:
             If ``True``, the callback is run without evaluating the trigger.
             ``exact_time_function`` and ``disable_on`` are still evaluated.
             Defaults to ``False``.
-        reset : bool, optional
-            If ``True`` (default), the commands left by the previous check are
-            cleared first.
 
         Returns
         -------
@@ -332,66 +337,94 @@ class Event:
                 "canonical_state=state, raw_state=state, phase_names=())."
             ) from None
 
-        if reset:
+        if callback_only:
             self.commands.reset()
+            if self._call_enable_on(context) is False:
+                return False
+            self._call_callback(self._call_exact_time(context), None)
+            return True
 
-        # If event is disabled, only evaluate enable_on function if it exists.
-        if self._call_enable_on(context) is False:
+        found = self._call_trigger(context, find_time=not trigger_only)
+        if found is None:
             return False
+        if trigger_only:
+            self._previous_check_values = found[1]
+        else:
+            self._call_callback(*found)
+        return True
 
-        # --- Trigger Phase ---
-        # Skip evaluating triggers if we are only running the callback.
-        if callback_only is False:
-            # Kept for the next check, triggered or not. Read from the context
-            # now, since it is rewritten during the step, and stored only after
-            # the callback, which must still see the check before this one.
-            # Read before the trigger, so a context that lacks them, which no
-            # flight builds, is refused before the trigger is called.
-            try:
-                check = (
-                    context["canonical_state"],
-                    context["time"],
-                    context["raw_state"],
-                    context["phase_names"],
-                )
-            except KeyError as error:
-                raise KeyError(
-                    f"The event context has no {error.args[0]!r}. During a flight "
-                    "the context is built by the flight. One built by hand needs "
-                    "'time', 'canonical_state' (the 13 states), 'raw_state' (the "
-                    "states of the flight phase being flown) and 'phase_names' "
-                    "(the names of the states the phase adds, or an empty tuple)."
-                ) from None
-            triggered = self._call_trigger(context)
-            if triggered is False or trigger_only:
-                (
-                    self._previous_state,
-                    self._previous_time,
-                    self._previous_raw_state,
-                    self._previous_phase_names,
-                ) = check
-                return triggered
+    def _call_trigger(self, context, find_time=True):
+        """Check the event without running its callback: evaluate its
+        ``enable_on`` and its trigger, and find the moment it happened.
 
-        # --- Callback Phase ---
-        context = self._call_exact_time(context)
+        The flight runs the callbacks of a solver step in the order of the
+        moments their events happened at, so it checks the events first to
+        learn those moments.
 
+        Parameters
+        ----------
+        context : EventContext
+            The values the trigger is given.
+        find_time : bool, optional
+            Whether an event with an ``exact_time_function`` looks for the
+            exact time it happened. If ``False`` it happens at ``context``'s
+            time. Default ``True``.
+
+        Returns
+        -------
+        tuple or None
+            ``None`` if the event did not fire. Otherwise the context at the
+            moment it happened and what this check saw, both to hand to
+            :meth:`_call_callback`.
+        """
+        context.bind(self)
+        self.commands.reset()
+        if not self._enabled and self._call_enable_on(context) is False:
+            return None
+        # Kept for the next check, fired or not. Read from the context now,
+        # since it is rewritten during the step, and before the trigger, so a
+        # context that lacks them, which no flight builds, is refused before
+        # the trigger is called.
+        try:
+            check = (
+                context["canonical_state"],
+                context["time"],
+                context["raw_state"],
+                context["phase_names"],
+            )
+        except KeyError as error:
+            raise KeyError(
+                f"The event context has no {error.args[0]!r}. During a flight "
+                "the context is built by the flight. One built by hand needs "
+                "'time', 'canonical_state' (the 13 states), 'raw_state' (the "
+                "states of the flight phase being flown) and 'phase_names' "
+                "(the names of the states the phase adds, or an empty tuple)."
+            ) from None
+        # An event without a trigger always fires
+        if self.trigger is not None and not self.trigger(context):
+            self._log(triggered=False, context=context)
+            self._previous_check_values = check
+            return None
+        return (self._call_exact_time(context) if find_time else context), check
+
+    def _call_callback(self, context, check):
+        """Run the callback with ``context``, the moment the event happened,
+        then keep ``check``, what its check saw, for the next check. ``check``
+        is ``None`` when the trigger was not evaluated."""
+        # Shared with the events checked since, so it may point at another one
+        context.bind(self)
         self.callback(context)
-        if callback_only is False:
-            (
-                self._previous_state,
-                self._previous_time,
-                self._previous_raw_state,
-                self._previous_phase_names,
-            ) = check
+        if check is not None:
+            self._previous_check_values = check
         self.triggered_times.append(context.get("time"))
 
-        self._call_disable_on(context)
+        if self.disable_on is not None and self._call_disable_on(context):
+            self.commands.disable()
 
         if self.trigger_only_once:
             self.commands.disable()
 
         self._log(triggered=True, context=context)
-        return True
 
     def _call_enable_on(self, context):
         """Return ``False`` if the event is disabled and stays so. If its
@@ -402,26 +435,23 @@ class Event:
                 self._log(triggered=False, context=context)
                 return False
             try:
-                if not self.enable_on(context):
-                    self._log(triggered=False, context=context)
-                    return False
-                self.commands.enable()
+                turn_on = self.enable_on(context)
             except Exception as e:  # pylint: disable=W0718
                 warnings.warn(
                     f"Error evaluating enable_on for event '{self.name}': {e}",
                     UserWarning,
                 )
+                turn_on = False
+            # Not while its disable_on holds: it would run and be turned off
+            # again at every check from then on
+            if (
+                not turn_on
+                or self.disable_on is not None
+                and self._call_disable_on(context)
+            ):
                 self._log(triggered=False, context=context)
                 return False
-
-    def _call_trigger(self, context):
-        """Return whether the trigger fires. An event without one always
-        does."""
-        if self.trigger is not None:
-            if not self.trigger(context):
-                self._log(triggered=False, context=context)
-                return False
-        return True
+            self.commands.enable()
 
     def _call_exact_time(self, context):
         """Return the context at the exact event time, or ``context`` unchanged
@@ -442,7 +472,7 @@ class Event:
     def _compute_exact_time(self, context):
         """Search the last solver step for the exact event time.
 
-        The step runs from the second-to-last stored row to the last one. At
+        The step runs from the row it started at to the last stored row. At
         every candidate time the whole context is worked out again, so the
         exact-time function sees ``state``, ``height_agl`` and the rest as they
         were at that moment.
@@ -461,13 +491,16 @@ class Event:
                 "step to search."
             )
 
-        t0, *state0 = solution.raw_row(-2)
+        # From the row the step started at, not the row before its end: an
+        # event checked earlier in this step may have inserted its own row
+        start = solution._step_start  # pylint: disable=protected-access
+        t0, *state0 = solution.raw_row(start)
         t1, *state1 = solution.raw_row(-1)
         # The ends of the step were stored, so they are read rather than
         # estimated. The start row belongs to the phase before when this is the
         # first step of a phase, and its states may not match this phase's.
         stored = {t1: state1}
-        if len(solution) - 2 >= solution.phases[-1].start:
+        if start >= solution.phases[-1].start:
             stored[t0] = state0
         phase = context._phase  # pylint: disable=protected-access
         dense_output = phase.solver.dense_output()
@@ -532,28 +565,29 @@ class Event:
         return exact_context
 
     def _call_disable_on(self, context):
-        """Ask the flight to disable the event if its ``disable_on`` condition
-        is met."""
-        if self.disable_on is not None:
-            try:
-                if self.disable_on(context):
-                    self.commands.disable()
-            except Exception as e:  # pylint: disable=W0718
-                warnings.warn(
-                    f"Error evaluating disable_on for event '{self.name}': {e}",
-                    UserWarning,
-                )
+        """Return whether the event's ``disable_on`` condition is met."""
+        try:
+            return bool(self.disable_on(context))
+        except Exception as e:  # pylint: disable=W0718
+            warnings.warn(
+                f"Error evaluating disable_on for event '{self.name}': {e}",
+                UserWarning,
+            )
+            return False
 
     def _log(self, triggered, context):
         """Report one check of the event to RocketPy's logger, at the ``INFO``
         level for a verbose event and ``DEBUG`` otherwise."""
-        logger.log(
-            logging.INFO if self.verbose else logging.DEBUG,
-            "Event '%s' at t=%s: triggered=%s",
-            self.name,
-            context.get("time"),
-            triggered,
-        )
+        level = logging.INFO if self.verbose else logging.DEBUG
+        # Asked first, since this runs at every check and is seldom wanted
+        if logger.isEnabledFor(level):
+            logger.log(
+                level,
+                "Event '%s' at t=%s: triggered=%s",
+                self.name,
+                context.get("time"),
+                triggered,
+            )
 
     # What the event keeps: its outputs and records
 
@@ -626,7 +660,7 @@ class Event:
         for name, value in values.items():
             self._records.setdefault(name, []).append((time, copied_value(value)))
 
-    # Starting a new flight, and going back in time
+    # Starting a new flight
 
     @property
     def enabled(self):
@@ -664,67 +698,56 @@ class Event:
         self._outputs = deepcopy(self._output_defaults)
         self._output_history = {}
         self.triggered_times.clear()
-        self._forget_previous_check()
         self.memory = deepcopy(self._initial_memory)
 
         self.enabled_times = []
         self.disabled_times = []
+        # Dropped so this flight does not compare its first check against the
+        # last check of the flight before
+        self._previous_check_values = (None, None, None, ())
+        self._previous_state_cache = None
 
-    def _forget_previous_check(self):
-        """Drop what this event saw the last time it was checked.
+    # When the flight checks the event
 
-        Called when the event is built and again when it is reset, so a second
-        flight does not compare its first check against the last check of the
-        one before it. The context answers ``previous_state`` and
-        ``previous_time`` from these.
+    def _sampling_times(self, start, end):
+        """The sampling times of the event after ``start`` and up to ``end``,
+        included: the multiples of its sampling interval.
+
+        ``start`` is left out so that, over solver steps that follow each
+        other, every sampling time falls in exactly one step. The times
+        themselves are compared, not their divisions by the interval, which
+        can round to the other side of a step's end.
         """
-        self._previous_view = None
-        self._previous_state = None
-        self._previous_time = None
-        self._previous_raw_state = None
-        self._previous_phase_names = ()
+        interval = self.sampling_interval
+        times = [
+            index * interval
+            for index in range(
+                math.floor(start / interval), math.ceil(end / interval) + 1
+            )
+        ]
+        while times and times[0] <= start:
+            del times[0]
+        while times and times[-1] > end:
+            del times[-1]
+        return times
 
-    def _check_state(self):
-        """Whether the event is enabled and what it saw at its previous check:
-        what a rollback puts back with :meth:`_restore_check_state`."""
-        return (
-            self._enabled,
-            self._previous_state,
-            self._previous_time,
-            self._previous_raw_state,
-            self._previous_phase_names,
-        )
+    def _next_sampling_time(self, time):
+        """The first sampling time later than ``time`` by more than a rounding
+        error."""
+        interval = self.sampling_interval
+        index = math.ceil(time / interval)
+        if round(index * interval, 7) <= round(time, 7):
+            index += 1
+        return index * interval
 
-    def _restore_check_state(self, saved):
-        """Put back what :meth:`_check_state` returned."""
-        (
-            self._enabled,
-            self._previous_state,
-            self._previous_time,
-            self._previous_raw_state,
-            self._previous_phase_names,
-        ) = saved
-
-    def _drop_after(self, time):
-        """Forget what was recorded, what was written to the outputs, and when
-        the event ran or was turned on or off, after ``time``, a moment the
-        flight went back to. An output is again the last value written up to
-        ``time``, or the value it started the flight with."""
-        for points in self._records.values():
-            while points and points[-1][0] > time:
-                points.pop()
-        for name, points in self._output_history.items():
-            dropped = False
-            while points and points[-1][0] > time:
-                points.pop()
-                dropped = True
-            if dropped:
-                self._outputs[name] = copied_value(
-                    points[-1][1] if points else self._output_defaults[name]
-                )
-        for times in (self.triggered_times, self.enabled_times, self.disabled_times):
-            while times and times[-1] > time:
-                times.pop()
+    def _sampling_time_at(self, time):
+        """The sampling time that ``time`` is, give or take a rounding error
+        below it, or ``None`` if ``time`` is not one."""
+        interval = self.sampling_interval
+        nearest = round(time / interval) * interval
+        if nearest >= time and round(nearest, 7) == round(time, 7):
+            return nearest
+        return None
 
     # Checks of the arguments given to the event
 
@@ -753,15 +776,19 @@ class Event:
         if not callable(trigger):
             raise ValueError("Trigger must be a callable, preset string, or number.")
 
-        trigger = self.__validate_context_function(trigger, "Trigger function")
+        # What it returns is read as true or false, so its return annotation
+        # is not checked
+        return self.__validate_context_function(trigger, "Trigger function")
 
-        return_annotation = inspect.signature(trigger).return_annotation
-        if return_annotation not in (inspect.Signature.empty, bool, "bool"):
+    def __validate_sampling_rate(self, sampling_rate):
+        """Check that ``sampling_rate`` is None or a positive number of Hz."""
+        if sampling_rate is not None and not sampling_rate > 0:
             raise ValueError(
-                "Trigger function return annotation must be bool when provided."
+                f"The sampling rate of the event '{self.name}' must be a "
+                f"positive number of Hz, got {sampling_rate!r}. Leave it as "
+                "None to check the event at the end of every solver step."
             )
-
-        return trigger
+        return sampling_rate
 
     def __validate_outputs(self, outputs):
         """Return the event's outputs as a dictionary of name to the value

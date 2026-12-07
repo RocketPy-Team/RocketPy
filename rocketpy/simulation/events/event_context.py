@@ -60,7 +60,7 @@ class EventContext(dict):  # pylint: disable=too-many-public-methods
     # current phase integrates, which ``phase_names`` names in order. The
     # properties below are the documented way in.
 
-    __slots__ = ("_solution", "_phase", "_output_events")
+    __slots__ = ("_solution", "_phase", "_output_events", "_derived")
 
     def __init__(self, *args, solution=None, phase=None, output_events=None, **values):
         """Build a context from its values, as a dict is built.
@@ -81,6 +81,9 @@ class EventContext(dict):  # pylint: disable=too-many-public-methods
         self._solution = solution
         self._phase = phase
         self._output_events = output_events
+        # Whether it may hold values worked out on demand, to drop when the
+        # context moves to another moment (see ``refresh_event_kwargs``)
+        self._derived = True
 
     def __dir__(self):
         # What a trigger or callback reads, without the dictionary's own
@@ -164,21 +167,19 @@ class EventContext(dict):  # pylint: disable=too-many-public-methods
         if key in _PREVIOUS_KEYS:
             # Belongs to one event, so it is answered rather than stored.
             event = self["event"]
+            source, time, raw_state, phase_names = event._previous_check_values
             if key == "previous_time":
-                return event._previous_time
-            if event._previous_state is None:
+                return time
+            if source is None:
                 return None
             # One view per check: kept on the event while its previous check
             # is the same one, so reading it again gives the same object.
-            source = event._previous_state
-            kept = event._previous_view
+            kept = event._previous_state_cache
             if kept is None or kept[0] is not source:
                 # The phase's own states are named after the phase they were
                 # taken in, which may no longer be the current one.
-                view = _State(
-                    source, event._previous_phase_names, event._previous_raw_state
-                )
-                kept = event._previous_view = (source, view)
+                view = _State(source, phase_names, raw_state)
+                kept = event._previous_state_cache = (source, view)
             return kept[1]
         if key == "state":
             self["state"] = _State(
@@ -205,6 +206,7 @@ class EventContext(dict):  # pylint: disable=too-many-public-methods
             self["phase_name"] = self._phase.name
         else:
             raise KeyError(key)
+        self._derived = True
         return self[key]
 
     def get(self, key, default=None):
@@ -561,6 +563,9 @@ def refresh_event_kwargs(event_kwargs, interpolated_time, interpolated_state):
     event_kwargs["height_agl"] = (
         canonical[_Z_SLOT] - event_kwargs["environment"].elevation
     )
-    for key in _LAZY_CONTEXT_KEYS:
-        event_kwargs.pop(key, None)
+    # Most moments are left with none of them worked out
+    if event_kwargs._derived:
+        for key in _LAZY_CONTEXT_KEYS:
+            event_kwargs.pop(key, None)
+        event_kwargs._derived = False
     return event_kwargs
