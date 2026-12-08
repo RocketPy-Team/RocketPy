@@ -23,7 +23,9 @@ def axial_extent(rocket):
     Returns
     -------
     tuple of float
-        (bottom, top) - the lowest and highest axial coordinates spanned.
+        (bottom, top) - the axial coordinates of the aft-most and the
+        nose-most points spanned. In a ``nose_to_tail`` rocket, where
+        coordinates grow toward the tail, ``bottom`` is the larger one.
     """
     if not rocket.aerodynamic_surfaces:
         raise ValueError(
@@ -40,4 +42,6 @@ def axial_extent(rocket):
             bounds.append(z - rocket._csys * surface.length)
         elif isinstance(surface, Fins):
             bounds.append(z - rocket._csys * surface.root_chord)
-    return min(bounds), max(bounds)
+    if rocket._csys == 1:
+        return min(bounds), max(bounds)
+    return max(bounds), min(bounds)

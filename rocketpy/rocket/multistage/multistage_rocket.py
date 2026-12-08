@@ -150,18 +150,24 @@ class MultiStageRocket:
         if index == 0:
             return 0.0
 
+        # "Above" is toward the nose: +z for tail_to_nose, -z for
+        # nose_to_tail.
+        upward = self.stages[0].rocket._csys
         cumulative_top = self._stage_extent(self.stages[0])[1]
         offset = 0.0
         for i in range(1, index + 1):
             stage_bottom = self._stage_extent(self.stages[i])[0]
-            offset = cumulative_top + self.interstage_lengths[i - 1] - stage_bottom
+            offset = (
+                cumulative_top + upward * self.interstage_lengths[i - 1] - stage_bottom
+            )
             cumulative_top = self._stage_extent(self.stages[i])[1] + offset
         return offset
 
     @staticmethod
     def _stage_extent(stage):
         """Axial extent (bottom, top) of ``stage``, in its own local
-        coordinate system.
+        coordinate system: its aft end, then its nose end (see
+        :func:`~rocketpy.rocket.multistage.axial_extent`).
 
         Derived from aerodynamic surfaces via axial_extent() whenever
         they mark both ends: a NoseCone pins the true top (nothing on
@@ -203,14 +209,13 @@ class MultiStageRocket:
                     top = bottom + csys * stage.length
             else:
                 bottom, top = 0.0, csys * stage.length
-            return (min(bottom, top), max(bottom, top))
+            return (bottom, top)
 
         if surfaces:
             return axial_extent(stage.rocket)
 
         if stage.length is not None:
-            top = csys * stage.length
-            return (min(0.0, top), max(0.0, top))
+            return (0.0, csys * stage.length)
 
         raise ValueError(
             f"Stage {stage.name!r} has no aerodynamic surfaces, so its "

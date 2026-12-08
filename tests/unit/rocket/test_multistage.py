@@ -502,6 +502,71 @@ def test_axial_extent_matches_hand_computed_bounds(calisto_robust):
     assert top == pytest.approx(1.160)
 
 
+def _mirrorable_stage_rocket(orientation, mass, nose):
+    """A small stage whose every position is mirrored for nose_to_tail,
+    so both orientations describe the same physical body: fins from 0 to
+    0.1 m above its bottom, center of mass at 0.5 m, and, if ``nose``, a
+    nose cone whose tip is 1.0 m above its bottom.
+    """
+    sign = 1 if orientation == "tail_to_nose" else -1
+    rocket = Rocket(
+        radius=0.05,
+        mass=mass,
+        inertia=(0.3, 0.3, 0.005),
+        power_off_drag=0.4,
+        power_on_drag=0.4,
+        center_of_mass_without_motor=sign * 0.5,
+        coordinate_system_orientation=orientation,
+    )
+    rocket.add_motor(
+        PointMassMotor(
+            thrust_source=100, dry_mass=0.2, propellant_initial_mass=0.3, burn_time=1.0
+        ),
+        position=sign * 0.5,
+    )
+    if nose:
+        rocket.add_nose(length=0.3, kind="conical", position=sign * 1.0)
+    rocket.add_trapezoidal_fins(
+        n=3, root_chord=0.1, tip_chord=0.05, span=0.06, position=sign * 0.1
+    )
+    return rocket
+
+
+def _mirrorable_vehicle(orientation):
+    booster = Stage(
+        "booster", _mirrorable_stage_rocket(orientation, 4.0, nose=False), length=1.0
+    )
+    upper = Stage("upper", _mirrorable_stage_rocket(orientation, 2.0, nose=True))
+    return MultiStageRocket([booster, upper], interstage_lengths=[0.2])
+
+
+def test_axial_extent_runs_from_the_tail_to_the_nose_in_either_orientation():
+    tail_to_nose = _mirrorable_stage_rocket("tail_to_nose", 2.0, nose=True)
+    nose_to_tail = _mirrorable_stage_rocket("nose_to_tail", 2.0, nose=True)
+
+    assert axial_extent(tail_to_nose) == pytest.approx((0.0, 1.0))
+    assert axial_extent(nose_to_tail) == pytest.approx((0.0, -1.0))
+
+
+def test_interstage_stacking_is_the_same_in_either_orientation():
+    # The same vehicle, described both ways round: the upper stage's bottom
+    # sits 0.2 m above the 1.0 m booster, so 1.2 m toward the nose.
+    tail_to_nose = _mirrorable_vehicle("tail_to_nose")
+    nose_to_tail = _mirrorable_vehicle("nose_to_tail")
+
+    assert tail_to_nose._stack_position_of(tail_to_nose.stages[1]) == pytest.approx(1.2)
+    assert nose_to_tail._stack_position_of(nose_to_tail.stages[1]) == pytest.approx(
+        -1.2
+    )
+
+    stacks = [
+        vehicle.flight_rocket(tuple(vehicle.stages))
+        for vehicle in (tail_to_nose, nose_to_tail)
+    ]
+    assert stacks[1].center_of_mass(0) == pytest.approx(-stacks[0].center_of_mass(0))
+    assert stacks[1].static_margin(0) == pytest.approx(stacks[0].static_margin(0))
+
+
 def test_axial_extent_raises_without_surfaces(calisto):
     with pytest.raises(ValueError):
         axial_extent(calisto)
