@@ -226,6 +226,24 @@ def test_flight_rocket_applies_drag_overrides_to_a_single_stage(
     np.testing.assert_allclose(getattr(composed, drag_attribute)(0.5), 0.0)
 
 
+def test_flight_rocket_gives_a_stacked_configuration_no_parachutes():
+    booster, sustainer = _two_stage_vehicle()
+    booster.rocket.add_parachute("drogue", 1.0, "apogee")
+    sustainer.rocket.add_parachute("main", 2.0, "apogee")
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    payload = vehicle.add_deployable(
+        "payload", mass=1.0, inertia=(0.1, 0.1, 0.01), position=1.0
+    )
+
+    stack = vehicle.flight_rocket((booster, sustainer), (payload,))
+    booster_alone = vehicle.flight_rocket((booster,))
+    sustainer_with_payload = vehicle.flight_rocket((sustainer,), (payload,))
+
+    assert stack.parachutes == []
+    assert [p.name for p in booster_alone.parachutes] == ["drogue"]
+    assert [p.name for p in sustainer_with_payload.parachutes] == ["main"]
+
+
 def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
     """Composing a payload stack preserves the carrier's launch and recovery hardware."""
     calisto.set_rail_buttons(0.0818, -0.618, 45)

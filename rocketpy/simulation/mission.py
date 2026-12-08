@@ -100,10 +100,12 @@ class Mission:
     Event and never modifies the user's own; ``fired_events`` records which
     one caused each split.
 
-    Each configuration uses the bottom stage's recovery system. A parachute
-    deployed before a split stays deployed on the body that keeps the bottom
-    stage: it deploys again just after the split, with whatever lag it had
-    left, so it opens when it would have. The next configuration's Flight
+    A stage's parachutes fly only once it flies alone, with or without
+    payloads still aboard; a configuration of stacked stages has none. A
+    parachute deployed before a split (e.g. a carrier's drogue, before it
+    releases a payload) stays deployed on the body that keeps that stage:
+    it deploys again just after the split, with whatever lag it had left,
+    so it opens when it would have. The next configuration's Flight
     lists it in its ``parachute_events`` at that moment. A parachute a later
     one replaced does not deploy again. A parachute descent integrates
     neither the attitude nor the angular velocity, so a split during one

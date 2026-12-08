@@ -313,8 +313,10 @@ def test_a_replaced_parachute_is_not_deployed_again(example_plain_env, caplog):
     assert not [r for r in caplog.records if "flight phase" in r.getMessage()]
 
 
-def test_departing_stage_keeps_its_opening_parachute(example_plain_env):
-    """A booster that separates while its drogue opens keeps it opening."""
+def test_a_stage_opens_its_parachute_only_once_it_flies_alone(example_plain_env):
+    """A booster's drogue stays packed while the sustainer still sits on it."""
+    # The stack peaks at about 2.2 s and the booster separates at 2.9 s, so
+    # the drogue's apogee trigger is due while the two are still stacked.
     booster, sustainer = _two_stage_vehicle(booster_separation=1.9)
     booster.rocket.add_parachute("drogue", 1.0, "apogee", lag=1.0)
 
@@ -327,15 +329,11 @@ def test_departing_stage_keeps_its_opening_parachute(example_plain_env):
     )
 
     stack, descent = mission.flights["booster"]
-    ((deployed_at, _),) = stack.parachute_events
-    ((redeployed_at, drogue),) = descent.parachute_events
-    assert deployed_at < stack.t_final < deployed_at + 1.0
-    np.testing.assert_allclose(
-        [redeployed_at, redeployed_at + drogue.lag],
-        [stack.t_final, deployed_at + 1.0],
-        rtol=0,
-        atol=1e-5,
-    )
+    assert stack.apogee_time < stack.t_final
+    assert stack.parachute_events == []
+    ((deployed_at, drogue),) = descent.parachute_events
+    assert drogue.name == "drogue"
+    assert deployed_at >= stack.t_final
 
 
 def test_igniting_stage_keeps_its_opening_parachute(example_plain_env):

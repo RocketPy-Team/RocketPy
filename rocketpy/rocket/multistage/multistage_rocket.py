@@ -293,9 +293,10 @@ class MultiStageRocket:
 
         Composes mass, inertia and CoM of the listed stages and
         deployables (parallel axis theorem), attaches the bottom
-        (first) active stage's motor and parachutes, takes the rail
-        buttons of the lowest active stage that has any, and combines the
-        aerodynamic surfaces and drag curves of every active stage.
+        (first) active stage's motor, and its parachutes when it is the
+        only stage, takes the rail buttons of the lowest active stage that
+        has any, and combines the aerodynamic surfaces and drag curves of
+        every active stage.
 
         The bottom stage contributes its structure-only mass/inertia
         (its motor becomes the composed Rocket's own motor). Every
@@ -368,9 +369,12 @@ class MultiStageRocket:
             bottom_rocket.motor_position + bottom_offset,
         )
         self._add_rail_buttons(composed_rocket, active_stages)
-        composed_rocket.parachutes = [
-            parachute._copy_for_flight() for parachute in bottom_rocket.parachutes
-        ]
+        # A stage's parachutes fly only once it flies alone, payloads aboard
+        # or not: a booster's drogue stays packed under the stage above it.
+        if len(active_stages) == 1:
+            composed_rocket.parachutes = [
+                parachute._copy_for_flight() for parachute in bottom_rocket.parachutes
+            ]
         for stage in active_stages:
             offset = self._stack_position_of(stage)
             for surface, position, *_ in stage.rocket.aerodynamic_surfaces:
