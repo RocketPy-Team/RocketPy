@@ -2315,7 +2315,7 @@ def test_a_flight_stopped_at_apogee_before_its_event_fires_raises(example_plain_
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        with pytest.raises(ValueError, match="never fired"):
+        with pytest.raises(ValueError, match="never fired.*stopped at"):
             Mission(vehicle, example_plain_env, rail_length=1, max_time=60)
 
 

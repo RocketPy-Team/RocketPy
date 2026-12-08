@@ -642,12 +642,20 @@ class Mission:
         fired = [event for event, _ in fired_pairs]
         left_rail = len(flight.out_of_rail_state) > 1
         if not fired:
-            if len(flight.impact_state) > 1 or flight.t_final < self.max_time:
-                described = ", ".join(_describe(event) for event in pending)
+            described = ", ".join(_describe(event) for event in pending)
+            if len(flight.impact_state) > 1:
                 raise ValueError(
                     f"The {described} never fired; the flight of '{name}' "
-                    f"ended at t={flight.t_final:.3f} s with the vehicle still "
+                    f"landed at t={flight.t_final:.3f} s with the vehicle still "
                     "whole."
+                )
+            if flight.t_final < self.max_time:
+                raise ValueError(
+                    f"The {described} never fired; the flight of '{name}' "
+                    f"stopped at t={flight.t_final:.3f} s, before max_time and "
+                    "without landing, with the vehicle still whole. Its Flight "
+                    "ended early, e.g. at apogee, or its solver gave up: check "
+                    "that Flight's warnings."
                 )
             # max_time came first: the mission ends with the vehicle whole.
             self._register_flight((*active_stages, *carried_deployables), flight)
