@@ -13,8 +13,9 @@ flights at three kinds of moment:
 
 Each is given as a :class:`rocketpy.Event`. For how Events work in general, see
 :ref:`eventusage`. The
-:doc:`Multistage Mission notebook <../notebooks/multistage_mission>` runs every
-example on this page.
+:doc:`two-stage <../notebooks/multistage_two_stage>` and
+:doc:`N-stage <../notebooks/multistage_n_stage>` notebooks use these Events on
+complete vehicles, including a custom Event.
 
 Ready-made Events
 -----------------
