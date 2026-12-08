@@ -288,8 +288,9 @@ class MultiStageRocket:
     def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
         """Return the single-body Rocket for one part of the mission.
 
-        A single active stage with no deployables, axial offset, or drag
-        overrides uses its own Rocket directly unless ``unlit`` is set.
+        A single active stage with no deployables and no axial offset uses
+        its own Rocket directly, unless ``unlit`` is set or the stage is the
+        whole vehicle and a stack drag override replaces its drag.
 
         Composes mass, inertia and CoM of the listed stages and
         deployables (parallel axis theorem), attaches the bottom
@@ -649,10 +650,12 @@ class MultiStageRocket:
         """
         if len(stage_spans) < 2:
             return
-        sorted_spans = sorted(stage_spans, key=lambda span: span[1])
+        # Spans run (aft end, nose end), which in a nose_to_tail rocket
+        # runs toward smaller coordinates: order each one low to high.
+        intervals = sorted(sorted((bottom, top)) for _, bottom, top in stage_spans)
         boundaries = [
-            (sorted_spans[i][2] + sorted_spans[i + 1][1]) / 2
-            for i in range(len(sorted_spans) - 1)
+            (intervals[i][1] + intervals[i + 1][0]) / 2
+            for i in range(len(intervals) - 1)
         ]
         for line in list(ax.lines):
             xdata = line.get_xdata()

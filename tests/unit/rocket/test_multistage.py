@@ -1543,3 +1543,20 @@ def test_vehicle_rejects_interstage_lengths_of_the_wrong_count(interstage_length
         MultiStageRocket(
             stages=list(_two_stage_vehicle()), interstage_lengths=interstage_lengths
         )
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_cross_stage_tube_removal_finds_the_boundary_in_either_orientation(sign):
+    # A 2.0 m booster under a 1.0 m upper stage, 0.2 m apart: the boundary
+    # sits at 2.1 m toward the nose. Spans run (aft end, nose end), so in
+    # nose_to_tail (sign -1) each one runs toward smaller coordinates.
+    spans = [("booster", 0.0, sign * 2.0), ("upper", sign * 2.2, sign * 3.2)]
+    _, ax = plt.subplots()
+    booster_tube = ax.plot([sign * 0.1, sign * 1.9], [0.05, 0.05])[0]
+    cross_tube = ax.plot([sign * 1.95, sign * 2.3], [0.05, 0.05])[0]
+
+    MultiStageRocket._remove_cross_stage_tube_lines(spans, ax)
+
+    assert booster_tube in ax.lines
+    assert cross_tube not in ax.lines
+    plt.close("all")
