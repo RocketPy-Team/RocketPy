@@ -34,10 +34,11 @@ class MultiStageRocket:
         is the final, surviving stage (sustainer). A plain Rocket is
         wrapped in a Stage with defaults (single-stage vehicle).
     stack_power_off_drag, stack_power_on_drag : optional
-        Drag overrides for every configuration with more than one stage
-        attached, accepting the same inputs as ``Rocket`` drag (constant,
-        callable, CSV, ...). A stage flying alone always uses its own drag
-        curve. When None, the stack's drag is derived from its stages'.
+        Drag overrides for the full stack, every stage attached, accepting
+        the same inputs as ``Rocket`` drag (constant, callable, CSV, ...).
+        Once a stage separates, what flies on derives its drag from its own
+        stages' curves, and a stage flying alone uses its own. When None,
+        the full stack's drag is derived the same way.
     interstage_lengths : list of float, optional
         Axial adapter/overlap length between consecutive stages, in
         meters, len(stages) - 1 entries. Default zeros.
@@ -325,17 +326,17 @@ class MultiStageRocket:
         )
 
         radius = max(stage.rocket.radius for stage in active_stages)
-        # The overrides describe the stack: a stage flying alone keeps its
-        # own drag curve.
-        stacked = len(active_stages) > 1
+        # The overrides describe the full stack, not what is left of it
+        # after a separation.
+        full_stack = self._is_full_stack(active_stages)
         power_off_drag = (
             self.stack_power_off_drag
-            if stacked and self.stack_power_off_drag is not None
+            if full_stack and self.stack_power_off_drag is not None
             else self._derive_stack_drag(active_stages, "power_off_drag", radius)
         )
         power_on_drag = (
             self.stack_power_on_drag
-            if stacked and self.stack_power_on_drag is not None
+            if full_stack and self.stack_power_on_drag is not None
             else self._derive_stack_drag(active_stages, "power_on_drag", radius)
         )
 
@@ -375,17 +376,26 @@ class MultiStageRocket:
 
     def _flies_as_its_own_rocket(self, active_stages, carried_deployables, unlit):
         """Whether a single lit stage flies with nothing changed, so that
-        its own Rocket serves: no deployables, no stack offset and no stack
-        drag overrides.
+        its own Rocket serves: no deployables, no stack offset and, if it is
+        the whole vehicle, no stack drag overrides.
         """
+        overridden = self._is_full_stack(active_stages) and (
+            self.stack_power_off_drag is not None
+            or self.stack_power_on_drag is not None
+        )
         return (
             len(active_stages) == 1
             and not carried_deployables
             and not unlit
             and self._stack_position_of(active_stages[0]) == 0
-            and self.stack_power_off_drag is None
-            and self.stack_power_on_drag is None
+            and not overridden
         )
+
+    def _is_full_stack(self, active_stages):
+        """Whether ``active_stages`` is every stage of the vehicle, the
+        configuration the stack drag overrides describe.
+        """
+        return len(active_stages) == len(self.stages)
 
     def _add_rail_buttons(self, composed_rocket, active_stages):
         """Give ``composed_rocket`` the rail buttons of the lowest active

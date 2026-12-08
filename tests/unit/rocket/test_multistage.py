@@ -366,10 +366,25 @@ def test_stack_drag_override_applies_while_stages_are_stacked():
     assert stack.power_on_drag(0.3) == pytest.approx(0.95)
 
 
+def test_stack_drag_override_does_not_apply_to_what_is_left_of_the_stack():
+    booster, sustainer = _two_stage_vehicle()
+    kick = Stage(name="kick", rocket=deepcopy(sustainer.rocket))
+    vehicle = MultiStageRocket(
+        stages=[booster, sustainer, kick], stack_power_off_drag=0.9
+    )
+    derived = MultiStageRocket(stages=[booster, sustainer, kick])
+
+    upper = vehicle.flight_rocket(active_stages=(sustainer, kick))
+
+    expected = derived.flight_rocket(active_stages=(sustainer, kick))
+    assert upper.power_off_drag(0.3) == pytest.approx(expected.power_off_drag(0.3))
+    assert upper.power_off_drag(0.3) != pytest.approx(0.9)
+
+
 @pytest.mark.parametrize("stage_index", [0, 1])
 def test_stack_drag_override_does_not_apply_to_a_stage_flying_alone(stage_index):
     # After separation each stage flies on its own drag curve; the override
-    # describes the stack, not its parts.
+    # describes the full stack, not its parts.
     stages = _two_stage_vehicle()
     vehicle = MultiStageRocket(
         stages=list(stages), stack_power_off_drag=0.9, stack_power_on_drag=0.95
