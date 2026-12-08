@@ -1337,63 +1337,24 @@ def test_two_stage_mission_with_generic_motor_sustainer(
         assert all(math.isfinite(v) for v in state)
 
 
-def test_mixed_coordinate_system_orientation_across_stages(example_plain_env):
-    # Nothing requires every stage's own Rocket to share the same
-    # coordinate_system_orientation - each stage's _csys is read from
-    # its own rocket independently throughout multistage.py. Booster
-    # keeps the default (tail_to_nose); sustainer is built nose_to_tail
-    # instead, so its own positive-z direction points the opposite way.
-    booster_rocket = Rocket(
-        radius=0.1,
-        mass=10.0,
-        inertia=(1.0, 1.0, 0.01),
-        power_off_drag=0.5,
-        power_on_drag=0.6,
-        center_of_mass_without_motor=0.0,
-        coordinate_system_orientation="tail_to_nose",
-    )
-    booster_rocket.add_motor(
-        PointMassMotor(
-            thrust_source=400, dry_mass=1.0, propellant_initial_mass=2.0, burn_time=1.0
-        ),
-        position=0.0,
-    )
-    booster = Stage(
-        name="booster", rocket=booster_rocket, separation=after_burnout(0.5)
-    )
-
+def test_stages_must_share_one_coordinate_system_orientation():
+    # Composition places every stage in one shared frame, which two stages
+    # whose axes point opposite ways cannot share: a sustainer 2 m above the
+    # booster, described nose_to_tail, landed 2 m below it.
+    booster, sustainer = _two_stage_vehicle()
     sustainer_rocket = Rocket(
         radius=0.08,
         mass=5.0,
         inertia=(0.5, 0.5, 0.005),
         power_off_drag=0.3,
         power_on_drag=0.4,
-        center_of_mass_without_motor=0.0,
+        center_of_mass_without_motor=-2.0,
         coordinate_system_orientation="nose_to_tail",
-    )
-    sustainer_rocket.add_motor(
-        PointMassMotor(
-            thrust_source=200, dry_mass=0.5, propellant_initial_mass=1.0, burn_time=1.0
-        ),
-        position=0.0,
     )
     sustainer = Stage(name="sustainer", rocket=sustainer_rocket)
 
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
-    mission = Mission(
-        vehicle=vehicle,
-        environment=example_plain_env,
-        rail_length=1.0,
-        inclination=90,
-        heading=0,
-        max_time=20,
-    )
-
-    assert "booster" in mission.flights
-    assert "sustainer" in mission.flights
-    for flight in mission.all_flights:
-        for state in flight.solution:
-            assert all(math.isfinite(v) for v in state)
+    with pytest.raises(ValueError, match="coordinate_system_orientation"):
+        MultiStageRocket(stages=[booster, sustainer])
 
 
 def test_deployable_with_powered_free_rocket(example_plain_env):

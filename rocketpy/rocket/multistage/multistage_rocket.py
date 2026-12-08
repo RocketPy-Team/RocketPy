@@ -32,7 +32,8 @@ class MultiStageRocket:
     stages : list of Stage or Rocket, optional
         Ordered bottom to top: stages[0] burns first (booster), stages[-1]
         is the final, surviving stage (sustainer). A plain Rocket is
-        wrapped in a Stage with defaults (single-stage vehicle).
+        wrapped in a Stage with defaults (single-stage vehicle). Every
+        stage's Rocket must share one ``coordinate_system_orientation``.
     stack_power_off_drag, stack_power_on_drag : optional
         Drag overrides for the full stack, every stage attached, accepting
         the same inputs as ``Rocket`` drag (constant, callable, CSV, ...).
@@ -772,6 +773,13 @@ def _check_stages(stages, interstage_lengths):
             f"Stage names must be unique, but {duplicates} appear more than "
             "once. Body names key Mission's results and place each stage in "
             "the stack."
+        )
+    orientations = {stage.rocket.coordinate_system_orientation for stage in stages}
+    if len(orientations) > 1:
+        raise ValueError(
+            "Every stage must share one coordinate_system_orientation, got "
+            f"{sorted(orientations)}: stages are composed in one shared frame, "
+            "which stages whose axes point opposite ways cannot share."
         )
     if stages and stages[-1].separation is not None:
         raise ValueError(
