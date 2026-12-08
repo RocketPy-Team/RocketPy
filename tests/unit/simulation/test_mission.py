@@ -2051,3 +2051,19 @@ def test_each_staging_callback_runs_once_at_its_own_moment():
         ("payload_b", pytest.approx(1.9, abs=1e-9)),
         ("payload_a", pytest.approx(2.0, abs=1e-9)),
     ]
+
+
+@pytest.mark.parametrize("delay", [0.5, 0.9, 1.0, 1.1, 1.5, 1.9])
+def test_a_separation_due_near_apogee_fires_at_its_moment(example_plain_env, delay):
+    # The booster burns out at 1.0 s and the stack peaks at about 2.2 s, so
+    # delays 0.9 to 1.1 fall inside the solver step that crosses apogee.
+    # Those used to fire at that step's end, about 2.59 s.
+    booster, sustainer = _two_stage_vehicle(booster_separation=delay)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=85, heading=0
+    )
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["separation:booster"] == pytest.approx(1.0 + delay, abs=1e-6)
