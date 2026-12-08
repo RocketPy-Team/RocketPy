@@ -201,13 +201,18 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
 
 
 def _converge_by_threes(
-    study, random_seed=None, parallel=False, tolerance=1e-12, max_simulations=12
+    study,
+    random_seed=None,
+    parallel=False,
+    tolerance=1e-12,
+    max_simulations=12,
+    batch_size=3,
 ):
     history = study.simulate_convergence(
         target_attribute="max_speed",
         tolerance=tolerance,
         max_simulations=max_simulations,
-        batch_size=3,
+        batch_size=batch_size,
         parallel=parallel,
         n_workers=2 if parallel else None,
         random_seed=random_seed,
@@ -217,14 +222,21 @@ def _converge_by_threes(
 
 def test_the_same_seed_gives_back_the_same_study(release_study):
     """The same seed draws the same inputs and stops after the same batch."""
-    widths, _ = _converge_by_threes(release_study, random_seed=42)
+    # Two batches of 15 reach the floor at which the tolerance counts, so the
+    # study can stop on the second batch rather than on max_simulations.
+    batches = {"max_simulations": 30, "batch_size": 15}
+    widths, _ = _converge_by_threes(release_study, random_seed=42, **batches)
     assert widths[1] < widths[0]  # so a tolerance between them stops batch two
     tolerance = (widths[0] + widths[1]) / 2
     release_study.simulate(0, append=False, random_seed=42)
-    first = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    first = _converge_by_threes(
+        release_study, random_seed=42, tolerance=tolerance, **batches
+    )
     release_study.simulate(0, append=False, random_seed=42)
 
-    again = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    again = _converge_by_threes(
+        release_study, random_seed=42, tolerance=tolerance, **batches
+    )
     assert again == first
     assert len(first[0]) == 2  # stopped on the tolerance, not on max_simulations
 
