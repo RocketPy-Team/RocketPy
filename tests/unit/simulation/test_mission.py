@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from rocketpy import Environment, Event, Flight
+from rocketpy import Environment, Event, Flight, GenericMotor
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
@@ -2299,3 +2299,90 @@ def test_a_time_shifted_motor_does_not_warn_about_reference_pressure(
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="Reference pressure")
         _mission(vehicle, example_plain_env)
+
+
+def test_a_flight_stopped_at_apogee_before_its_event_fires_raises(example_plain_env):
+    # An apogee Event checked only at a sampling rate ends its flight at
+    # apogee, before the sampled check ever sees it: the vehicle is still
+    # whole long before max_time, which is an error, not a quiet ending.
+    booster, sustainer = _two_stage_vehicle()
+    booster = Stage(
+        name="booster",
+        rocket=booster.rocket,
+        separation=Event(lambda context: None, trigger="apogee", sampling_rate=0.4),
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(ValueError, match="never fired"):
+            Mission(vehicle, example_plain_env, rail_length=1, max_time=60)
+
+
+def test_every_event_firing_at_max_time_is_recorded(example_plain_env):
+    # The booster separates and the payload is released at the same instant,
+    # which is also max_time: nothing flies on, but both happened.
+    booster, sustainer = _two_stage_vehicle()
+    booster = Stage(name="booster", rocket=booster.rocket, separation=at_time(2.0))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    payload_rocket = Rocket(
+        radius=0.03,
+        mass=0.5,
+        inertia=(0.01, 0.01, 0.001),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+    vehicle.add_deployable(
+        "payload",
+        mass=0.5,
+        inertia=(0.01, 0.01, 0.001),
+        position=2.0,
+        free_rocket=payload_rocket,
+        ejection=at_time(2.0),
+    )
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=85, max_time=2.0
+    )
+
+    fired = sorted(name for _, name, _ in mission.fired_events)
+    assert fired == ["ejection:payload", "separation:booster"]
+    names = [name for _, name in mission.timeline]
+    assert "separation:booster" in names
+    assert "ejection:payload" in names
+
+
+@pytest.mark.parametrize("reference_pressure", [None, 101325.0])
+def test_a_time_shifted_motor_keeps_its_vacuum_thrust(reference_pressure):
+    motor = GenericMotor(
+        thrust_source=500,
+        burn_time=2.0,
+        chamber_radius=0.03,
+        chamber_height=0.3,
+        chamber_position=0.15,
+        propellant_initial_mass=1.0,
+        nozzle_radius=0.02,
+        dry_mass=0.5,
+        center_of_dry_mass_position=0.15,
+        dry_inertia=(0.01, 0.01, 0.001),
+        reference_pressure=reference_pressure,
+    )
+    rocket = Rocket(
+        radius=0.05,
+        mass=3.0,
+        inertia=(0.3, 0.3, 0.005),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+    rocket.add_motor(motor, position=0.0)
+    stage = Stage(name="sustainer", rocket=rocket)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        (shifted,) = Mission._shift_motor_ignition((stage,), 10.0)
+        shifted_vacuum = shifted.rocket.motor.vacuum_thrust(11.0)
+        original_vacuum = motor.vacuum_thrust(1.0)
+
+    assert shifted_vacuum == pytest.approx(original_vacuum)

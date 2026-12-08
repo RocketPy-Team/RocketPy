@@ -547,6 +547,12 @@ class Mission:
         )
         if not fired:
             return
+        if ending_state[0] >= self.max_time:
+            # The split falls exactly at max_time: nothing flies on, and the
+            # flight already ended every body there. Record each event that
+            # fired, as its callback has run.
+            self._record_fired_at_max_time(fired, ending_state[0])
+            return
         first, *fired_with_it = fired
         self.fired_events.append(
             (ending_state[0], f"{first.kind}:{first.body.name}", first.event)
@@ -580,6 +586,15 @@ class Mission:
                 unlit,
                 deployed_parachutes,
             )
+
+    def _record_fired_at_max_time(self, fired, time):
+        for pending in fired:
+            name = f"{pending.kind}:{pending.body.name}"
+            self.fired_events.append((time, name, pending.event))
+            if pending.kind == "ignition":
+                self._record_motor_event(pending.body, "ignition", time)
+            else:
+                self.timeline.append((time, name))
 
     def _run_to_first_event(
         self,
@@ -627,7 +642,7 @@ class Mission:
         fired = [event for event, _ in fired_pairs]
         left_rail = len(flight.out_of_rail_state) > 1
         if not fired:
-            if len(flight.impact_state) > 1:
+            if len(flight.impact_state) > 1 or flight.t_final < self.max_time:
                 described = ", ".join(_describe(event) for event in pending)
                 raise ValueError(
                     f"The {described} never fired; the flight of '{name}' "
