@@ -354,12 +354,23 @@ class Mission:
         and the start of a child's) either flight is an equally correct
         answer; this returns whichever comes first in execution order.
         """
-        for flight in self.all_flights:
-            start_time = flight.solution[0][0]
-            end_time = flight.solution[-1][0]
-            if start_time - tolerance <= time <= end_time + tolerance:
-                return flight
-        return None
+        return _first_covering(self.all_flights, time, tolerance)
+
+    def _flight_of_event(self, time, name):
+        """The flight to draw timeline event ``name`` on at ``time``.
+
+        After a split several bodies fly at once, so the time alone does not
+        say whose position to use. ``apogee:<flight>`` names a Flight, and
+        every other ``<kind>:<body>`` names a body: use the flight of that
+        name, or a flight of that body, that spans ``time``. ``liftoff`` and
+        ``rail_departure`` name nothing and happen before any split.
+        """
+        kind, _, subject = name.partition(":")
+        if kind == "apogee":
+            candidates = [f for f in self.all_flights if f.name == subject]
+        else:
+            candidates = self.flights.get(subject, [])
+        return _first_covering(candidates, time) or self._flight_covering_time(time)
 
     def plot_trajectory_events(self, filename=None):
         """3D trajectory for every flight in this mission, with every
@@ -389,7 +400,7 @@ class Mission:
 
         seen_event_types = set()
         for time, name in self.timeline:
-            flight = self._flight_covering_time(time)
+            flight = self._flight_of_event(time, name)
             if flight is None:
                 continue
             event_type = name.split(":")[0]
@@ -1327,6 +1338,16 @@ def _snapshot(context):
         phase=context._phase,
         output_events=context._output_events,
     )
+
+
+def _first_covering(flights, time, tolerance=1e-6):
+    """The first of ``flights`` whose solution spans ``time``, or None."""
+    for flight in flights:
+        start_time = flight.solution[0][0]
+        end_time = flight.solution[-1][0]
+        if start_time - tolerance <= time <= end_time + tolerance:
+            return flight
+    return None
 
 
 def _is_apogee_event(event):

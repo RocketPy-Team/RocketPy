@@ -1535,6 +1535,47 @@ def test_flight_covering_time_finds_the_right_flight(example_plain_env):
     assert mission._flight_covering_time(1000.0) is None
 
 
+def test_plot_trajectory_events_marks_each_event_on_the_body_it_names(
+    example_plain_env,
+):
+    # After the split, the booster and the sustainer fly at the same
+    # times. An event naming the sustainer must be drawn where the
+    # sustainer was, not on the booster's path, which was flown first.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = Mission(
+        vehicle=MultiStageRocket(stages=[booster, sustainer]),
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=84,
+        heading=30,
+        max_time=10,
+    )
+    mission.plot_trajectory_events(filename=None)
+    ax = plt.gcf().axes[0]
+    plotted = [
+        np.array(point, dtype=float)
+        for collection in ax.collections
+        if hasattr(collection, "_offsets3d")
+        for point in zip(*collection._offsets3d)
+    ]
+    plt.close("all")
+
+    sustainer_alone = mission.flights["sustainer"][-1]
+    booster_alone = mission.flights["booster"][-1]
+    checked = 0
+    for time, name in mission.timeline:
+        if time <= sustainer_alone.t_initial:
+            continue
+        body = name.split(":", 1)[1]
+        flight = {"sustainer": sustainer_alone, "booster": booster_alone}[body]
+        expected = np.array([flight.x(time), flight.y(time), flight.z(time)])
+        assert any(np.allclose(point, expected, atol=1e-6) for point in plotted), (
+            f"{name} at t={time} is not drawn on {body}'s path"
+        )
+        checked += 1
+    assert checked >= 3  # e.g. burnout:sustainer, apogee:booster, end:...
+
+
 def test_plot_trajectory_events_marks_every_resolvable_event(example_plain_env):
     # 3D trajectory with every timeline event as a colored, labeled-by-
     # legend POINT (not a line - a line has no natural per-instant
