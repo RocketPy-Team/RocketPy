@@ -362,12 +362,19 @@ class Mission:
         After a split several bodies fly at once, so the time alone does not
         say whose position to use. ``apogee:<flight>`` names a Flight, and
         every other ``<kind>:<body>`` names a body: use the flight of that
-        name, or a flight of that body, that spans ``time``. ``liftoff`` and
-        ``rail_departure`` name nothing and happen before any split.
+        name, or a flight of that body, that spans ``time``. Two Flights can
+        share a name (e.g. a deployable named "sustainer+p" and the
+        sustainer still carrying "p"), so an apogee also goes to the one
+        that reached its apogee then. ``liftoff`` and ``rail_departure``
+        name nothing and happen before any split.
         """
         kind, _, subject = name.partition(":")
         if kind == "apogee":
-            candidates = [f for f in self.all_flights if f.name == subject]
+            candidates = [
+                f
+                for f in self.all_flights
+                if f.name == subject and abs(f.apogee_time - time) <= 1e-6
+            ]
         else:
             candidates = self.flights.get(subject, [])
         return _first_covering(candidates, time) or self._flight_covering_time(time)

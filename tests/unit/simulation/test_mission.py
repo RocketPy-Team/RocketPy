@@ -1576,6 +1576,58 @@ def test_plot_trajectory_events_marks_each_event_on_the_body_it_names(
     assert checked >= 3  # e.g. burnout:sustainer, apogee:booster, end:...
 
 
+def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
+    # Once "carrier+p" is ejected, the carrier (still holding "p") and the
+    # ejected body both fly as Flights named "carrier+p", at the same
+    # times. Each apogee belongs to the one that reached it then.
+    booster, _ = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[Stage("carrier", booster.rocket)])
+
+    def free_rocket():
+        return Rocket(
+            radius=0.05,
+            mass=1.0,
+            inertia=(0.01, 0.01, 0.002),
+            power_off_drag=0.6,
+            power_on_drag=0.6,
+            center_of_mass_without_motor=0.0,
+        )
+
+    vehicle.add_deployable(
+        "p",
+        1.0,
+        (0.01, 0.01, 0.002),
+        1.0,
+        free_rocket=free_rocket(),
+        ejection=at_apogee(),
+    )
+    vehicle.add_deployable(
+        "carrier+p",
+        1.0,
+        (0.01, 0.01, 0.002),
+        0.8,
+        free_rocket=free_rocket(),
+        ejection=at_altitude(5.0),
+        separation_delta_v=5.0,
+    )
+    mission = Mission(
+        vehicle=vehicle,
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=84,
+        heading=30,
+        max_time=12,
+    )
+
+    same_name = [f for f in mission.all_flights if f.name == "carrier+p"]
+    assert len(same_name) == 2
+    apogees = [(t, n) for t, n in mission.timeline if n == "apogee:carrier+p"]
+    assert len(apogees) == 2
+    for time, name in apogees:
+        drawn_on = mission._flight_of_event(time, name)
+        assert drawn_on.apogee_time == pytest.approx(time)
+
+
 def test_plot_trajectory_events_marks_every_resolvable_event(example_plain_env):
     # 3D trajectory with every timeline event as a colored, labeled-by-
     # legend POINT (not a line - a line has no natural per-instant
