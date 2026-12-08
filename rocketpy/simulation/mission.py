@@ -30,6 +30,7 @@ _EVENT_COLORS = {
     "ejection": "magenta",
     "apogee": "purple",
     "impact": "red",
+    "end": "dimgray",
 }
 
 # Marker shapes for plot_trajectory_events()'s 3D event points, same
@@ -44,6 +45,7 @@ _EVENT_MARKERS = {
     "ejection": "v",
     "apogee": "*",
     "impact": "X",
+    "end": "o",
 }
 
 # Motor attributes that are Functions of the motor's own local time and
@@ -127,8 +129,14 @@ class Mission:
         under every body that was aboard it.
     timeline : list of (float, str)
         (time, event_name) tuples sorted by time. Canonical names:
-        "ignition:<stage>", "liftoff", "rail_departure",
-        "separation:<stage>", "ejection:<deployable>", "impact:<body>".
+        "ignition:<stage>", "burnout:<stage>", "liftoff",
+        "rail_departure", "separation:<stage>", "ejection:<deployable>",
+        "apogee:<flight>", "impact:<body>" and "end:<body>".
+        ``apogee`` is named after the Flight that reached it, e.g.
+        "apogee:booster+sustainer" for the stack. A body still flying at
+        ``max_time`` gets "end:<body>" there instead of an impact. If
+        ``max_time`` comes before a staging Event fires, the mission ends
+        there, the vehicle still whole.
     fired_events : list of (float, str, Event)
         (time, event_name, event) for every split a staging Event caused,
         sorted by time. ``event`` is the user's own Event, as given to the
@@ -535,6 +543,8 @@ class Mission:
             fired_at_handoff,
             deployed_parachutes,
         )
+        if not fired:
+            return
         first, *fired_with_it = fired
         self.fired_events.append(
             (ending_state[0], f"{first.kind}:{first.body.name}", first.event)
@@ -613,18 +623,33 @@ class Mission:
             if staging_event.triggered_times
         ]
         fired = [event for event, _ in fired_pairs]
+        left_rail = len(flight.out_of_rail_state) > 1
         if not fired:
-            described = ", ".join(_describe(event) for event in pending)
+            if len(flight.impact_state) > 1:
+                described = ", ".join(_describe(event) for event in pending)
+                raise ValueError(
+                    f"The {described} never fired; the flight of '{name}' "
+                    f"ended at t={flight.t_final:.3f} s with the vehicle still "
+                    "whole."
+                )
+            # max_time came first: the mission ends with the vehicle whole.
+            self._register_flight((*active_stages, *carried_deployables), flight)
+            if is_root and left_rail:
+                self.timeline.append((flight.out_of_rail_time, "rail_departure"))
+            return [], None, deployed_parachutes
+        if is_root and not left_rail:
+            described = ", ".join(_describe(event) for event, _ in fired_pairs)
             raise ValueError(
-                f"The {described} never fired; the flight of '{name}' ended at "
-                f"t={flight.t_final:.3f} s with the vehicle still whole."
+                f"The {described} fired at t={flight.t_final:.3f} s, while the "
+                "vehicle was still on the launch rail. Mission cannot split a "
+                "vehicle on the rail: make the event fire after rail departure."
             )
         # Only now is it known which events the flight really ended on: run
         # their callbacks, each once, in the order they are applied.
         for _, staging_event in fired_pairs:
             staging_event.run_user_callback()
         self._register_flight((*active_stages, *carried_deployables), flight)
-        if is_root and len(flight.out_of_rail_state) > 1:
+        if is_root and left_rail:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
         ending_state = list(flight.solution[-1])
         if _ends_under_parachute(flight):
@@ -903,6 +928,9 @@ class Mission:
         if len(flight.impact_state) > 1:
             for body in bodies:
                 self.timeline.append((flight.t_final, f"impact:{body.name}"))
+        elif flight.t_final >= self.max_time:
+            for body in bodies:
+                self.timeline.append((flight.t_final, f"end:{body.name}"))
         stage = bodies[0]
         if isinstance(stage, Stage) and not isinstance(flight.rocket.motor, EmptyMotor):
             original = self.vehicle.stages[self.vehicle._index_of_stage(stage)]
@@ -1036,6 +1064,11 @@ class Mission:
         bottom = active_stages[0]
         motor = deepcopy(bottom.rocket.motor)
         for attr_name in _MOTOR_TIME_FUNCTIONS:
+            if attr_name == "vacuum_thrust" and attr_name not in vars(motor):
+                # Not computed yet: built from the shifted thrust when first
+                # read. Reading it here would warn about an unset reference
+                # pressure for every motor without one.
+                continue
             original = getattr(motor, attr_name)
             setattr(
                 motor, attr_name, Function(Mission._shifted(original, ignition_time))

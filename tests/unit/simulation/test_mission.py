@@ -2244,3 +2244,60 @@ def test_a_separation_due_near_apogee_fires_at_its_moment(example_plain_env, del
 
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["separation:booster"] == pytest.approx(1.0 + delay, abs=1e-6)
+
+
+def test_max_time_before_the_first_staging_event_ends_the_mission(example_plain_env):
+    # The booster would separate at 1.5 s, after the mission's 1.2 s: the
+    # mission ends there, the vehicle still whole, without an error.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=85, max_time=1.2
+    )
+
+    names = [name for _, name in mission.timeline]
+    assert "separation:booster" not in names
+    assert mission.timeline[-2:] == [
+        (pytest.approx(1.2), "end:booster"),
+        (pytest.approx(1.2), "end:sustainer"),
+    ]
+    assert mission.fired_events == []
+
+
+def test_a_body_still_flying_at_max_time_ends_there_without_an_impact(
+    example_plain_env,
+):
+    # The booster lands at about 3.8 s; the sustainer is still 70 m up at 6 s.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=85, max_time=6
+    )
+
+    names = [name for _, name in mission.timeline]
+    assert "impact:booster" in names
+    assert "impact:sustainer" not in names
+    assert "end:booster" not in names
+    assert mission.timeline[-1] == (pytest.approx(6.0), "end:sustainer")
+
+
+def test_a_separation_while_on_the_rail_raises(example_plain_env):
+    booster, sustainer = _two_stage_vehicle()
+    booster = Stage(name="booster", rocket=booster.rocket, separation=at_time(0.05))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="rail"):
+        Mission(vehicle, example_plain_env, rail_length=5, inclination=85)
+
+
+def test_a_time_shifted_motor_does_not_warn_about_reference_pressure(
+    example_plain_env,
+):
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="Reference pressure")
+        _mission(vehicle, example_plain_env)
