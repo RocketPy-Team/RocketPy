@@ -103,6 +103,8 @@ class MultiStageRocket:
         """The Stage of this vehicle that ``stage`` names: a Stage, a stage
         name, or None for the top stage.
         """
+        if not self.stages:
+            raise ValueError("A deployable requires at least one carrier stage.")
         if stage is None:
             return self.stages[-1]
         if isinstance(stage, str):
@@ -269,12 +271,16 @@ class MultiStageRocket:
         return self._stack_position_of(stage)
 
     def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
-        """Build the single-body Rocket for one part of the mission.
+        """Return the single-body Rocket for one part of the mission.
+
+        A single active stage with no deployables, axial offset, or drag
+        overrides uses its own Rocket directly unless ``unlit`` is set.
 
         Composes mass, inertia and CoM of the listed stages and
         deployables (parallel axis theorem), attaches the bottom
-        (first) active stage's motor, and combines the aerodynamic
-        surfaces and drag curves of every active stage.
+        (first) active stage's motor and parachutes, takes the rail
+        buttons of the lowest active stage that has any, and combines the
+        aerodynamic surfaces and drag curves of every active stage.
 
         The bottom stage contributes its structure-only mass/inertia
         (its motor becomes the composed Rocket's own motor). Every
@@ -308,6 +314,8 @@ class MultiStageRocket:
         """
         bottom_rocket = active_stages[0].rocket
         bottom_offset = self._stack_position_of(active_stages[0])
+        if self._flies_as_its_own_rocket(active_stages, carried_deployables, unlit):
+            return bottom_rocket
 
         total_mass, center_of_mass = self._compose_mass_and_center_of_mass(
             active_stages, carried_deployables, unlit
@@ -344,6 +352,10 @@ class MultiStageRocket:
             EmptyMotor() if unlit else bottom_rocket.motor,
             bottom_rocket.motor_position + bottom_offset,
         )
+        self._add_rail_buttons(composed_rocket, active_stages)
+        composed_rocket.parachutes = [
+            parachute._copy_for_flight() for parachute in bottom_rocket.parachutes
+        ]
         for stage in active_stages:
             offset = self._stack_position_of(stage)
             for surface, position, *_ in stage.rocket.aerodynamic_surfaces:
@@ -360,6 +372,40 @@ class MultiStageRocket:
                 composed_rocket.add_surfaces(surface, shifted_position)
 
         return composed_rocket
+
+    def _flies_as_its_own_rocket(self, active_stages, carried_deployables, unlit):
+        """Whether a single lit stage flies with nothing changed, so that
+        its own Rocket serves: no deployables, no stack offset and no stack
+        drag overrides.
+        """
+        return (
+            len(active_stages) == 1
+            and not carried_deployables
+            and not unlit
+            and self._stack_position_of(active_stages[0]) == 0
+            and self.stack_power_off_drag is None
+            and self.stack_power_on_drag is None
+        )
+
+    def _add_rail_buttons(self, composed_rocket, active_stages):
+        """Give ``composed_rocket`` the rail buttons of the lowest active
+        stage that has any, shifted by that stage's stack offset.
+
+        A Rocket rides the rail on one pair of rail buttons, and the lowest
+        pair is the one that decides how the stack leaves the rail: it is
+        guided until its second lowest button leaves, then pivots on the
+        lowest. With every stage stacked above the one below it, those are
+        the two buttons of the lowest stage that has any.
+        """
+        rail_stages = [
+            stage for stage in active_stages if len(stage.rocket.rail_buttons)
+        ]
+        if not rail_stages:
+            return
+        stage = rail_stages[0]
+        offset = self._stack_position_of(stage)
+        for buttons, position in stage.rocket.rail_buttons:
+            composed_rocket.rail_buttons.add(buttons, position + Vector([0, 0, offset]))
 
     def _compose_mass_and_center_of_mass(self, active_stages, deployables, unlit=False):
         """Total structural mass and its center, without the bottom

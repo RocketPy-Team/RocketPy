@@ -1,6 +1,8 @@
+import warnings
 from copy import deepcopy
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pytest
 
 from rocketpy import NoseCone, SolidMotor
@@ -185,16 +187,102 @@ def test_add_surface_appends_surface_and_position(calisto_nose_cone):
     assert deployable.surfaces == [(calisto_nose_cone, 0.5)]
 
 
-def test_flight_rocket_mass_with_no_deployables_matches_the_stage(calisto):
+def test_flight_rocket_returns_the_original_for_a_single_stage(calisto):
+    """An unchanged configuration uses the complete stage rocket."""
     stage = Stage(name="stage_1", rocket=calisto)
     vehicle = MultiStageRocket(stages=[stage])
 
     flight_rocket = vehicle.flight_rocket(active_stages=(stage,))
 
-    assert flight_rocket.mass == pytest.approx(calisto.mass)
-    assert flight_rocket.center_of_mass_without_motor == pytest.approx(
-        calisto.center_of_mass_without_motor
+    assert flight_rocket is calisto
+
+
+@pytest.mark.parametrize("drag_attribute", ["power_on_drag", "power_off_drag"])
+def test_flight_rocket_applies_drag_overrides_to_a_single_stage(
+    calisto, drag_attribute
+):
+    """A stack drag override calls for a new configuration."""
+    stage = Stage(name="stage_1", rocket=calisto)
+    overrides = {"stack_power_on_drag": None, "stack_power_off_drag": None}
+    overrides[f"stack_{drag_attribute}"] = 0.0
+    vehicle = MultiStageRocket(stages=[stage], **overrides)
+
+    composed = vehicle.flight_rocket(active_stages=(stage,))
+
+    assert composed is not calisto
+    np.testing.assert_allclose(getattr(composed, drag_attribute)(0.5), 0.0)
+
+
+def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
+    """Composing a payload stack preserves the carrier's launch and recovery hardware."""
+    calisto.set_rail_buttons(0.0818, -0.618, 45)
+    original = calisto.add_parachute("recovery", 1.0, "apogee", noise=(0, 2, 0.1))
+    original._set_noise_seed(4)
+    stage = Stage(name="carrier", rocket=calisto)
+    vehicle = MultiStageRocket([stage])
+    payload = vehicle.add_deployable(
+        "payload", mass=4.5, inertia=(0.1, 0.1, 0.001), position=1.1
     )
+
+    composed = vehicle.flight_rocket((stage,), (payload,))
+
+    rail = composed.rail_buttons[0]
+    np.testing.assert_allclose(
+        [
+            rail.position.z,
+            rail.component.buttons_distance,
+            rail.component.angular_position,
+        ],
+        [-0.618, 0.6998, 45],
+    )
+    (recovery,) = composed.parachutes
+    assert recovery is not original
+    assert recovery.trigger == original.trigger
+    assert recovery.noise == original.noise
+    assert recovery._seed == original._seed
+    assert recovery.event is not original.event
+    assert recovery.noise_signal is not original.noise_signal
+
+
+def test_flight_rocket_uses_the_rail_buttons_of_an_upper_stage():
+    """A stack whose bottom stage has none rides on an upper stage's buttons."""
+    booster, sustainer = _two_stage_vehicle()
+    booster.rocket.add_surfaces(
+        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
+    )
+    sustainer.rocket.add_surfaces(
+        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
+    )
+    buttons = sustainer.rocket.set_rail_buttons(0.4, 0.1)
+    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        composed = vehicle.flight_rocket((booster, sustainer))
+
+    (rail,) = composed.rail_buttons
+    assert rail.component is buttons
+    # The lower button, at 0.1 in the sustainer's own frame, moves with the
+    # sustainer's 0.9 m stack offset (see the interstage offset test above).
+    np.testing.assert_allclose(rail.position.z, 1.0)
+
+
+def test_flight_rocket_rides_on_the_lowest_rail_buttons():
+    """With rail buttons on two stages, the stack rides on the lowest pair.
+
+    The stack is guided until its second lowest button leaves the rail, then
+    pivots on the lowest: the booster's two buttons, so this is exact.
+    """
+    booster, sustainer = _two_stage_vehicle()
+    lowest = booster.rocket.set_rail_buttons(0.5, -0.5)
+    sustainer.rocket.set_rail_buttons(2.5, 1.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        composed = vehicle.flight_rocket((booster, sustainer))
+
+    assert [rail.component for rail in composed.rail_buttons] == [lowest]
 
 
 def test_flight_rocket_composes_mass_and_center_of_mass_with_a_deployable(calisto):
@@ -261,11 +349,7 @@ def test_flight_rocket_after_separation_uses_only_the_remaining_stage():
 
     flight_rocket = vehicle.flight_rocket(active_stages=(sustainer,))
 
-    assert flight_rocket.mass == pytest.approx(sustainer.rocket.mass)
-    assert flight_rocket.center_of_mass_without_motor == pytest.approx(
-        sustainer.rocket.center_of_mass_without_motor
-    )
-    assert flight_rocket.motor is sustainer.rocket.motor
+    assert flight_rocket is sustainer.rocket
 
 
 def test_stack_drag_override_applies_while_stages_are_stacked():
@@ -311,15 +395,10 @@ def test_flight_rocket_combines_surfaces_of_every_active_stage(calisto_nose_cone
 
 
 def test_flight_rocket_populates_surfaces_cp_to_cdm(calisto, calisto_nose_cone):
-    # surfaces_cp_to_cdm is separate from center_of_pressure/stability -
-    # it's what Flight.u_dot_generalized looks up per surface to apply
-    # aerodynamic forces during a real 6DOF simulation. flight_rocket()
-    # copies surfaces directly (bypassing add_surfaces() to avoid
-    # double-transforming fin leading-edge positions), which must not
-    # skip populating this dict too.
+    """Composition builds the surface moment arms read by Flight."""
     stage = Stage(name="stage_1", rocket=calisto)
     stage.rocket.add_surfaces(calisto_nose_cone, 1.0)
-    vehicle = MultiStageRocket(stages=[stage])
+    vehicle = MultiStageRocket(stages=[stage], stack_power_off_drag=0.25)
 
     composed_rocket = vehicle.flight_rocket(active_stages=(stage,))
 
