@@ -1,7 +1,7 @@
 """Mission – orchestrates one Flight per vehicle configuration."""
 
 import warnings
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import NamedTuple
 
 import matplotlib.pyplot as plt
@@ -16,6 +16,7 @@ from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
+from rocketpy.simulation.helpers.dynamics import PARACHUTE_DYNAMICS
 
 # Colors for plot_timeline()'s event markers, keyed by the event name's
 # prefix before ":" (or the whole name, for liftoff/rail_departure,
@@ -97,6 +98,17 @@ class Mission:
     Event and never modifies the user's own; ``fired_events`` records which
     one caused each split.
 
+    Each configuration uses the bottom stage's recovery system. A parachute
+    deployed before a split stays deployed on the body that keeps the bottom
+    stage: it deploys again just after the split, with whatever lag it had
+    left, so it opens when it would have. The next configuration's Flight
+    lists it in its ``parachute_events`` at that moment. A parachute a later
+    one replaced does not deploy again. A parachute descent integrates
+    neither the attitude nor the angular velocity, so a split during one
+    hands on no rotation, and the children's offsets and
+    ``separation_delta_v`` follow the body axis the vehicle had when the
+    parachute opened.
+
     Parameters
     ----------
     vehicle : MultiStageRocket or Rocket
@@ -159,7 +171,7 @@ class Mission:
         self.timeline = []
         self.fired_events = []
         self._all_flights = []
-        self._recorded_burnouts = set()
+        self._recorded_motor_events = set()
         self._simulate()
 
     @property
@@ -400,6 +412,11 @@ class Mission:
     def _simulate(self):
         if not self.vehicle.stages:
             raise ValueError("Vehicle has no stages.")
+        names = [
+            body.name for body in (*self.vehicle.stages, *self.vehicle.deployables)
+        ]
+        if len(set(names)) != len(names):
+            raise ValueError("Stages and deployables must have unique names.")
         first_stage = self.vehicle.stages[0]
         if first_stage.ignition is not None:
             raise ValueError(
@@ -416,7 +433,7 @@ class Mission:
 
         self._warn_about_inexact_events()
 
-        self.timeline.append((0.0, f"ignition:{self.vehicle.stages[0].name}"))
+        self._record_motor_event(first_stage, "ignition", 0.0)
         self.timeline.append((0.0, "liftoff"))
         self._walk(
             tuple(self.vehicle.stages),
@@ -469,6 +486,7 @@ class Mission:
         rocket=None,
         fired_at_handoff=(),
         unlit=False,
+        deployed_parachutes=(),
     ):
         """Run one configuration to its next event (or natural
         completion) and recurse into whatever children result.
@@ -485,18 +503,20 @@ class Mission:
         instant as the one that split the parent configuration. An
         ``unlit`` configuration's bottom stage coasts until its ignition
         Event fires, which races in place of a separation.
+        ``deployed_parachutes`` holds the ``(index, open_time)`` of each
+        parachute of the bottom stage that an earlier configuration already
+        deployed (see :func:`_deployed_parachutes`); they stay deployed here.
         """
+        if initial_solution is not None and initial_solution[0] >= self.max_time:
+            return
         if rocket is None:
             rocket = self.vehicle.flight_rocket(
                 active_stages, carried_deployables, unlit=unlit
             )
-        bottom = active_stages[0]
-
-        # An unlit stage's motor is not yet shifted to its ignition time, so
-        # its burnout is only known once it ignites.
-        if not unlit and bottom.name not in self._recorded_burnouts:
-            self._recorded_burnouts.add(bottom.name)
-            self.timeline.append((bottom.burn_out_time, f"burnout:{bottom.name}"))
+        if deployed_parachutes:
+            rocket = _with_deployed_parachutes(
+                rocket, deployed_parachutes, initial_solution[0]
+            )
 
         pending = _pending_events(active_stages, carried_deployables, unlit)
         if not pending:
@@ -505,7 +525,7 @@ class Mission:
             )
             return
 
-        fired, ending_state = self._run_to_first_event(
+        fired, ending_state, deployed_parachutes = self._run_to_first_event(
             pending,
             active_stages,
             carried_deployables,
@@ -513,6 +533,7 @@ class Mission:
             initial_solution,
             is_root,
             fired_at_handoff,
+            deployed_parachutes,
         )
         first, *fired_with_it = fired
         self.fired_events.append(
@@ -520,11 +541,21 @@ class Mission:
         )
         if first.kind == "separation":
             self._separate(
-                active_stages, carried_deployables, rocket, ending_state, fired_with_it
+                active_stages,
+                carried_deployables,
+                rocket,
+                ending_state,
+                fired_with_it,
+                deployed_parachutes,
             )
         elif first.kind == "ignition":
             self._ignite(
-                active_stages, carried_deployables, rocket, ending_state, fired_with_it
+                active_stages,
+                carried_deployables,
+                rocket,
+                ending_state,
+                fired_with_it,
+                deployed_parachutes,
             )
         else:
             self._eject(
@@ -535,6 +566,7 @@ class Mission:
                 ending_state,
                 fired_with_it,
                 unlit,
+                deployed_parachutes,
             )
 
     def _run_to_first_event(
@@ -546,22 +578,25 @@ class Mission:
         initial_solution,
         is_root,
         fired_at_handoff,
+        deployed_parachutes,
     ):
         """Fly a configuration until the first of its pending events fires.
 
         Returns the pending events that fired, in the order they are
-        applied, and the state they fired at. Events that fired in the
-        same solver step all fire at that state, so they are applied one
-        after another at the same instant: each child configuration gets
-        the rest as ``fired_at_handoff`` and applies them at its first
-        instant, without flying again.
+        applied, the state they fired at, and the bottom stage's parachutes
+        deployed by then (``deployed_parachutes`` and those this flight
+        deployed). Events that fired in the same solver step all fire at
+        that state, so they are applied one after another at the same
+        instant: each child configuration gets the rest as
+        ``fired_at_handoff`` and applies them at its first instant, without
+        flying again.
         """
         if initial_solution is not None:
             due = [
                 event for event in pending if _fires_at_handoff(event, fired_at_handoff)
             ]
             if due:
-                return due, initial_solution
+                return due, initial_solution, deployed_parachutes
 
         name = _configuration_name(active_stages, carried_deployables)
         staging_events = [_wrap_event(event.event) for event in pending]
@@ -589,12 +624,29 @@ class Mission:
         for _, staging_event in fired_pairs:
             staging_event.run_user_callback()
         self._register_flight((*active_stages, *carried_deployables), flight)
-        if is_root:
+        if is_root and len(flight.out_of_rail_state) > 1:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
-        return fired, flight.solution[-1]
+        ending_state = list(flight.solution[-1])
+        if _ends_under_parachute(flight):
+            # A parachute descent integrates neither the attitude nor the
+            # angular velocity: both keep the values they had at deployment.
+            # Hand on no rotation rather than that stale rate, which would
+            # also add a velocity at the children's offsets.
+            ending_state[11:14] = [0.0, 0.0, 0.0]
+        return (
+            fired,
+            ending_state,
+            _deployed_parachutes(flight, deployed_parachutes),
+        )
 
     def _separate(
-        self, active_stages, carried_deployables, rocket, ending_state, fired_with_it
+        self,
+        active_stages,
+        carried_deployables,
+        rocket,
+        ending_state,
+        fired_with_it,
+        deployed_parachutes,
     ):
         """Split off the bottom stage at ``ending_state``, then recurse
         into the departing stage (falling away on its own) and the
@@ -626,6 +678,7 @@ class Mission:
             departing_initial,
             is_root=False,
             fired_at_handoff=fired_with_it,
+            deployed_parachutes=deployed_parachutes,
         )
 
         if remaining_stages[0].ignition is not None:
@@ -647,7 +700,6 @@ class Mission:
             return
 
         ignition_time = separation_time + remaining_stages[0].ignition_delay
-        self.timeline.append((ignition_time, f"ignition:{remaining_stages[0].name}"))
         shifted_stages = self._shift_motor_ignition(remaining_stages, ignition_time)
         ignited_rocket = self.vehicle.flight_rocket(
             shifted_stages, remaining_deployables
@@ -665,7 +717,13 @@ class Mission:
         )
 
     def _ignite(
-        self, active_stages, carried_deployables, rocket, ending_state, fired_with_it
+        self,
+        active_stages,
+        carried_deployables,
+        rocket,
+        ending_state,
+        fired_with_it,
+        deployed_parachutes,
     ):
         """Ignite the unlit bottom stage at ``ending_state``: its motor is
         time-shifted to start there, and the now burning configuration
@@ -673,7 +731,7 @@ class Mission:
         """
         bottom = active_stages[0]
         ignition_time = ending_state[0]
-        self.timeline.append((ignition_time, f"ignition:{bottom.name}"))
+        self._record_motor_event(bottom, "ignition", ignition_time)
         shifted_stages = self._shift_motor_ignition(active_stages, ignition_time)
         ignited_rocket = self.vehicle.flight_rocket(shifted_stages, carried_deployables)
         ignited_initial = self._handoff_state(ending_state, rocket, ignited_rocket, 0.0)
@@ -684,6 +742,7 @@ class Mission:
             is_root=False,
             rocket=ignited_rocket,
             fired_at_handoff=fired_with_it,
+            deployed_parachutes=deployed_parachutes,
         )
 
     def _unlit_rocket(self, active_stages, carried_deployables, last_burn_out_time):
@@ -748,6 +807,7 @@ class Mission:
         ending_state,
         fired_with_it,
         unlit,
+        deployed_parachutes,
     ):
         """Release ``deployable`` at ``ending_state``, then recurse into the
         carrier (continuing without it, still ``unlit`` if it was) and fly
@@ -755,6 +815,8 @@ class Mission:
         """
         ejection_time = ending_state[0]
         self.timeline.append((ejection_time, f"ejection:{deployable.name}"))
+        if ejection_time >= self.max_time:
+            return
 
         remaining_deployables = tuple(
             d for d in carried_deployables if d is not deployable
@@ -766,9 +828,10 @@ class Mission:
             if unlit
             else self.vehicle.flight_rocket(active_stages, remaining_deployables)
         )
+        free_rocket = deployable.free_rocket
         carrier_delta_v, deployable_delta_v = self._momentum_split(
             carrier_rocket.total_mass(ejection_time),
-            deployable.free_rocket.total_mass(0),
+            free_rocket.total_mass(0),
             deployable.separation_delta_v,
         )
 
@@ -783,18 +846,31 @@ class Mission:
             rocket=carrier_rocket,
             fired_at_handoff=fired_with_it,
             unlit=unlit,
+            deployed_parachutes=deployed_parachutes,
         )
 
+        # The mount gives the loaded payload CoM in stack coordinates.
+        # Convert both displacements to the Flight body axis before adding them.
+        mounted_com = deployable.position + self.vehicle._deployable_offset(deployable)
+        parent_to_mount = rocket._csys * (
+            mounted_com - rocket.center_of_dry_mass_position
+        )
+        mount_to_payload_dry_com = free_rocket._csys * (
+            free_rocket.center_of_dry_mass_position - free_rocket.center_of_mass(0)
+        )
         deployable_initial = self._handoff_state(
-            ending_state, rocket, deployable.free_rocket, deployable_delta_v
+            ending_state,
+            rocket,
+            free_rocket,
+            deployable_delta_v,
+            axial_offset=parent_to_mount + mount_to_payload_dry_com,
         )
         deployable_flight = self._run_flight(
-            deployable.free_rocket,
+            free_rocket,
             name=deployable.name,
             initial_solution=deployable_initial,
         )
         self._register_flight((deployable,), deployable_flight)
-        self.timeline.append((deployable_flight.t_final, f"impact:{deployable.name}"))
 
     def _walk_terminal(
         self, active_stages, carried_deployables, rocket, initial_solution, is_root
@@ -806,10 +882,8 @@ class Mission:
         flight = self._run_flight(rocket, name=name, initial_solution=initial_solution)
         bodies = (*active_stages, *carried_deployables)
         self._register_flight(bodies, flight)
-        if is_root:
+        if is_root and len(flight.out_of_rail_state) > 1:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
-        for body in bodies:
-            self.timeline.append((flight.t_final, f"impact:{body.name}"))
 
     def _register_flight(self, bodies, flight):
         for body in bodies:
@@ -826,6 +900,29 @@ class Mission:
         # side of zero the root-found apogee row lands.
         if flight.apogee_time > flight.solution[0][0]:
             self.timeline.append((flight.apogee_time, f"apogee:{flight.name}"))
+        if len(flight.impact_state) > 1:
+            for body in bodies:
+                self.timeline.append((flight.t_final, f"impact:{body.name}"))
+        stage = bodies[0]
+        if isinstance(stage, Stage) and not isinstance(flight.rocket.motor, EmptyMotor):
+            original = self.vehicle.stages[self.vehicle._index_of_stage(stage)]
+            # Ignition marks the origin of this stage's motor clock.
+            ignition_time = (
+                stage.rocket.motor.burn_start_time
+                - original.rocket.motor.burn_start_time
+            )
+            for kind, time in (
+                ("ignition", ignition_time),
+                ("burnout", stage.burn_out_time),
+            ):
+                if flight.solution[0][0] <= time <= flight.t_final:
+                    self._record_motor_event(stage, kind, time)
+
+    def _record_motor_event(self, stage, kind, time):
+        name = f"{kind}:{stage.name}"
+        if name not in self._recorded_motor_events:
+            self._recorded_motor_events.add(name)
+            self.timeline.append((time, name))
 
     def _run_flight(
         self,
@@ -878,7 +975,9 @@ class Mission:
         return delta_v_a, delta_v_b
 
     @staticmethod
-    def _handoff_state(state, parent_rocket, child_rocket, delta_v):
+    def _handoff_state(
+        state, parent_rocket, child_rocket, delta_v, *, axial_offset=None
+    ):
         """Transform a flight's ending state into a child's
         initial_solution.
 
@@ -889,6 +988,8 @@ class Mission:
         child's share of separation_delta_v (both along the stack axis,
         in the body frame). Quaternion, angular velocity and time are
         unchanged - same body frame, same instant, absolute mission time.
+        ``axial_offset`` is a displacement along the Flight body axis in
+        meters. If omitted, both CDMs are assumed to share stack coordinates.
         """
         t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3 = state
         position = Vector([x, y, z])
@@ -896,11 +997,12 @@ class Mission:
         omega = Vector([w1, w2, w3])
         rotation = Matrix.transformation((e0, e1, e2, e3))
 
-        offset = (
-            child_rocket.center_of_dry_mass_position
-            - parent_rocket.center_of_dry_mass_position
-        )
-        d = Vector([0, 0, offset])
+        if axial_offset is None:
+            axial_offset = parent_rocket._csys * (
+                child_rocket.center_of_dry_mass_position
+                - parent_rocket.center_of_dry_mass_position
+            )
+        d = Vector([0, 0, axial_offset])
 
         child_position = position + rotation @ d
         body_frame_velocity_delta = omega.cross(d) + Vector([0, 0, delta_v])
@@ -945,7 +1047,12 @@ class Mission:
         motor.burn_start_time += ignition_time
         motor.burn_out_time += ignition_time
 
-        shifted_rocket = deepcopy(bottom.rocket)
+        # Copy parachute event callbacks with their new parachute instance.
+        recovery_copies = {
+            id(parachute): parachute._copy_for_flight()
+            for parachute in bottom.rocket.parachutes
+        }
+        shifted_rocket = deepcopy(bottom.rocket, recovery_copies)
         # Swapping in the shifted copy of the stage's own motor: clear the
         # old one first, as Rocket warns when a motor replaces another.
         shifted_rocket.motor = EmptyMotor()
@@ -1024,6 +1131,67 @@ def _ends_on_apogee(pending, initial_solution):
 def _describe(pending_event):
     body_kind = "deployable" if pending_event.kind == "ejection" else "stage"
     return f"{body_kind} '{pending_event.body.name}' {pending_event.kind} event"
+
+
+# How long after a split a parachute deployed before it deploys again: not at
+# the split itself, where its phase would start together with the flight's
+# first one, which Flight warns about.
+_REDEPLOY_DELAY = 1e-6
+
+
+def _never_deploy(_context):
+    """The trigger of a parachute that a later parachute already replaced."""
+    return False
+
+
+def _ends_under_parachute(flight):
+    """Whether ``flight`` ended in a parachute descent."""
+    phases = [phase for phase in flight.flight_phases.list if phase.t < flight.t_final]
+    dynamics = getattr(phases[-1].dynamics, "dynamics", None) if phases else None
+    return dynamics is PARACHUTE_DYNAMICS
+
+
+def _deployed_parachutes(flight, earlier):
+    """``earlier`` with the parachutes ``flight`` deployed added to it.
+
+    Each entry is ``(index, open_time)``: the parachute's index in the
+    flying Rocket's ``parachutes``, which every configuration with the same
+    bottom stage lists in the same order, and the mission time at which it
+    finished opening (its deployment time plus its lag). A parachute that
+    an earlier configuration deployed keeps its original ``open_time``.
+    """
+    deployed = dict(earlier)
+    parachutes = flight.rocket.parachutes
+    for time, parachute in flight.parachute_events:
+        index = next(i for i, chute in enumerate(parachutes) if chute is parachute)
+        deployed.setdefault(index, time + parachute.lag)
+    return tuple(deployed.items())
+
+
+def _with_deployed_parachutes(rocket, deployed, time):
+    """A shallow copy of ``rocket`` whose parachutes in ``deployed`` stay
+    deployed from ``time`` on.
+
+    The last parachute fully open by ``time`` deploys again right away
+    (``_REDEPLOY_DELAY`` later), and each one still opening deploys with the
+    lag it had left, so it opens when it would have. One already replaced by
+    a later parachute never deploys again. The others keep their triggers.
+    """
+    open_times = dict(deployed)
+    opened = [(open_time, index) for index, open_time in deployed if open_time <= time]
+    active = max(opened)[1] if opened else None
+    deploy_time = time + _REDEPLOY_DELAY
+    parachutes = []
+    for index, parachute in enumerate(rocket.parachutes):
+        if index == active or open_times.get(index, time) > time:
+            lag = max(open_times[index] - deploy_time, 0)
+            parachute = parachute._deployed_copy(deploy_time, lag)
+        elif index in open_times:
+            parachute = parachute._copy_for_flight(trigger=_never_deploy)
+        parachutes.append(parachute)
+    continued = copy(rocket)
+    continued.parachutes = parachutes
+    return continued
 
 
 def _wrap_event(event):
