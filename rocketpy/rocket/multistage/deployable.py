@@ -1,5 +1,7 @@
 """An inert body the vehicle carries and ejects in flight."""
 
+import math
+
 from rocketpy.rocket.multistage.separable_body import SeparableBody
 from rocketpy.simulation.events import Event
 
@@ -57,6 +59,23 @@ class Deployable(SeparableBody):
         separation_delta_v=0.0,
     ):
         super().__init__(name=name, separation_delta_v=separation_delta_v)
+        if not mass > 0 or not math.isfinite(mass):
+            raise ValueError(
+                f"Deployable '{name}': mass must be a positive number, got {mass!r}."
+            )
+        if not math.isfinite(position):
+            raise ValueError(
+                f"Deployable '{name}': position must be a finite number, got "
+                f"{position!r}."
+            )
+        if free_rocket is not None:
+            free_mass = free_rocket.total_mass(0)
+            if not math.isclose(free_mass, mass, rel_tol=1e-6, abs_tol=1e-9):
+                raise ValueError(
+                    f"Deployable '{name}': its free_rocket weighs {free_mass!r} kg "
+                    f"but its mass is {mass!r} kg. The vehicle carries mass and "
+                    "the deployable flies on as free_rocket, so they must match."
+                )
         self.mass = mass
         self.inertia = inertia
         self.position = position

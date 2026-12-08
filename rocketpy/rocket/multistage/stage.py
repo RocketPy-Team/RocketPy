@@ -76,6 +76,12 @@ class Stage(SeparableBody):
                 f"Stage '{name}': give either an ignition Event or an "
                 "ignition_delay, not both."
             )
+        if ignition_delay < 0:
+            raise ValueError(
+                f"Stage '{name}': ignition_delay must not be negative, got "
+                f"{ignition_delay!r}; a stage cannot ignite before the stage "
+                "below it separates."
+            )
         self.ignition = ignition
         self.ignition_delay = ignition_delay
         self.length = length

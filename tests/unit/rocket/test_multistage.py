@@ -7,7 +7,13 @@ import pytest
 
 from rocketpy import NoseCone, SolidMotor
 from rocketpy.motors.point_mass_motor import PointMassMotor
-from rocketpy.rocket.multistage import Deployable, MultiStageRocket, Stage, axial_extent
+from rocketpy.rocket.multistage import (
+    Deployable,
+    MultiStageRocket,
+    Stage,
+    at_time,
+    axial_extent,
+)
 from rocketpy.rocket.rocket import Rocket
 
 
@@ -154,7 +160,14 @@ def test_add_surface_raises_when_free_rocket_already_set(calisto_nose_cone):
         inertia=(0.1, 0.1, 0.001),
         position=1.10,
         radius=0.05,
-        free_rocket=object(),
+        free_rocket=Rocket(
+            radius=0.05,
+            mass=4.5,
+            inertia=(0.1, 0.1, 0.001),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.0,
+        ),
     )
 
     with pytest.raises(ValueError):
@@ -1431,3 +1444,84 @@ def test_draw_renders_hybrid_motor_at_a_non_bottom_stage(hybrid_motor):
     ]
     booster_top = vehicle._stage_extent(booster)[1]
     assert any(x > booster_top + offset * 0 and x > booster_top for x in tank_scatter_x)
+
+
+def test_stage_rejects_a_negative_ignition_delay():
+    booster, _ = _two_stage_vehicle()
+
+    with pytest.raises(ValueError, match="ignition_delay"):
+        Stage(name="sustainer", rocket=booster.rocket, ignition_delay=-0.5)
+
+
+@pytest.mark.parametrize("mass", [0.0, -1.0, float("nan")])
+def test_deployable_rejects_a_mass_that_is_not_positive(mass):
+    with pytest.raises(ValueError, match="mass"):
+        Deployable(name="payload", mass=mass, inertia=(0.1, 0.1, 0.01), position=1.0)
+
+
+def test_deployable_rejects_a_position_that_is_not_finite():
+    with pytest.raises(ValueError, match="position"):
+        Deployable(
+            name="payload", mass=1.0, inertia=(0.1, 0.1, 0.01), position=float("nan")
+        )
+
+
+def test_deployable_rejects_a_free_rocket_of_another_mass():
+    # The vehicle carries ``mass``, and the payload flies on as free_rocket:
+    # if they differed, mass would appear or vanish at the ejection.
+    _, sustainer = _two_stage_vehicle()
+    free_mass = sustainer.rocket.total_mass(0)
+
+    with pytest.raises(ValueError, match="free_rocket"):
+        Deployable(
+            name="payload",
+            mass=free_mass + 1.0,
+            inertia=(0.1, 0.1, 0.01),
+            position=1.0,
+            free_rocket=sustainer.rocket,
+        )
+
+
+def test_deployable_accepts_a_free_rocket_of_its_own_mass():
+    _, sustainer = _two_stage_vehicle()
+
+    Deployable(
+        name="payload",
+        mass=sustainer.rocket.total_mass(0),
+        inertia=(0.1, 0.1, 0.01),
+        position=1.0,
+        free_rocket=sustainer.rocket,
+    )
+
+
+def test_vehicle_rejects_two_stages_with_one_name():
+    booster, sustainer = _two_stage_vehicle()
+    sustainer.name = booster.name
+
+    with pytest.raises(ValueError, match="booster"):
+        MultiStageRocket(stages=[booster, sustainer])
+
+
+@pytest.mark.parametrize("name", ["sustainer", "payload"])
+def test_add_deployable_rejects_a_name_already_in_the_vehicle(name):
+    vehicle = MultiStageRocket(stages=list(_two_stage_vehicle()))
+    vehicle.add_deployable("payload", mass=1.0, inertia=(0.1, 0.1, 0.01), position=1)
+
+    with pytest.raises(ValueError, match=name):
+        vehicle.add_deployable(name, mass=1.0, inertia=(0.1, 0.1, 0.01), position=1)
+
+
+def test_vehicle_rejects_a_separation_on_its_top_stage():
+    booster, sustainer = _two_stage_vehicle()
+    sustainer.separation = at_time(5)
+
+    with pytest.raises(ValueError, match="top stage"):
+        MultiStageRocket(stages=[booster, sustainer])
+
+
+@pytest.mark.parametrize("interstage_lengths", [[], [0.1, 0.1]])
+def test_vehicle_rejects_interstage_lengths_of_the_wrong_count(interstage_lengths):
+    with pytest.raises(ValueError, match="interstage_lengths"):
+        MultiStageRocket(
+            stages=list(_two_stage_vehicle()), interstage_lengths=interstage_lengths
+        )

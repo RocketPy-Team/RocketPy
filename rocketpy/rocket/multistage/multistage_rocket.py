@@ -60,6 +60,7 @@ class MultiStageRocket:
             for index, stage in enumerate(stages or [])
         ]
         self.deployables = []
+        _check_stages(self.stages, interstage_lengths)
         self.stack_power_off_drag = stack_power_off_drag
         self.stack_power_on_drag = stack_power_on_drag
         self.interstage_lengths = interstage_lengths
@@ -86,6 +87,13 @@ class MultiStageRocket:
             Which stage carries it. Default: the top stage.
         (remaining parameters match Deployable's constructor)
         """
+        taken = [body.name for body in (*self.stages, *self.deployables)]
+        if name in taken:
+            raise ValueError(
+                f"Deployable {name!r}: that name is already taken in this "
+                "MultiStageRocket. Body names key Mission's results, so each "
+                "stage and deployable needs its own."
+            )
         deployable = Deployable(
             name=name,
             mass=mass,
@@ -753,3 +761,26 @@ def _inert_stages(active_stages, unlit):
     is unlit, otherwise every stage above the firing bottom one.
     """
     return active_stages if unlit else active_stages[1:]
+
+
+def _check_stages(stages, interstage_lengths):
+    """Raise for a stack of stages Mission could not fly as described."""
+    names = [stage.name for stage in stages]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(
+            f"Stage names must be unique, but {duplicates} appear more than "
+            "once. Body names key Mission's results and place each stage in "
+            "the stack."
+        )
+    if stages and stages[-1].separation is not None:
+        raise ValueError(
+            f"Stage {stages[-1].name!r} is the top stage, so nothing sits above "
+            "it to separate from; remove its separation Event."
+        )
+    if interstage_lengths is not None and len(interstage_lengths) != len(stages) - 1:
+        raise ValueError(
+            f"interstage_lengths needs one entry per pair of adjacent stages, "
+            f"{len(stages) - 1} for {len(stages)} stages, got "
+            f"{len(interstage_lengths)}."
+        )
