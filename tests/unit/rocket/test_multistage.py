@@ -268,6 +268,36 @@ def test_flight_rocket_after_separation_uses_only_the_remaining_stage():
     assert flight_rocket.motor is sustainer.rocket.motor
 
 
+def test_stack_drag_override_applies_while_stages_are_stacked():
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(
+        stages=[booster, sustainer],
+        stack_power_off_drag=0.9,
+        stack_power_on_drag=0.95,
+    )
+
+    stack = vehicle.flight_rocket(active_stages=(booster, sustainer))
+
+    assert stack.power_off_drag(0.3) == pytest.approx(0.9)
+    assert stack.power_on_drag(0.3) == pytest.approx(0.95)
+
+
+@pytest.mark.parametrize("stage_index", [0, 1])
+def test_stack_drag_override_does_not_apply_to_a_stage_flying_alone(stage_index):
+    # After separation each stage flies on its own drag curve; the override
+    # describes the stack, not its parts.
+    stages = _two_stage_vehicle()
+    vehicle = MultiStageRocket(
+        stages=list(stages), stack_power_off_drag=0.9, stack_power_on_drag=0.95
+    )
+    stage = stages[stage_index]
+
+    alone = vehicle.flight_rocket(active_stages=(stage,))
+
+    assert alone.power_off_drag(0.3) == pytest.approx(stage.rocket.power_off_drag(0.3))
+    assert alone.power_on_drag(0.3) == pytest.approx(stage.rocket.power_on_drag(0.3))
+
+
 def test_flight_rocket_combines_surfaces_of_every_active_stage(calisto_nose_cone):
     booster, sustainer = _two_stage_vehicle()
     sustainer.rocket.add_surfaces(calisto_nose_cone, 0.5)

@@ -34,9 +34,10 @@ class MultiStageRocket:
         is the final, surviving stage (sustainer). A plain Rocket is
         wrapped in a Stage with defaults (single-stage vehicle).
     stack_power_off_drag, stack_power_on_drag : optional
-        Drag overrides for the full stack, accepting the same inputs as
-        ``Rocket`` drag (constant, callable, CSV, ...). When None and there
-        is a single active stage, that stage's own drag curve is reused.
+        Drag overrides for every configuration with more than one stage
+        attached, accepting the same inputs as ``Rocket`` drag (constant,
+        callable, CSV, ...). A stage flying alone always uses its own drag
+        curve. When None, the stack's drag is derived from its stages'.
     interstage_lengths : list of float, optional
         Axial adapter/overlap length between consecutive stages, in
         meters, len(stages) - 1 entries. Default zeros.
@@ -316,14 +317,17 @@ class MultiStageRocket:
         )
 
         radius = max(stage.rocket.radius for stage in active_stages)
+        # The overrides describe the stack: a stage flying alone keeps its
+        # own drag curve.
+        stacked = len(active_stages) > 1
         power_off_drag = (
             self.stack_power_off_drag
-            if self.stack_power_off_drag is not None
+            if stacked and self.stack_power_off_drag is not None
             else self._derive_stack_drag(active_stages, "power_off_drag", radius)
         )
         power_on_drag = (
             self.stack_power_on_drag
-            if self.stack_power_on_drag is not None
+            if stacked and self.stack_power_on_drag is not None
             else self._derive_stack_drag(active_stages, "power_on_drag", radius)
         )
 
