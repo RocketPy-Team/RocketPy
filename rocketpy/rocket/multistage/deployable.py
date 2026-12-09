@@ -47,6 +47,9 @@ class Deployable(SeparableBody):
         None: the deployable is never released.
     separation_delta_v : float, optional
         See SeparableBody.
+    stage : str or Stage, optional
+        The stage that carries the deployable, by name or as the Stage
+        itself. Default None: the top stage.
     """
 
     def __init__(
@@ -59,6 +62,7 @@ class Deployable(SeparableBody):
         free_rocket=None,
         ejection=None,
         separation_delta_v=0.0,
+        stage=None,
     ):
         super().__init__(name=name, separation_delta_v=separation_delta_v)
         if not mass > 0 or not math.isfinite(mass):
@@ -89,6 +93,7 @@ class Deployable(SeparableBody):
                 f"got {ejection!r}. For an ejection at apogee, use at_apogee()."
             )
         self.ejection = ejection
+        self.stage = stage
         self.surfaces = []
 
     def add_surface(self, surface, position):

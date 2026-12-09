@@ -1548,3 +1548,56 @@ def test_cross_stage_tube_removal_finds_the_boundary_in_either_orientation(sign)
     assert booster_tube in ax.lines
     assert cross_tube not in ax.lines
     plt.close("all")
+
+
+def test_vehicle_takes_its_deployables_like_its_stages():
+    # Built and passed in like the stages, a deployable rides the stage it
+    # names, or the top stage when it names none.
+    booster, sustainer = _two_stage_vehicle()
+    payload = Deployable(
+        "payload", mass=1.0, inertia=(0.1, 0.1, 0.01), position=1.0, stage="booster"
+    )
+    probe = Deployable("probe", mass=0.5, inertia=(0.05, 0.05, 0.005), position=2.0)
+
+    vehicle = MultiStageRocket(
+        stages=[booster, sustainer], deployables=[payload, probe]
+    )
+
+    assert vehicle.deployables == [payload, probe]
+    assert payload.stage is booster
+    assert probe.stage is sustainer
+
+
+def test_add_deployable_gives_the_same_vehicle_as_passing_it_in():
+    booster, sustainer = _two_stage_vehicle()
+    payload = {"mass": 1.0, "inertia": (0.1, 0.1, 0.01), "position": 1.0}
+    passed_in = MultiStageRocket(
+        stages=[booster, sustainer],
+        deployables=[Deployable("payload", stage="booster", **payload)],
+    )
+    added = MultiStageRocket(stages=[booster, sustainer])
+    added.add_deployable("payload", stage="booster", **payload)
+
+    passed_stack, added_stack = (
+        vehicle.flight_rocket((booster, sustainer), tuple(vehicle.deployables))
+        for vehicle in (passed_in, added)
+    )
+    assert passed_stack.total_mass(0) == added_stack.total_mass(0)
+    assert passed_stack.center_of_mass(0) == added_stack.center_of_mass(0)
+    assert passed_in.deployables[0].stage is added.deployables[0].stage is booster
+
+
+@pytest.mark.parametrize("name", ["sustainer", "payload"])
+def test_vehicle_rejects_a_deployable_whose_name_is_taken(name):
+    deployables = [
+        Deployable("payload", mass=1.0, inertia=(0.1, 0.1, 0.01), position=1),
+        Deployable(name, mass=1.0, inertia=(0.1, 0.1, 0.01), position=1),
+    ]
+
+    with pytest.raises(ValueError, match=name):
+        MultiStageRocket(stages=list(_two_stage_vehicle()), deployables=deployables)
+
+
+def test_vehicle_rejects_a_deployable_that_is_not_one():
+    with pytest.raises(TypeError, match="Deployable"):
+        MultiStageRocket(stages=list(_two_stage_vehicle()), deployables=["payload"])

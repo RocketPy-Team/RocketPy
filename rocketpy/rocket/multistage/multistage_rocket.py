@@ -34,6 +34,9 @@ class MultiStageRocket:
         is the final, surviving stage (sustainer). A plain Rocket is
         wrapped in a Stage with defaults (single-stage vehicle). Every
         stage's Rocket must share one ``coordinate_system_orientation``.
+    deployables : list of Deployable, optional
+        The payloads the vehicle carries, each aboard the stage it names.
+        More can be added later with :meth:`add_deployable`.
     stack_power_off_drag, stack_power_on_drag : optional
         Drag overrides for the full stack, every stage attached, accepting
         the same inputs as ``Rocket`` drag (constant, callable, CSV, ...).
@@ -49,6 +52,7 @@ class MultiStageRocket:
     def __init__(
         self,
         stages=None,
+        deployables=None,
         stack_power_off_drag=None,
         stack_power_on_drag=None,
         interstage_lengths=None,
@@ -66,6 +70,8 @@ class MultiStageRocket:
         self.stack_power_on_drag = stack_power_on_drag
         self.interstage_lengths = interstage_lengths
         self.name = name
+        for deployable in deployables or []:
+            self._add_deployable(deployable)
 
     def add_deployable(
         self,
@@ -88,24 +94,34 @@ class MultiStageRocket:
             Which stage carries it. Default: the top stage.
         (remaining parameters match Deployable's constructor)
         """
-        taken = [body.name for body in (*self.stages, *self.deployables)]
-        if name in taken:
-            raise ValueError(
-                f"Deployable {name!r}: that name is already taken in this "
-                "MultiStageRocket. Body names key Mission's results, so each "
-                "stage and deployable needs its own."
+        return self._add_deployable(
+            Deployable(
+                name=name,
+                mass=mass,
+                inertia=inertia,
+                position=position,
+                radius=radius,
+                free_rocket=free_rocket,
+                ejection=ejection,
+                separation_delta_v=separation_delta_v,
+                stage=stage,
             )
-        deployable = Deployable(
-            name=name,
-            mass=mass,
-            inertia=inertia,
-            position=position,
-            radius=radius,
-            free_rocket=free_rocket,
-            ejection=ejection,
-            separation_delta_v=separation_delta_v,
         )
-        deployable.stage = self._carrying_stage(stage)
+
+    def _add_deployable(self, deployable):
+        """Put ``deployable`` aboard the stage it names and return it."""
+        if not isinstance(deployable, Deployable):
+            raise TypeError(
+                f"Every deployable must be a Deployable, got {deployable!r}."
+            )
+        taken = [body.name for body in (*self.stages, *self.deployables)]
+        if deployable.name in taken:
+            raise ValueError(
+                f"Deployable {deployable.name!r}: that name is already taken in "
+                "this MultiStageRocket. Body names key Mission's results, so "
+                "each stage and deployable needs its own."
+            )
+        deployable.stage = self._carrying_stage(deployable.stage)
         self.deployables.append(deployable)
         return deployable
 
