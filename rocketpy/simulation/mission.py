@@ -132,7 +132,9 @@ class Mission:
         under every body that was aboard it.
     timeline : list of (float, str)
         (time, event_name) tuples sorted by time. Canonical names:
-        "ignition:<stage>", "burnout:<stage>", "liftoff",
+        "ignition:<body>", "burnout:<body>" (a stage, or a deployable
+        whose free_rocket has a motor, which ignites at its ejection),
+        "liftoff",
         "rail_departure", "separation:<stage>", "ejection:<deployable>",
         "apogee:<flight>", "impact:<body>" and "end:<body>".
         ``apogee`` is named after the Flight that reached it, e.g.
@@ -349,12 +351,8 @@ class Mission:
         marked and labeled at its own time - a "mission profile" chart.
 
         Reads only ``self.timeline``'s ``(time, name)`` tuples and each
-        flight's own solution - nothing here assumes how a timeline
-        entry was produced, so this keeps working unchanged if
-        ``self.timeline`` is ever built from real ``Event`` objects
-        instead of Mission's own deterministic bookkeeping (see the
-        "Advance Multistage" plan's Gap 3 - event-triggered separation/
-        ignition/ejection beyond deterministic delays and apogee).
+        flight's own solution, so it draws any timeline entry the same
+        way, whatever produced it.
 
         Parameters
         ----------
@@ -364,12 +362,12 @@ class Mission:
         """
         _, ax = plt.subplots(figsize=(12, 6))
 
-        for flight in self.all_flights:
+        for flight, label in zip(self.all_flights, self._flight_labels()):
             times = [state[0] for state in flight.solution]
             altitudes = [
                 state[3] - self.environment.elevation for state in flight.solution
             ]
-            ax.plot(times, altitudes, label=flight.name, linewidth=1.5)
+            ax.plot(times, altitudes, label=label, linewidth=1.5)
 
         ymin, ymax = ax.get_ylim()
         label_span = (ymax - ymin) or 1.0
@@ -439,9 +437,8 @@ class Mission:
         in 3D the way a vertical line does on an altitude-vs-time axis.
 
         Reads only ``self.timeline``'s ``(time, name)`` tuples and each
-        flight's own ``x``/``y``/``z``, heights above ground level - see :meth:`plot_timeline` for
-        why that keeps this forward compatible with a future
-        `Event`-object-backed timeline.
+        flight's own ``x``/``y``/``z``, with heights above ground level, as
+        :meth:`plot_timeline` does.
 
         Parameters
         ----------
@@ -488,13 +485,14 @@ class Mission:
         if len(set(names)) != len(names):
             raise ValueError("Stages and deployables must have unique names.")
         first_stage = self.vehicle.stages[0]
-        if first_stage.ignition is not None:
+        if first_stage.ignition is not None or first_stage.ignition_delay != 0:
             raise ValueError(
                 f"Stage '{first_stage.name}': the first stage ignites at "
-                "liftoff, so it cannot take an ignition Event."
+                "liftoff, so it cannot take an ignition Event or an "
+                "ignition_delay."
             )
         for deployable in self.vehicle.deployables:
-            if deployable.free_rocket is None:
+            if deployable.ejection is not None and deployable.free_rocket is None:
                 raise NotImplementedError(
                     "Deployable ejection currently requires free_rocket; "
                     "building a free-flight Rocket from add_surface()-added "
@@ -787,6 +785,7 @@ class Mission:
             departing_deployables,
             departing_initial,
             is_root=False,
+            rocket=departing_rocket,
             fired_at_handoff=fired_with_it,
             deployed_parachutes=deployed_parachutes,
         )
@@ -939,9 +938,14 @@ class Mission:
             else self.vehicle.flight_rocket(active_stages, remaining_deployables)
         )
         free_rocket = deployable.free_rocket
+        powered = not isinstance(free_rocket.motor, EmptyMotor)
+        if powered:
+            # Flight runs in mission time: the deployable's motor ignites
+            # at the ejection, not at its own t=0 long before it.
+            free_rocket = self._rocket_igniting_at(free_rocket, ejection_time)
         carrier_delta_v, deployable_delta_v = self._momentum_split(
             carrier_rocket.total_mass(ejection_time),
-            free_rocket.total_mass(0),
+            free_rocket.total_mass(ejection_time),
             deployable.separation_delta_v,
         )
 
@@ -966,7 +970,8 @@ class Mission:
             mounted_com - rocket.center_of_dry_mass_position
         )
         mount_to_payload_dry_com = free_rocket._csys * (
-            free_rocket.center_of_dry_mass_position - free_rocket.center_of_mass(0)
+            free_rocket.center_of_dry_mass_position
+            - free_rocket.center_of_mass(ejection_time)
         )
         deployable_initial = self._handoff_state(
             ending_state,
@@ -982,6 +987,11 @@ class Mission:
         )
         self._register_flight((deployable,), deployable_flight)
         self._end_if_stopped_early((deployable,), deployable_flight)
+        if powered:
+            self._record_motor_event(deployable, "ignition", ejection_time)
+            burn_out_time = free_rocket.motor.burn_out_time
+            if burn_out_time <= deployable_flight.t_final:
+                self._record_motor_event(deployable, "burnout", burn_out_time)
 
     def _reached_max_time(self, time):
         """Whether ``time`` is at or past max_time. Flight takes times that
@@ -1065,8 +1075,8 @@ class Mission:
                 if flight.solution[0][0] <= time <= flight.t_final:
                     self._record_motor_event(stage, kind, time)
 
-    def _record_motor_event(self, stage, kind, time):
-        name = f"{kind}:{stage.name}"
+    def _record_motor_event(self, body, kind, time):
+        name = f"{kind}:{body.name}"
         if name not in self._recorded_motor_events:
             self._recorded_motor_events.add(name)
             self.timeline.append((time, name))
@@ -1182,7 +1192,23 @@ class Mission:
         deployable ejecting afterwards) would silently lose the shift.
         """
         bottom = active_stages[0]
-        motor = deepcopy(bottom.rocket.motor)
+        shifted_stage = Stage(
+            name=bottom.name,
+            rocket=Mission._rocket_igniting_at(bottom.rocket, ignition_time),
+            separation=bottom.separation,
+            separation_delta_v=bottom.separation_delta_v,
+            ignition=bottom.ignition,
+            ignition_delay=bottom.ignition_delay,
+            length=bottom.length,
+        )
+        return (shifted_stage,) + active_stages[1:]
+
+    @staticmethod
+    def _rocket_igniting_at(rocket, ignition_time):
+        """A copy of ``rocket`` whose motor is time-shifted so it ignites
+        at ``ignition_time`` (absolute mission time) instead of its own
+        local t=0. ``rocket`` itself is left unchanged."""
+        motor = deepcopy(rocket.motor)
         for attr_name in _MOTOR_TIME_FUNCTIONS:
             if attr_name == "vacuum_thrust" and attr_name not in vars(motor):
                 # Not computed yet: built from the shifted thrust when first
@@ -1203,23 +1229,14 @@ class Mission:
         # Copy parachute event callbacks with their new parachute instance.
         recovery_copies = {
             id(parachute): parachute._copy_for_flight()
-            for parachute in bottom.rocket.parachutes
+            for parachute in rocket.parachutes
         }
-        shifted_rocket = deepcopy(bottom.rocket, recovery_copies)
-        # Swapping in the shifted copy of the stage's own motor: clear the
+        shifted_rocket = deepcopy(rocket, recovery_copies)
+        # Swapping in the shifted copy of the rocket's own motor: clear the
         # old one first, as Rocket warns when a motor replaces another.
         shifted_rocket.motor = EmptyMotor()
-        shifted_rocket.add_motor(motor, bottom.rocket.motor_position)
-        shifted_stage = Stage(
-            name=bottom.name,
-            rocket=shifted_rocket,
-            separation=bottom.separation,
-            separation_delta_v=bottom.separation_delta_v,
-            ignition=bottom.ignition,
-            ignition_delay=bottom.ignition_delay,
-            length=bottom.length,
-        )
-        return (shifted_stage,) + active_stages[1:]
+        shifted_rocket.add_motor(motor, rocket.motor_position)
+        return shifted_rocket
 
     @staticmethod
     def _shifted(function, offset):

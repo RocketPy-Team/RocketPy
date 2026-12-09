@@ -37,7 +37,9 @@ class Deployable(SeparableBody):
         defining its free-flight aerodynamics via add_surface().
     free_rocket : Rocket, PointMassRocket, optional
         Free-flight configuration after ejection. Mutually exclusive
-        with add_surface().
+        with add_surface(). If it has a motor, as a kick stage does, the
+        motor ignites at the ejection and runs on its own clock from
+        there. Not needed for a deployable that is never released.
     ejection : rocketpy.Event, optional
         When the deployable is released. Any Event works; the ready-made ones
         in this package fire exactly, e.g. ``at_apogee()`` or

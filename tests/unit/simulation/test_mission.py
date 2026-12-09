@@ -1480,15 +1480,22 @@ def test_deployable_with_powered_free_rocket(example_plain_env):
         max_time=30,
     )
 
-    assert "kick" in mission.flights
+    # The kick motor ignites at the ejection and burns for its own 1 s, so
+    # the kick stage climbs well above the point where it was released.
     kick_flight = mission.flights["kick"][-1]
-    # The kick stage's own motor must have fired at its own local t=0
-    # relative to the handoff instant - i.e. burn_out_time measured
-    # from the flight's own start should match the motor's own,
-    # unshifted burn_out_time (a deployable's free_rocket motor is
-    # never re-anchored by _shift_motor_ignition - it only applies to
-    # active_stages, not deployables).
-    assert kick_flight.rocket.motor.burn_out_time == pytest.approx(1.0)
+    ejection_time, ejection_height = (
+        kick_flight.solution[0][0],
+        kick_flight.z(kick_flight.solution[0][0]),
+    )
+    assert kick_flight.rocket.motor.burn_start_time == pytest.approx(ejection_time)
+    assert kick_flight.rocket.motor.burn_out_time == pytest.approx(ejection_time + 1)
+    assert kick_flight.rocket.motor.thrust(ejection_time + 0.5) == pytest.approx(50)
+    assert kick_flight.apogee > ejection_height + 10
+    event_times = {name: time for time, name in mission.timeline}
+    assert event_times["ignition:kick"] == pytest.approx(ejection_time)
+    assert event_times["burnout:kick"] == pytest.approx(ejection_time + 1)
+    # The user's own Rocket is left as it was built.
+    assert kick_rocket.motor.burn_out_time == pytest.approx(1.0)
     for state in kick_flight.solution:
         assert all(math.isfinite(v) for v in state)
 
@@ -2099,6 +2106,52 @@ def test_the_first_stage_cannot_ignite_on_an_event(example_plain_env):
 
     with pytest.raises(ValueError, match="booster.*liftoff"):
         _mission(vehicle, example_plain_env)
+
+
+def test_the_first_stage_cannot_take_an_ignition_delay(example_plain_env):
+    booster, sustainer = _two_stage_vehicle()
+    booster = Stage(
+        name="booster",
+        rocket=booster.rocket,
+        separation=booster.separation,
+        ignition_delay=1.0,
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with pytest.raises(ValueError, match="booster.*liftoff.*ignition_delay"):
+        _mission(vehicle, example_plain_env)
+
+
+def test_a_deployable_that_is_never_released_needs_no_free_rocket(
+    example_plain_env,
+):
+    # A deployable with no ejection stays aboard as carried mass, so it
+    # never flies on its own and has no use for a free_rocket.
+    carrier = _pointmass_stage("carrier", 0.1, 10.0, thrust=400)
+    vehicle = MultiStageRocket(stages=[carrier])
+    vehicle.add_deployable(
+        name="ballast", mass=1.5, inertia=(0.01, 0.01, 0.001), position=1.0
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    assert mission.flights["ballast"] == mission.flights["carrier"]
+    assert any(name == "impact:carrier" for _, name in mission.timeline)
+
+
+def test_plot_timeline_names_every_flight_apart(example_plain_env):
+    # The sustainer's unlit coast and its burn share a name; the timeline's
+    # legend tells them apart the way both 3D trajectory plots do.
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    mission.plot_timeline(filename=None)
+
+    labels = [text.get_text() for text in plt.gca().get_legend().get_texts()]
+    plt.close("all")
+    flights = labels[: len(mission.all_flights)]
+    assert flights == mission._flight_labels()
+    assert "sustainer (coasting)" in flights
 
 
 def test_stage_ignition_must_be_an_event():
