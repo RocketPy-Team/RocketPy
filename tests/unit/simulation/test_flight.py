@@ -138,10 +138,10 @@ def test_a_failed_solver_step_ends_the_flight_where_it_failed(
     of the last row and jumping, with that frozen state, to the next phase.
 
     Here LSODA fails half a second after apogee, while the drogue is still
-    opening (its lag is 1.5 s), as in a multistage fuzz case where the flight
-    then skipped the rest of the lag: ~1 s of falling lost, the parachute
-    phase started from the old state, and ``flight.x`` failed on the
-    repeated time.
+    opening (its lag is 1.5 s), as it did in a multistage simulation. Before,
+    the flight then skipped the rest of the lag: ~1 s of falling lost, the
+    parachute phase started from the old state, and ``flight.x`` failed on
+    the repeated time.
     """
     fail_at = flight_calisto_robust.apogee_time + 0.5
     drogue_opens = flight_calisto_robust.parachute_events[0][0] + 1.5
