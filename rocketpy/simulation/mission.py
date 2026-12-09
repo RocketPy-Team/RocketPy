@@ -793,7 +793,9 @@ class Mission:
 
         if remaining_stages[0].ignition is not None:
             unlit_rocket = self._unlit_rocket(
-                remaining_stages, remaining_deployables, bottom.burn_out_time
+                remaining_stages,
+                remaining_deployables,
+                bottom.rocket.motor.burn_out_time,
             )
             remaining_initial = self._handoff_state(
                 ending_state, rocket, unlit_rocket, remaining_delta_v
@@ -1071,7 +1073,7 @@ class Mission:
             )
             for kind, time in (
                 ("ignition", ignition_time),
-                ("burnout", stage.burn_out_time),
+                ("burnout", stage.rocket.motor.burn_out_time),
             ):
                 if flight.solution[0][0] <= time <= flight.t_final:
                     self._record_motor_event(stage, kind, time)

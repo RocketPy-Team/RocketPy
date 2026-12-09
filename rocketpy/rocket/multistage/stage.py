@@ -85,13 +85,3 @@ class Stage(SeparableBody):
         self.ignition = ignition
         self.ignition_delay = ignition_delay
         self.length = length
-
-    @property
-    def burn_out_time(self):
-        """Burn out time of this stage's motor in the motor's own time."""
-        return self.rocket.motor.burn_out_time
-
-    @property
-    def dry_mass(self):
-        """Stage dry mass (structure + motor dry mass), in kg."""
-        return self.rocket.dry_mass
