@@ -9,6 +9,7 @@ import matplotlib as plt
 import numpy as np
 import pytest
 from scipy import optimize
+from scipy.integrate import LSODA
 
 from rocketpy import (
     Components,
@@ -26,6 +27,7 @@ from rocketpy.rocket._helpers import (
     lateral_inertia_and_rate,
 )
 from rocketpy.simulation import FlightDataExporter
+from rocketpy.simulation import flight as flight_module
 from rocketpy.simulation.helpers.flight_derivatives import u_dot, u_dot_generalized
 
 plt.rcParams.update({"figure.max_open_warning": 0})
@@ -126,6 +128,49 @@ def test_solution_time_is_monotonically_non_decreasing(flight_calisto_robust):
         "Expected at least 2 parachute events (drogue + main) but got "
         f"{len(flight_calisto_robust.parachute_events)}"
     )
+
+
+def test_a_failed_solver_step_ends_the_flight_where_it_failed(
+    flight_calisto_robust, calisto_robust, example_spaceport_env, monkeypatch
+):
+    """A failed solver step leaves the solver where it was. The flight must
+    end there, with a warning, instead of storing the failed step as a copy
+    of the last row and jumping, with that frozen state, to the next phase.
+
+    Here LSODA fails half a second after apogee, while the drogue is still
+    opening (its lag is 1.5 s), as in a multistage fuzz case where the flight
+    then skipped the rest of the lag: ~1 s of falling lost, the parachute
+    phase started from the old state, and ``flight.x`` failed on the
+    repeated time.
+    """
+    fail_at = flight_calisto_robust.apogee_time + 0.5
+    drogue_opens = flight_calisto_robust.parachute_events[0][0] + 1.5
+
+    class FailsAfterApogee(LSODA):
+        """LSODA whose steps fail, as on repeated convergence failures,
+        once it is past ``fail_at`` and has made a step (as the real one
+        did: a failure leaves the solver where its last good step ended)."""
+
+        def _step_impl(self):
+            if self.t >= fail_at and self.t_old is not None:
+                return False, "repeated convergence failures"
+            return super()._step_impl()
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", FailsAfterApogee)
+    with pytest.warns(UserWarning, match=r"solver failed at t=26\.\d+ s"):
+        flight = Flight(
+            environment=example_spaceport_env,
+            rocket=calisto_robust,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+        )
+
+    times = flight.solution.time
+    assert np.all(np.diff(times) > 0)
+    assert fail_at <= flight.t_final < drogue_opens
+    assert times[-1] == flight.t_final
+    assert flight.x(flight.t_final) == pytest.approx(flight.solution[-1][1])
 
 
 def test_get_solution_at_time(flight_calisto):
