@@ -136,7 +136,9 @@ class Mission:
         "apogee:<flight>", "impact:<body>" and "end:<body>".
         ``apogee`` is named after the Flight that reached it, e.g.
         "apogee:booster+sustainer" for the stack. A body still flying at
-        ``max_time`` gets "end:<body>" there instead of an impact. If
+        ``max_time`` gets "end:<body>" there instead of an impact, and so
+        does a body whose last Flight the solver ended early (with a
+        warning). If
         ``max_time`` comes before a staging Event fires, the mission ends
         there, the vehicle still whole.
     fired_events : list of (float, str, Event)
@@ -535,7 +537,7 @@ class Mission:
         parachute of the bottom stage that an earlier configuration already
         deployed (see :func:`_deployed_parachutes`); they stay deployed here.
         """
-        if initial_solution is not None and initial_solution[0] >= self.max_time:
+        if initial_solution is not None and self._reached_max_time(initial_solution[0]):
             return
         if rocket is None:
             rocket = self.vehicle.flight_rocket(
@@ -565,7 +567,7 @@ class Mission:
         )
         if not fired:
             return
-        if ending_state[0] >= self.max_time:
+        if self._reached_max_time(ending_state[0]):
             # The split falls exactly at max_time: nothing flies on, and the
             # flight already ended every body there. Record each event that
             # fired, as its callback has run.
@@ -667,7 +669,7 @@ class Mission:
                     f"landed at t={flight.t_final:.3f} s with the vehicle still "
                     "whole."
                 )
-            if flight.t_final < self.max_time:
+            if not self._reached_max_time(flight.t_final):
                 raise ValueError(
                     f"The {described} never fired; the flight of '{name}' "
                     f"stopped at t={flight.t_final:.3f} s, before max_time and "
@@ -883,7 +885,7 @@ class Mission:
         """
         ejection_time = ending_state[0]
         self.timeline.append((ejection_time, f"ejection:{deployable.name}"))
-        if ejection_time >= self.max_time:
+        if self._reached_max_time(ejection_time):
             return
 
         remaining_deployables = tuple(
@@ -939,17 +941,51 @@ class Mission:
             initial_solution=deployable_initial,
         )
         self._register_flight((deployable,), deployable_flight)
+        self._end_if_stopped_early((deployable,), deployable_flight)
+
+    def _reached_max_time(self, time):
+        """Whether ``time`` is at or past max_time. Flight takes times that
+        agree to 7 decimals as one (see ``Flight.__next_node``), so a Flight
+        a rounding error short of max_time has reached it, and so here."""
+        return round(time, 7) >= round(self.max_time, 7)
+
+    def _end_if_stopped_early(self, bodies, flight):
+        """End ``bodies`` where their last Flight stopped, when it neither
+        landed nor reached max_time.
+
+        The solver can give up and end a Flight early with only its own
+        warning (an event can end one too). Nothing flies these bodies
+        after it, so they get "end:<body>" at its t_final, with a warning.
+        Only for a body's last Flight: an earlier one ends at a split.
+        """
+        if len(flight.impact_state) > 1 or self._reached_max_time(flight.t_final):
+            return
+        warnings.warn(
+            f"The flight of {flight.name!r} stopped at t={flight.t_final:.3f} s, "
+            "before max_time and without landing; its bodies end there. "
+            "See that Flight's warnings for why (e.g. its solver failed).",
+            UserWarning,
+            stacklevel=3,
+        )
+        for body in bodies:
+            self.timeline.append((flight.t_final, f"end:{body.name}"))
 
     def _walk_terminal(
         self, active_stages, carried_deployables, rocket, initial_solution, is_root
     ):
         """No more separations or ejections pending: fly to impact (or
         max_time) and stop recursing.
+
+        The solver can also give up and end the Flight early, with only its
+        own warning. The bodies then end there: they get "end:<body>" at
+        that time, and a warning says the flight neither landed nor reached
+        max_time.
         """
         name = _configuration_name(active_stages, carried_deployables)
         flight = self._run_flight(rocket, name=name, initial_solution=initial_solution)
         bodies = (*active_stages, *carried_deployables)
         self._register_flight(bodies, flight)
+        self._end_if_stopped_early(bodies, flight)
         if is_root and len(flight.out_of_rail_state) > 1:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
 
@@ -971,7 +1007,7 @@ class Mission:
         if len(flight.impact_state) > 1:
             for body in bodies:
                 self.timeline.append((flight.t_final, f"impact:{body.name}"))
-        elif flight.t_final >= self.max_time:
+        elif self._reached_max_time(flight.t_final):
             for body in bodies:
                 self.timeline.append((flight.t_final, f"end:{body.name}"))
         stage = bodies[0]
@@ -1029,6 +1065,7 @@ class Mission:
             name=name,
             custom_events=custom_events,
         )
+        _drop_repeated_last_row(flight)
         self._all_flights.append(flight)
         return flight
 
@@ -1345,6 +1382,24 @@ def _snapshot(context):
         phase=context._phase,
         output_events=context._output_events,
     )
+
+
+def _drop_repeated_last_row(flight):
+    """Remove a Flight's last row when it is an exact copy of the one before.
+
+    When the solver gives up (e.g. LSODA's "Repeated convergence failures"),
+    Flight stores the failed step as such a copy. Two rows at one time break
+    the spline fit behind ``flight.x``, ``y`` and ``z``, so every position
+    plot of the mission would fail. The copy holds nothing new, so dropping
+    it loses no data. The cause is in Flight, which stores the copy: once
+    RocketPy-Team/RocketPy#1261 (end a Flight where its solver fails) is in
+    this branch, Flight stores no copy and this guard can go.
+    """
+    if len(flight.solution) < 2:
+        return
+    last, before = flight.solution.raw_row(-1), flight.solution.raw_row(-2)
+    if len(last) == len(before) and np.array_equal(last, before):
+        flight.solution._drop_last()
 
 
 def _first_covering(flights, time, tolerance=1e-6):

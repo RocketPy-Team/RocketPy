@@ -2374,6 +2374,128 @@ def test_a_body_still_flying_at_max_time_ends_there_without_an_impact(
     assert mission.timeline[-1] == (pytest.approx(6.0), "end:sustainer")
 
 
+def test_a_body_whose_flight_stops_early_still_gets_an_end(
+    example_plain_env, monkeypatch
+):
+    # The solver can give up and end a Flight early without an error (it
+    # warns "Repeated convergence failures"). A departing booster with
+    # nothing left to fire must still end in the timeline, and the user
+    # must be told it neither landed nor reached max_time. Here the
+    # booster's lone Flight is cut 0.5 s after it starts, as such a stop.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    run_flight = Mission._run_flight
+
+    def booster_stops_early(self, rocket, name, initial_solution=None, **kwargs):
+        if name == "booster":
+            kwargs["max_time"] = initial_solution[0] + 0.5
+        return run_flight(self, rocket, name, initial_solution, **kwargs)
+
+    monkeypatch.setattr(Mission, "_run_flight", booster_stops_early)
+    with pytest.warns(UserWarning, match="'booster'.*stopped at t="):
+        mission = Mission(
+            vehicle, example_plain_env, rail_length=1, inclination=85, max_time=6
+        )
+
+    stopped = mission.flights["booster"][-1].t_final
+    booster_ends = [
+        (time, name)
+        for time, name in mission.timeline
+        if name in ("impact:booster", "end:booster")
+    ]
+    assert booster_ends == [(pytest.approx(stopped), "end:booster")]
+    assert stopped < 6
+
+
+@pytest.mark.parametrize("max_time", [4.7, 5.0, 5.3])
+def test_an_ejection_a_rounding_error_before_max_time_is_not_an_early_stop(
+    example_plain_env, max_time
+):
+    # Flight treats times that agree to 7 decimals as one, so a payload
+    # ejected 4e-8 s before max_time leaves both Flights at max_time. They
+    # reached it: each body ends once, and no warning says they stopped.
+    vehicle, _, _ = _single_stage_with_deployable_vehicle(
+        ejection=at_time(max_time - 4e-8)
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        mission = Mission(
+            vehicle,
+            example_plain_env,
+            rail_length=1,
+            inclination=85,
+            max_time=max_time,
+        )
+
+    assert not [w for w in caught if "stopped at t=" in str(w.message)]
+    for body in ("carrier", "payload"):
+        ends = [
+            name
+            for _, name in mission.timeline
+            if name in (f"impact:{body}", f"end:{body}")
+        ]
+        assert ends == [f"end:{body}"]
+
+
+def test_a_payload_whose_flight_stops_early_still_gets_an_end(
+    example_plain_env, monkeypatch
+):
+    # The same early stop on an ejected payload's Flight, which Mission
+    # runs apart from the stages' terminal flights: the payload must still
+    # end where its Flight stopped, with the warning.
+    vehicle, _, _ = _single_stage_with_deployable_vehicle()
+    run_flight = Mission._run_flight
+
+    def payload_stops_early(self, rocket, name, initial_solution=None, **kwargs):
+        if name == "payload":
+            kwargs["max_time"] = initial_solution[0] + 0.5
+        return run_flight(self, rocket, name, initial_solution, **kwargs)
+
+    monkeypatch.setattr(Mission, "_run_flight", payload_stops_early)
+    with pytest.warns(UserWarning, match="'payload'.*stopped at t="):
+        mission = Mission(
+            vehicle, example_plain_env, rail_length=1, inclination=85, max_time=60
+        )
+
+    stopped = mission.flights["payload"][-1].t_final
+    payload_ends = [
+        (time, name)
+        for time, name in mission.timeline
+        if name in ("impact:payload", "end:payload")
+    ]
+    assert payload_ends == [(pytest.approx(stopped), "end:payload")]
+    assert stopped < 60
+
+
+def test_a_flight_ending_on_a_repeated_row_still_plots(example_plain_env, monkeypatch):
+    # When the solver gives up, Flight can store the failed step as a copy
+    # of the row before it (fuzz seed 1151: rows at 3.230195, 3.23056,
+    # 3.23056). Two rows at one time break the spline behind the Flight's
+    # x/y/z, so the mission's position plots crashed with "array must not
+    # contain infs or NaNs". Here the booster's Flight ends on such a copy.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    class EndsOnACopy(Flight):
+        """A Flight whose booster ends on a copy of its last row."""
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if self.name == "booster":
+                self.solution._append(list(self.solution.raw_row(-1)))
+
+    monkeypatch.setattr("rocketpy.simulation.mission.Flight", EndsOnACopy)
+    mission = Mission(
+        vehicle, example_plain_env, rail_length=1, inclination=85, max_time=6
+    )
+
+    times = np.asarray(mission.flights["booster"][-1].solution)[:, 0]
+    assert np.all(np.diff(times) > 0)
+    assert mission.positions(filename=None) is None
+    assert mission.trajectories_3d(filename=None) is None
+    assert mission.plot_trajectory_events(filename=None) is None
+
+
 def test_a_separation_while_on_the_rail_raises(example_plain_env):
     booster, sustainer = _two_stage_vehicle()
     booster = Stage(name="booster", rocket=booster.rocket, separation=at_time(0.05))
