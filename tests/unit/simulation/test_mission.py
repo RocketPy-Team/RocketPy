@@ -20,7 +20,7 @@ from rocketpy.rocket.multistage import (
     at_time,
 )
 from rocketpy.rocket.rocket import Rocket
-from rocketpy.simulation.mission import Mission
+from rocketpy.simulation.mission import Mission, _distinct_labels
 
 
 def _two_stage_vehicle(
@@ -844,12 +844,9 @@ def test_all_flights_feeds_compare_flights(example_plain_env):
     assert CompareFlights(mission.all_flights).trajectories_3d(filename=None) is None
 
 
-def test_trajectories_3d_wraps_all_flights_through_compare_flights(example_plain_env):
-    # Mission.trajectories_3d() is sugar for
-    # CompareFlights(mission.all_flights).trajectories_3d() - a caller
-    # shouldn't have to import CompareFlights themselves for the plain
-    # (no-events) 3D trajectory view, the same way a single Flight
-    # exposes its own trajectory_3d() directly.
+def test_trajectories_3d_plots_every_flight_of_the_mission(example_plain_env):
+    # The plain (no-events) 3D trajectory view of the whole mission, the
+    # way a single Flight exposes its own trajectory_3d() directly.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
@@ -888,6 +885,50 @@ def test_both_trajectory_plots_share_a_view_and_name_every_flight(
     assert len(set(flights)) == len(flights)
     assert "sustainer (coasting)" in flights
     assert labels[1][: len(flights)] == flights
+
+
+def test_both_trajectory_plots_measure_height_above_the_launch_site():
+    # A single Flight's trajectory_3d plots altitude above ground level, so
+    # the mission's plots do too: from a pad 1400 m above sea level, the
+    # trajectories and every event marker start near zero, not near 1400.
+    environment = Environment(elevation=1400)
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), environment)
+    apogee = max(flight.apogee for flight in mission.all_flights) - 1400
+
+    for plot in (mission.trajectories_3d, mission.plot_trajectory_events):
+        plot(filename=None)
+        ax = plt.gcf().axes[0]
+        low, high = ax.get_zlim()
+        assert low < 0.1 * apogee and high < 1.2 * apogee
+        for line in ax.get_lines():
+            assert min(line.get_data_3d()[2]) < 0.1 * apogee
+        for markers in ax.collections:
+            assert all(low <= z <= high for z in markers._offsets3d[2])
+        plt.close("all")
+
+
+def test_trajectories_3d_can_leave_the_legend_out(example_plain_env):
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    mission.trajectories_3d(legend=False, filename=None)
+
+    assert plt.gcf().axes[0].get_legend() is None
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "names, labels",
+    [
+        (["a", "b"], ["a", "b"]),
+        (["x", "x"], ["x (1)", "x (2)"]),
+        (["x", "x", "x"], ["x (1)", "x (2)", "x (3)"]),
+        (["x", "x (1)", "x"], ["x (2)", "x (1)", "x (3)"]),
+    ],
+)
+def test_flights_sharing_a_name_get_distinct_numbered_labels(names, labels):
+    assert _distinct_labels(names) == labels
 
 
 def test_positions_wraps_all_flights_through_compare_flights(example_plain_env):

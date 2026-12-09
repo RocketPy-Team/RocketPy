@@ -1,6 +1,7 @@
 """Mission – orchestrates one Flight per vehicle configuration."""
 
 import warnings
+from collections import Counter
 from copy import copy, deepcopy
 from typing import NamedTuple
 
@@ -190,10 +191,10 @@ class Mission:
     def all_flights(self):
         """Every Flight object, in execution order, each appearing once
         (a Flight shared by several bodies, e.g. the full stack, is not
-        repeated). Feeds :meth:`trajectories_3d` and :meth:`positions`
-        internally, and is also usable directly with any other
+        repeated). Feeds this mission's plots, and is also usable
+        directly with any
         :class:`~rocketpy.plots.compare.compare_flights.CompareFlights`
-        plot those two don't wrap, e.g.
+        plot :meth:`positions` doesn't wrap, e.g.
         ``CompareFlights(mission.all_flights).velocities()``.
         """
         return list(self._all_flights)
@@ -203,7 +204,8 @@ class Mission:
         no event markers - the mission-level equivalent of a single
         ``Flight``'s own ``flight.plots.trajectory_3d()``. It is
         :meth:`plot_trajectory_events` without the events: same view, same
-        axes, same legend.
+        axes, same legend. Heights are above ground level, as in
+        ``flight.plots.trajectory_3d()``.
 
         Parameters
         ----------
@@ -224,7 +226,8 @@ class Mission:
     def _draw_trajectories(self, title, figsize):
         """A 3D figure with one line per flight, labelled so that every
         flight in the legend is told apart, looking from the angle both
-        trajectory plots share. Returns the figure and its axes."""
+        trajectory plots share, with heights above ground level. Returns
+        the figure and its axes."""
         fig = plt.figure(figsize=figsize)
         # Room on the right for the legend, which sits outside the axes
         fig.subplots_adjust(left=0.0, right=0.75, bottom=0.05, top=0.93)
@@ -232,6 +235,7 @@ class Mission:
         points = []
         for flight, label in zip(self.all_flights, self._flight_labels()):
             xyz = np.array([state[1:4] for state in flight.solution], dtype=float)
+            xyz[:, 2] -= self.environment.elevation
             points.append(xyz)
             ax.plot(xyz[:, 0], xyz[:, 1], xyz[:, 2], label=label, linewidth=1.5)
         # Fixed limits, so markers drawn later do not rescale the axes and
@@ -239,14 +243,14 @@ class Mission:
         points = np.vstack(points)
         for set_limits, low, high in zip(
             (ax.set_xlim, ax.set_ylim, ax.set_zlim),
-            points.min(axis=0),
-            points.max(axis=0),
+            np.nanmin(points, axis=0),
+            np.nanmax(points, axis=0),
         ):
             pad = 0.03 * (high - low) or 1.0
             set_limits(low - pad, high + pad)
         ax.set_xlabel("X - East (m)")
         ax.set_ylabel("Y - North (m)")
-        ax.set_zlabel("Z - Altitude (m)")
+        ax.set_zlabel("Z - Altitude AGL (m)")
         ax.set_title(title)
         ax.view_init(elev=_TRAJECTORY_VIEW[0], azim=_TRAJECTORY_VIEW[1])
         return fig, ax
@@ -267,19 +271,13 @@ class Mission:
             ):
                 label += " (coasting)"
             labels.append(label)
-        for index, label in enumerate(labels):
-            repeats = labels[:index].count(label)
-            if repeats or labels.count(label) > 1:
-                labels[index] = f"{label} ({repeats + 1})"
-        return labels
+        return _distinct_labels(labels)
 
     def positions(
         self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """x/y/z vs time, side by side, for every flight in this mission -
-        sugar for ``CompareFlights(mission.all_flights).positions()``, the
-        same way :meth:`trajectories_3d` wraps
-        ``CompareFlights(...).trajectories_3d()``.
+        sugar for ``CompareFlights(mission.all_flights).positions()``.
 
         Parameters
         ----------
@@ -439,7 +437,7 @@ class Mission:
         in 3D the way a vertical line does on an altitude-vs-time axis.
 
         Reads only ``self.timeline``'s ``(time, name)`` tuples and each
-        flight's own ``x``/``y``/``z`` - see :meth:`plot_timeline` for
+        flight's own ``x``/``y``/``z``, heights above ground level - see :meth:`plot_timeline` for
         why that keeps this forward compatible with a future
         `Event`-object-backed timeline.
 
@@ -465,7 +463,7 @@ class Mission:
             ax.scatter(
                 [flight.x(time)],
                 [flight.y(time)],
-                [flight.z(time)],
+                [flight.z(time) - self.environment.elevation],
                 color=color,
                 marker=marker,
                 s=size,
@@ -1444,6 +1442,28 @@ def _drop_repeated_last_row(flight):
 
 # Elevation and azimuth, in degrees, of both 3D trajectory plots.
 _TRAJECTORY_VIEW = (30, -60)
+
+
+def _distinct_labels(names):
+    """The names, with every name that appears more than once numbered
+    " (1)", " (2)", ... in order, skipping numbers that would collide with
+    another name, so that no two labels are equal."""
+    counts = Counter(names)
+    used = {name for name in names if counts[name] == 1}
+    last_number = Counter()
+    labels = []
+    for name in names:
+        if counts[name] == 1:
+            labels.append(name)
+            continue
+        number = last_number[name] + 1
+        while f"{name} ({number})" in used:
+            number += 1
+        last_number[name] = number
+        label = f"{name} ({number})"
+        used.add(label)
+        labels.append(label)
+    return labels
 
 
 def _first_covering(flights, time, tolerance=1e-6):
