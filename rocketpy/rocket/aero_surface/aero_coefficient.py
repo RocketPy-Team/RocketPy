@@ -423,7 +423,7 @@ class AeroCoefficient:
         image = getattr(self.function, "_image", None)
         if self._constant is not None or domain is None or image is None:
             return
-        if len(np.unique(domain, axis=0)) != len(domain):
+        if domain.shape[1] > 1 and len(np.unique(domain, axis=0)) != len(domain):
             raise ValueError(
                 f"The table of {self.name} lists the same input values more "
                 "than once. Each point must appear a single time."

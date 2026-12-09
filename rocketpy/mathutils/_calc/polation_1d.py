@@ -116,7 +116,12 @@ class Linear1DPolation(PolationBase):
         self._x = np.asarray(x, dtype=float)
         self._y = np.asarray(y, dtype=float)
         self._n = self._x.size
-        self._slopes = np.diff(self._y) / np.diff(self._x)
+        # A point given twice is a jump: its segment has no width, so it gets
+        # a slope of zero instead of an undefined one
+        widths = np.diff(self._x)
+        self._slopes = np.divide(
+            np.diff(self._y), widths, out=np.zeros(widths.shape), where=widths != 0
+        )
         self._cum_int = None
 
     def _slopes_at(self, i):
