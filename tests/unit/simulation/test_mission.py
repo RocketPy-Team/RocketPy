@@ -3,6 +3,8 @@ import math
 import warnings
 
 import matplotlib.pyplot as plt
+from matplotlib.colors import to_hex
+from matplotlib.markers import MarkerStyle
 import numpy as np
 import pytest
 
@@ -10,6 +12,7 @@ from rocketpy import Environment, Event, Flight, GenericMotor
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
+from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.rocket.multistage import (
     Deployable,
     MultiStageRocket,
@@ -2738,3 +2741,35 @@ def test_a_time_shifted_motor_keeps_its_vacuum_thrust(reference_pressure):
         original_vacuum = motor.vacuum_thrust(1.0)
 
     assert shifted_vacuum == pytest.approx(original_vacuum)
+
+
+def test_events_that_flight_also_marks_look_the_same_in_mission_plots(
+    example_plain_env,
+):
+    # Rail departure, burnout, apogee and impact are drawn by Flight's own
+    # plots too, so Mission's plots use Flight's color and marker for them.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    mission.plot_trajectory_events(filename=None)
+
+    ax = plt.gcf().axes[0]
+    legend = {
+        text.get_text(): handle
+        for text, handle in zip(
+            ax.get_legend().get_texts(), ax.get_legend().legend_handles
+        )
+    }
+    plt.close("all")
+    flight_colors = _FlightPlots._RESERVED_COLORS
+    for event, flight_name, marker in (
+        ("rail_departure", "Out Of Rail", "o"),
+        ("burnout", "Burnout", "o"),
+        ("apogee", "Apogee", "o"),
+        ("impact", "Impact", "x"),
+    ):
+        handle = legend[event]
+        assert to_hex(handle.get_facecolor()[0]) == flight_colors[flight_name]
+        drawn = handle.get_paths()[0].vertices
+        expected = MarkerStyle(marker).get_path().vertices
+        assert np.allclose(drawn / abs(drawn).max(), expected / abs(expected).max())

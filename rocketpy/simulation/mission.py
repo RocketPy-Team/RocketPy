@@ -6,12 +6,14 @@ from copy import copy, deepcopy
 from typing import NamedTuple
 
 import matplotlib.pyplot as plt
+from matplotlib.markers import MarkerStyle
 import numpy as np
 
 from rocketpy.mathutils.function import Function
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
+from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.simulation.events.event import PRESETS, Event
@@ -19,34 +21,32 @@ from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
 from rocketpy.simulation.helpers.dynamics import PARACHUTE_DYNAMICS
 
-# Colors for plot_timeline()'s event markers, keyed by the event name's
-# prefix before ":" (or the whole name, for liftoff/rail_departure,
-# which carry no body name).
+# Colors and markers for the events in plot_timeline() and
+# plot_trajectory_events(), keyed by the event name's prefix before ":" (or
+# the whole name, for liftoff and rail_departure, which name no body). The
+# events Flight's own plots mark too take Flight's color and marker.
+_FLIGHT_EVENT_COLORS = _FlightPlots._RESERVED_COLORS
 _EVENT_COLORS = {
     "liftoff": "black",
-    "rail_departure": "gray",
+    "rail_departure": _FLIGHT_EVENT_COLORS["Out Of Rail"],
     "ignition": "green",
-    "burnout": "darkorange",
+    "burnout": _FLIGHT_EVENT_COLORS["Burnout"],
     "separation": "royalblue",
     "ejection": "magenta",
-    "apogee": "purple",
-    "impact": "red",
+    "apogee": _FLIGHT_EVENT_COLORS["Apogee"],
+    "impact": _FLIGHT_EVENT_COLORS["Impact"],
     "end": "dimgray",
 }
-
-# Marker shapes for plot_trajectory_events()'s 3D event points, same
-# keys as _EVENT_COLORS - distinct shape *and* color per event type
-# reads clearly even before the legend is checked.
 _EVENT_MARKERS = {
     "liftoff": "^",
-    "rail_departure": "^",
+    "rail_departure": "o",
     "ignition": ">",
-    "burnout": "s",
+    "burnout": "o",
     "separation": "D",
     "ejection": "v",
-    "apogee": "*",
-    "impact": "X",
-    "end": "o",
+    "apogee": "o",
+    "impact": "x",
+    "end": "s",
 }
 
 # Motor attributes that are Functions of the motor's own local time and
@@ -466,8 +466,9 @@ class Mission:
                 color=color,
                 marker=marker,
                 s=size,
-                edgecolor="black",
-                linewidth=0.5,
+                # Outline the filled markers; an "x" is all outline
+                edgecolor="black" if MarkerStyle(marker).is_filled() else None,
+                linewidth=0.5 if MarkerStyle(marker).is_filled() else 2.0,
                 zorder=10,
                 label=None if event_type in seen_event_types else event_type,
             )
