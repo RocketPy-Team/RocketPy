@@ -129,64 +129,27 @@ def test_deployable_stores_constructor_arguments():
         mass=4.5,
         inertia=(0.1, 0.1, 0.001),
         position=1.10,
-        radius=0.05,
     )
 
     assert deployable.name == "payload"
     assert deployable.mass == 4.5
     assert deployable.inertia == (0.1, 0.1, 0.001)
     assert deployable.position == 1.10
-    assert deployable.radius == 0.05
     assert deployable.free_rocket is None
     assert deployable.ejection is None
-    assert not deployable.surfaces
 
 
-def test_add_surface_raises_when_free_rocket_already_set(calisto_nose_cone):
-    deployable = Deployable(
-        name="payload",
-        mass=4.5,
-        inertia=(0.1, 0.1, 0.001),
-        position=1.10,
-        radius=0.05,
-        free_rocket=Rocket(
-            radius=0.05,
+def test_an_ejected_deployable_needs_a_free_rocket():
+    # Once ejected, a deployable flies as its free_rocket, so one that is
+    # ejected without it could not fly.
+    with pytest.raises(ValueError, match="payload.*free_rocket"):
+        Deployable(
+            name="payload",
             mass=4.5,
             inertia=(0.1, 0.1, 0.001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-    )
-
-    with pytest.raises(ValueError):
-        deployable.add_surface(calisto_nose_cone, position=0.5)
-
-
-def test_add_surface_raises_when_radius_not_set(calisto_nose_cone):
-    deployable = Deployable(
-        name="payload",
-        mass=4.5,
-        inertia=(0.1, 0.1, 0.001),
-        position=1.10,
-    )
-
-    with pytest.raises(ValueError):
-        deployable.add_surface(calisto_nose_cone, position=0.5)
-
-
-def test_add_surface_appends_surface_and_position(calisto_nose_cone):
-    deployable = Deployable(
-        name="payload",
-        mass=4.5,
-        inertia=(0.1, 0.1, 0.001),
-        position=1.10,
-        radius=0.05,
-    )
-
-    deployable.add_surface(calisto_nose_cone, position=0.5)
-
-    assert deployable.surfaces == [(calisto_nose_cone, 0.5)]
+            position=1.10,
+            ejection=at_time(5),
+        )
 
 
 def test_flight_rocket_returns_the_original_for_a_single_stage(calisto):
@@ -529,6 +492,17 @@ def test_vehicle_plots_all_draws_the_vehicle(calisto_robust):
     plt.close("all")
 
 
+def _payload_rocket(mass):
+    return Rocket(
+        radius=0.05,
+        mass=mass,
+        inertia=(0.1, 0.1, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+
+
 def test_vehicle_prints_every_stage_and_deployable(capsys):
     # The deployables are added after the vehicle is built, so the printed
     # summary must read the vehicle as it is now, not as it was built.
@@ -539,6 +513,7 @@ def test_vehicle_prints_every_stage_and_deployable(capsys):
         mass=1.0,
         inertia=(0.1, 0.1, 0.01),
         position=1.0,
+        free_rocket=_payload_rocket(mass=1.0),
         ejection=at_time(3.0, name="Payload release"),
     )
     vehicle.add_deployable(
@@ -1249,7 +1224,6 @@ def test_stage_and_deployable_positions_matches_hand_computed_values():
         inertia=(0.01, 0.01, 0.001),
         position=0.1,
         stage=sustainer,
-        radius=0.02,
     )
 
     stage_spans, deployable_positions = vehicle.plots._stage_and_deployable_positions(
@@ -1277,7 +1251,6 @@ def test_draw_runs_with_deployables_aboard(calisto_robust):
         mass=1.0,
         inertia=(0.01, 0.01, 0.001),
         position=0.5,
-        radius=0.02,
     )
 
     assert vehicle.draw(filename=None) is None

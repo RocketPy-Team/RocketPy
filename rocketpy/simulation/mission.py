@@ -240,13 +240,6 @@ class Mission:
                 "liftoff, so it cannot take an ignition Event or an "
                 "ignition_delay."
             )
-        for deployable in self.vehicle.deployables:
-            if deployable.ejection is not None and deployable.free_rocket is None:
-                raise NotImplementedError(
-                    "Deployable ejection currently requires free_rocket; "
-                    "building a free-flight Rocket from add_surface()-added "
-                    "surfaces is not yet implemented."
-                )
 
         self._warn_about_inexact_events()
 

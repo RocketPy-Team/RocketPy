@@ -26,8 +26,6 @@ class Deployable(SeparableBody):
     Deployable.position : float
         Position of its center of mass in the carrying stage's coordinate
         system, in meters.
-    Deployable.radius : float or None
-        Its largest radius, in meters, if given.
     Deployable.free_rocket : Rocket or None
         The Rocket it flies as after it is ejected.
     Deployable.ejection : Event or None
@@ -37,8 +35,6 @@ class Deployable(SeparableBody):
         ejected.
     Deployable.stage : Stage
         The stage that carries it, once it is part of a MultiStageRocket.
-    Deployable.surfaces : list
-        The surfaces added with :meth:`add_surface`.
     """
 
     def __init__(
@@ -47,7 +43,6 @@ class Deployable(SeparableBody):
         mass,
         inertia,
         position,
-        radius=None,
         free_rocket=None,
         ejection=None,
         separation_delta_v=0.0,
@@ -71,16 +66,12 @@ class Deployable(SeparableBody):
         position : float
             Position of the deployable's center of mass in the coordinate
             system of the stage that carries it, in meters.
-        radius : float, optional
-            The deployable's largest radius, in meters. Needed only with
-            :meth:`add_surface`. Default None.
         free_rocket : Rocket, PointMassRocket, optional
             How the deployable flies once ejected: a complete Rocket, with
             its own aerodynamic surfaces and parachutes. If it has a motor,
             as a kick stage does, the motor ignites at the ejection.
             Required for a deployable that is ejected; not needed for one
-            that is never released. Cannot be combined with
-            :meth:`add_surface`. Default None.
+            that is never released. Default None.
         ejection : Event, optional
             When the deployable is ejected. Use one of the ready-made
             Events, such as ``at_apogee()`` or ``at_altitude(3000)``, or any
@@ -121,42 +112,16 @@ class Deployable(SeparableBody):
         self.mass = mass
         self.inertia = inertia
         self.position = position
-        self.radius = radius
         self.free_rocket = free_rocket
         if ejection is not None and not isinstance(ejection, Event):
             raise TypeError(
                 f"Deployable '{name}': ejection must be a rocketpy Event or None, "
                 f"got {ejection!r}. For an ejection at apogee, use at_apogee()."
             )
+        if ejection is not None and free_rocket is None:
+            raise ValueError(
+                f"Deployable '{name}': it is ejected, so it needs a free_rocket "
+                "to fly as afterwards."
+            )
         self.ejection = ejection
         self.stage = stage
-        self.surfaces = []
-
-    def add_surface(self, surface, position):
-        """Add an aerodynamic surface for the deployable's flight after
-        ejection, as an alternative to giving a ``free_rocket``.
-
-        Mission cannot fly a deployable defined this way yet: it raises
-        NotImplementedError when one is ejected. Use ``free_rocket`` for
-        now.
-
-        Parameters
-        ----------
-        surface : AeroSurface
-            The aerodynamic surface to add.
-        position : float
-            Position of the surface in the deployable's own coordinate
-            system, in meters.
-
-        Returns
-        -------
-        None
-        """
-        if self.free_rocket is not None:
-            raise ValueError(
-                "add_surface is mutually exclusive with free_rocket; "
-                "a free_rocket was already provided for this deployable."
-            )
-        if self.radius is None:
-            raise ValueError("add_surface requires radius to be set on the deployable.")
-        self.surfaces.append((surface, position))

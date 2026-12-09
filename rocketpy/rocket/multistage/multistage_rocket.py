@@ -119,7 +119,6 @@ class MultiStageRocket:
         mass,
         inertia,
         position,
-        radius=None,
         stage=None,
         free_rocket=None,
         ejection=None,
@@ -140,8 +139,6 @@ class MultiStageRocket:
         position : float
             Position of its center of mass in the coordinate system of the
             stage that carries it, in meters.
-        radius : float, optional
-            Its largest radius, in meters. Default None.
         stage : str or Stage, optional
             The stage that carries it, by name or as the Stage itself.
             Default None: the top stage.
@@ -164,7 +161,6 @@ class MultiStageRocket:
                 mass=mass,
                 inertia=inertia,
                 position=position,
-                radius=radius,
                 free_rocket=free_rocket,
                 ejection=ejection,
                 separation_delta_v=separation_delta_v,
