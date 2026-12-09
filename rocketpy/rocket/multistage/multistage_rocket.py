@@ -1,15 +1,11 @@
 """The launch vehicle that stacks stages and carries deployables."""
 
-import os
-from copy import deepcopy
-
-import matplotlib.pyplot as plt
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
-from rocketpy.plots.plot_helpers import show_or_save_plot
-from rocketpy.plots.rocket_plots import _default_vis_args
+from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
+from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
 from rocketpy.rocket.aero_surface.fins.fins import Fins
 from rocketpy.rocket.aero_surface.nose_cone import NoseCone
 from rocketpy.rocket.aero_surface.tail import Tail
@@ -47,6 +43,15 @@ class MultiStageRocket:
         Axial adapter/overlap length between consecutive stages, in
         meters, len(stages) - 1 entries. Default zeros.
     name : str
+
+    Attributes
+    ----------
+    plots : _MultiStageRocketPlots
+        The vehicle's plots, e.g. ``vehicle.plots.draw()``; see
+        :class:`rocketpy.plots.multistage_rocket_plots._MultiStageRocketPlots`.
+    prints : _MultiStageRocketPrints
+        The vehicle's printed summaries, e.g. ``vehicle.prints.all()``; see
+        :class:`rocketpy.prints.multistage_rocket_prints._MultiStageRocketPrints`.
     """
 
     def __init__(
@@ -70,6 +75,8 @@ class MultiStageRocket:
         self.stack_power_on_drag = stack_power_on_drag
         self.interstage_lengths = interstage_lengths
         self.name = name
+        self.plots = _MultiStageRocketPlots(self)
+        self.prints = _MultiStageRocketPrints(self)
         for deployable in deployables or []:
             self._add_deployable(deployable)
 
@@ -534,250 +541,52 @@ class MultiStageRocket:
             combined = scaled if combined is None else combined + scaled
         return combined
 
-    def _stage_and_deployable_positions(self, stages, deployables):
-        """(name, bottom, top) per stage and (name, position) per
-        deployable, in stack coordinates - i.e. each stage's own extent
-        (see :meth:`_stage_extent`) and each deployable's own position,
-        both shifted by their stacking offset (0.0 unless
-        interstage_lengths is set). Used to annotate :meth:`draw`.
-
-        A stage whose extent can't be derived (no aerodynamic surfaces
-        and no explicit length=...) is silently omitted rather than
-        raising - this is cosmetic labeling, not the physics composition
-        flight_rocket() does (where the same situation does raise, since
-        silently guessing there would produce wrong mass/CoM).
-        """
-        stage_spans = []
-        for stage in stages:
-            offset = self._stack_position_of(stage)
-            try:
-                bottom, top = self._stage_extent(stage)
-            except ValueError:
-                continue
-            stage_spans.append((stage.name, bottom + offset, top + offset))
-        deployable_positions = [
-            (deployable.name, deployable.position + self._deployable_offset(deployable))
-            for deployable in deployables
-        ]
-        return stage_spans, deployable_positions
-
-    def _draw_other_stages_motors(self, ax, vis_args):
-        """Draw every stage past the bottom (currently-firing) one's own
-        motor onto ``ax``, at its own stacking-offset-adjusted position.
-
-        flight_rocket() can only attach ONE motor to the composed stack
-        Rocket - a Rocket carries a single active motor, so
-        ``stack.plots.draw()`` only ever renders the bottom stage's own
-        motor, even though every other stage is carrying its own real,
-        physical motor as inert cargo. Reuses
-        :meth:`~rocketpy.plots.rocket_plots._RocketPlots.draw_motor`
-        (the same per-motor-type patch generation ``draw()`` itself
-        uses) on a shifted copy of each stage's own rocket, then
-        refreshes the legend so each motor's repeated labels ("Grains
-        Center of Mass", "Nozzle", ...) collapse to one entry instead of
-        one row per stage.
-        """
-        if not self.stages[1:]:
-            return
-        for stage in self.stages[1:]:
-            offset = self._stack_position_of(stage)
-            shifted_rocket = deepcopy(stage.rocket)
-            shifted_rocket.motor_position += offset
-            shifted_rocket.plots.draw_motor(ax, vis_args)
-
-        handles, labels = ax.get_legend_handles_labels()
-        seen = set()
-        unique = [
-            (handle, label)
-            for handle, label in zip(handles, labels)
-            if label not in seen and not seen.add(label)
-        ]
-        ax.legend(*zip(*unique), bbox_to_anchor=(1.05, 1), loc="upper left")
-
-    def _draw_body_gap(self, stage, ax, vis_args):
-        """Fill ``stage``'s undrawn body gap (see
-        :meth:`_undrawn_body_gap`) with a plain tube outline at the
-        stage's own radius, so its shaded span isn't left looking like
-        bare empty space next to whatever surface (nose, fins, tail,
-        ...) only marks one end of it.
-        """
-        gap = self._undrawn_body_gap(stage)
-        if gap is None:
-            return
-        offset = self._stack_position_of(stage)
-        bottom, top = gap[0] + offset, gap[1] + offset
-        radius = stage.rocket.radius
-        ax.plot(
-            [bottom, top],
-            [radius, radius],
-            color=vis_args["body"],
-            linewidth=vis_args["line_width"],
-        )
-        ax.plot(
-            [bottom, top],
-            [-radius, -radius],
-            color=vis_args["body"],
-            linewidth=vis_args["line_width"],
-        )
-
-    def _draw_stage_spans(self, stage_spans, ax, stack_radius, vis_args):
-        """Shade, outline and label every stage's own span, filling in
-        each stage's undrawn body gap (see :meth:`_draw_body_gap`).
-        """
-        stages_by_name = {stage.name: stage for stage in self.stages}
-        colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
-        # Data coordinates (not points-offset from a y=0 marker) so the
-        # label's vertical position is predictable regardless of the
-        # axes' aspect ratio - see _draw_deployable_markers for the
-        # matching deployable-label placement below it.
-        stage_label_y = stack_radius * 3.2
-        for index, (name, bottom, top) in enumerate(stage_spans):
-            color = colors[index % len(colors)]
-            ax.axvspan(bottom, top, color=color, alpha=0.08)
-            ax.axvline(bottom, color=color, linestyle="--", linewidth=1.0)
-            ax.axvline(top, color=color, linestyle="--", linewidth=1.0)
-            ax.text(
-                (bottom + top) / 2,
-                stage_label_y,
-                name,
-                ha="center",
-                va="bottom",
-                color=color,
-                fontsize=8,
-            )
-            self._draw_body_gap(stages_by_name[name], ax, vis_args)
-
-    @staticmethod
-    def _remove_cross_stage_tube_lines(stage_spans, ax):
-        """Remove any straight tube segment ``Rocket.plots.draw()``'s
-        own ``_draw_tubes`` drew connecting across a stage boundary.
-
-        ``_draw_tubes`` connects whichever surfaces end up adjacent
-        once every stage's surfaces are merged into the composed stack
-        and sorted by position - it has no notion of "stage". When one
-        stage has no nose of its own (relying on the stage above for
-        one) or no aft-marker of its own (relying on the stage below),
-        it draws one straight tube connecting directly across the
-        interstage gap, at one of the two stages' own - mismatched -
-        radius, making the two stages look like the same body
-        underneath their own shading. Each stage's own undrawn portion
-        is still shown correctly, via :meth:`_draw_body_gap`, which
-        never crosses a boundary and so is never removed here.
-        """
-        if len(stage_spans) < 2:
-            return
-        # Spans run (aft end, nose end), which in a nose_to_tail rocket
-        # runs toward smaller coordinates: order each one low to high.
-        intervals = sorted(sorted((bottom, top)) for _, bottom, top in stage_spans)
-        boundaries = [
-            (intervals[i][1] + intervals[i + 1][0]) / 2
-            for i in range(len(intervals) - 1)
-        ]
-        for line in list(ax.lines):
-            xdata = line.get_xdata()
-            if len(xdata) != 2:
-                continue
-            x0, x1 = sorted(xdata)
-            if any(x0 < boundary < x1 for boundary in boundaries):
-                line.remove()
-
-    @staticmethod
-    def _draw_deployable_markers(deployable_positions, ax, stack_radius):
-        deployable_label_y = -stack_radius * 3.2
-        for name, position in deployable_positions:
-            ax.scatter([position], [0], marker="^", color="purple", zorder=11)
-            ax.text(
-                position,
-                deployable_label_y,
-                name,
-                ha="center",
-                va="top",
-                color="purple",
-                fontsize=8,
-            )
-
     def draw(self, vis_args=None, plane=None, *, filename=None):
-        """Draw the stacked vehicle: every stage's aerodynamic surfaces,
-        combined exactly as flight_rocket() would compose them for a
-        flight with every stage and deployable attached, with each
-        stage's own span and each deployable's own position marked and
-        labeled on top of the rocket's silhouette.
+        """Draws the stacked vehicle in a matplotlib figure: every stage's
+        aerodynamic surfaces and motor, with each stage's span and each
+        deployable's position marked and labeled. At least one stage must
+        have an aerodynamic surface.
 
-        Accepts the same ``vis_args``, ``plane`` and ``filename`` as
-        :meth:`Rocket.plots.draw <rocketpy.plots.rocket_plots._RocketPlots.draw>`:
-        ``plane`` is ``"xz"`` (or ``"yaw"``), ``"yz"`` (or ``"pitch"``) or
-        ``None``, which draws ``"xz"`` for an axisymmetric stack and both
-        planes, one figure each, otherwise. At least one stage must have an
-        aerodynamic surface.
+        Parameters
+        ----------
+        vis_args : dict, optional
+            Determines the visual aspects when drawing the vehicle, with the
+            same keys as :meth:`rocketpy.Rocket.draw`. If None, the defaults
+            of ``Rocket.draw`` are used.
+        plane : str, optional
+            Plane of the vehicle's own axes in which it is drawn: ``"xz"``,
+            also accepted as ``"yaw"``, or ``"yz"``, also accepted as
+            ``"pitch"``. By default (``None``) the vehicle is drawn in the
+            ``"xz"`` plane, and a vehicle that does not look the same in both
+            planes is drawn in both, one figure each.
+        filename : str | None, optional
+            The path the plot should be saved to. By default None, in which
+            case the plot is shown instead of saved. When both planes are
+            drawn, each is saved to its own file, with ``_xz`` and ``_yz``
+            added before the file ending.
         """
-        plane = {"pitch": "yz", "yaw": "xz"}.get(plane, plane)
-        if plane not in (None, "xz", "yz"):
-            raise ValueError(
-                "The plane must be 'xz' (or 'yaw') or 'yz' (or 'pitch'), "
-                f"got {plane!r}."
-            )
-        stack = self.flight_rocket(
-            active_stages=tuple(self.stages),
-            carried_deployables=tuple(self.deployables),
-        )
-        if not stack.aerodynamic_surfaces:
-            raise ValueError(
-                "At least one stage must have an aerodynamic surface to be drawn."
-            )
-        if vis_args is None:
-            vis_args = _default_vis_args()
+        self.plots.draw(vis_args, plane, filename=filename)
 
-        if plane is not None:
-            planes = [plane]
-        elif stack.is_axisymmetric:
-            planes = ["xz"]
-        else:
-            planes = ["xz", "yz"]
+    def info(self):
+        """Prints out a summary of the data available about the
+        MultiStageRocket.
 
-        stage_spans, deployable_positions = self._stage_and_deployable_positions(
-            self.stages, self.deployables
-        )
-        for draw_plane in planes:
-            _, ax = plt.subplots(figsize=(8, 6), facecolor=vis_args["background"])
-            stack.plots._draw_on_plane(ax, vis_args, draw_plane)
-            self._annotate_stack(ax, stack, vis_args, stage_spans, deployable_positions)
-            plt.tight_layout()
-            show_or_save_plot(_plane_filename(filename, draw_plane, planes))
+        Returns
+        -------
+        None
+        """
+        self.prints.all()
 
-    def _annotate_stack(self, ax, stack, vis_args, stage_spans, deployable_positions):
-        """Add what the composed Rocket's own drawing cannot show: the
-        inert upper-stage motors, each stage's span and each deployable's
-        position."""
-        self._draw_other_stages_motors(ax, vis_args)
-        self._remove_cross_stage_tube_lines(stage_spans, ax)
-        self._draw_stage_spans(stage_spans, ax, stack.radius, vis_args)
-        self._draw_deployable_markers(deployable_positions, ax, stack.radius)
+    def all_info(self):
+        """Prints out all data and graphs available about the
+        MultiStageRocket.
 
-        # The stage/deployable labels above are centered on their own
-        # point and can extend past whatever xlim the underlying
-        # Rocket drawing auto-computed from the drawn geometry alone
-        # (text extents aren't included in that autoscale) - widen it so
-        # labels near either end aren't clipped by the axes edge.
-        annotated_x = [
-            bound for _, bottom, top in stage_spans for bound in (bottom, top)
-        ]
-        annotated_x += [position for _, position in deployable_positions]
-        if annotated_x:
-            xmin, xmax = ax.get_xlim()
-            annotated_x += [xmin, xmax]
-            xmin, xmax = min(annotated_x), max(annotated_x)
-            margin = 0.12 * (xmax - xmin)
-            ax.set_xlim(xmin - margin, xmax + margin)
-
-
-def _plane_filename(filename, plane, planes):
-    """``filename`` with ``_<plane>`` inserted before its extension when
-    more than one plane is drawn, so each figure is saved to its own file
-    (the same naming as Rocket.plots.draw())."""
-    if filename is None or len(planes) == 1:
-        return filename
-    root, ext = os.path.splitext(filename)
-    return f"{root}_{plane}{ext}"
+        Returns
+        -------
+        None
+        """
+        self.info()
+        self.plots.all()
 
 
 def _inert_stages(active_stages, unlit):

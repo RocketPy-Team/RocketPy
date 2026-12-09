@@ -7,6 +7,7 @@ import pytest
 
 from rocketpy import NoseCone, SolidMotor
 from rocketpy.motors.point_mass_motor import PointMassMotor
+from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.rocket.multistage import (
     Deployable,
     MultiStageRocket,
@@ -504,6 +505,70 @@ def test_draw_saves_a_single_file_for_an_axisymmetric_stack(calisto_robust, tmp_
     vehicle.draw(filename=str(filename))
 
     assert [path.name for path in tmp_path.iterdir()] == ["stack.png"]
+
+
+def test_vehicle_draw_is_a_shortcut_for_its_plots_draw(calisto_robust, tmp_path):
+    # vehicle.draw() is kept as Rocket.draw() is: the same drawing as
+    # vehicle.plots.draw(), pixel for pixel.
+    vehicle = MultiStageRocket(stages=[Stage(name="only", rocket=calisto_robust)])
+
+    vehicle.draw(filename=str(tmp_path / "shortcut.png"))
+    vehicle.plots.draw(filename=str(tmp_path / "plots.png"))
+
+    shortcut = (tmp_path / "shortcut.png").read_bytes()
+    assert shortcut == (tmp_path / "plots.png").read_bytes()
+
+
+def test_vehicle_plots_all_draws_the_vehicle(calisto_robust):
+    vehicle = MultiStageRocket(stages=[Stage(name="only", rocket=calisto_robust)])
+    plt.close("all")
+
+    assert vehicle.plots.all() is None
+
+    assert len(plt.get_fignums()) == 1
+    plt.close("all")
+
+
+def test_vehicle_prints_every_stage_and_deployable(capsys):
+    # The deployables are added after the vehicle is built, so the printed
+    # summary must read the vehicle as it is now, not as it was built.
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        "payload",
+        mass=1.0,
+        inertia=(0.1, 0.1, 0.01),
+        position=1.0,
+        ejection=at_time(3.0, name="Payload release"),
+    )
+    vehicle.add_deployable(
+        "ballast", mass=2.0, inertia=(0.1, 0.1, 0.01), position=0.5, stage="booster"
+    )
+
+    vehicle.prints.all()
+
+    output = capsys.readouterr().out
+    for stage in (booster, sustainer):
+        assert (
+            f"{stage.name}: dry mass {stage.rocket.dry_mass:.3f} kg | burn out at "
+            f"{stage.rocket.motor.burn_out_time:.3f} s"
+        ) in output
+    assert output.index("booster:") < output.index("sustainer:")
+    assert (
+        "payload: mass 1.000 kg | carried by sustainer | ejected by 'Payload release'"
+    ) in output
+    assert "ballast: mass 2.000 kg | carried by booster | never released" in output
+
+
+def test_vehicle_info_prints_its_summary(capsys):
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.prints.all()
+    summary = capsys.readouterr().out
+
+    vehicle.info()
+
+    assert capsys.readouterr().out == summary
 
 
 def test_axial_extent_matches_hand_computed_bounds(calisto_robust):
@@ -1022,7 +1087,7 @@ def test_draw_does_not_connect_a_tube_across_a_stage_boundary():
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle._stage_and_deployable_positions(
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
         vehicle.stages, vehicle.deployables
     )
     assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
@@ -1076,7 +1141,7 @@ def test_draw_generalizes_to_three_stages():
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle._stage_and_deployable_positions(
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
         vehicle.stages, vehicle.deployables
     )
     assert [name for name, _, _ in stage_spans] == ["bottom", "middle", "top"]
@@ -1143,7 +1208,7 @@ def test_draw_generalizes_to_five_stages():
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle._stage_and_deployable_positions(
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
         vehicle.stages, vehicle.deployables
     )
     assert [name for name, _, _ in stage_spans] == [
@@ -1187,7 +1252,7 @@ def test_stage_and_deployable_positions_matches_hand_computed_values():
         radius=0.02,
     )
 
-    stage_spans, deployable_positions = vehicle._stage_and_deployable_positions(
+    stage_spans, deployable_positions = vehicle.plots._stage_and_deployable_positions(
         vehicle.stages, vehicle.deployables
     )
 
@@ -1271,7 +1336,7 @@ def test_middle_stage_with_full_surfaces_renders_correctly():
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle._stage_and_deployable_positions(
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
         vehicle.stages, vehicle.deployables
     )
     assert [name for name, _, _ in stage_spans] == ["bottom", "middle", "top"]
@@ -1337,7 +1402,7 @@ def test_middle_stage_with_partial_surfaces_at_both_boundaries():
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle._stage_and_deployable_positions(
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
         vehicle.stages, vehicle.deployables
     )
     assert [name for name, _, _ in stage_spans] == ["bottom", "middle", "top"]
@@ -1543,7 +1608,7 @@ def test_cross_stage_tube_removal_finds_the_boundary_in_either_orientation(sign)
     booster_tube = ax.plot([sign * 0.1, sign * 1.9], [0.05, 0.05])[0]
     cross_tube = ax.plot([sign * 1.95, sign * 2.3], [0.05, 0.05])[0]
 
-    MultiStageRocket._remove_cross_stage_tube_lines(spans, ax)
+    _MultiStageRocketPlots._remove_cross_stage_tube_lines(spans, ax)
 
     assert booster_tube in ax.lines
     assert cross_tube not in ax.lines

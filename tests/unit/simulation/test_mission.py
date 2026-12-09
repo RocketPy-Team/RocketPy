@@ -13,6 +13,7 @@ from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.compare.compare_flights import CompareFlights
 from rocketpy.plots.flight_plots import _FlightPlots
+from rocketpy.plots.mission_plots import _distinct_labels
 from rocketpy.rocket.multistage import (
     Deployable,
     MultiStageRocket,
@@ -23,7 +24,7 @@ from rocketpy.rocket.multistage import (
     at_time,
 )
 from rocketpy.rocket.rocket import Rocket
-from rocketpy.simulation.mission import Mission, _distinct_labels
+from rocketpy.simulation.mission import Mission
 
 
 def _two_stage_vehicle(
@@ -862,20 +863,20 @@ def test_trajectories_3d_plots_every_flight_of_the_mission(example_plain_env):
         max_time=5,
     )
 
-    assert mission.trajectories_3d(filename=None) is None
+    assert mission.plots.trajectories_3d(filename=None) is None
 
 
 def test_both_trajectory_plots_share_a_view_and_name_every_flight(
     example_plain_env,
 ):
-    # trajectories_3d and plot_trajectory_events draw the same flights, so
+    # trajectories_3d and trajectory_events draw the same flights, so
     # they look from the same angle, and each has a legend that tells every
     # flight apart: the sustainer's unlit coast and its burn share a name.
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
     views, labels = [], []
-    for plot in (mission.trajectories_3d, mission.plot_trajectory_events):
+    for plot in (mission.plots.trajectories_3d, mission.plots.trajectory_events):
         plot(filename=None)
         ax = plt.gcf().axes[0]
         views.append((ax.elev, ax.azim))
@@ -899,7 +900,7 @@ def test_both_trajectory_plots_measure_height_above_the_launch_site():
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), environment)
     apogee = max(flight.apogee for flight in mission.all_flights) - 1400
 
-    for plot in (mission.trajectories_3d, mission.plot_trajectory_events):
+    for plot in (mission.plots.trajectories_3d, mission.plots.trajectory_events):
         plot(filename=None)
         ax = plt.gcf().axes[0]
         low, high = ax.get_zlim()
@@ -911,14 +912,14 @@ def test_both_trajectory_plots_measure_height_above_the_launch_site():
         plt.close("all")
 
 
-def test_plot_timeline_measures_height_above_the_launch_site():
+def test_timeline_plot_measures_height_above_the_launch_site():
     # Like every Flight height plot, the timeline plots altitude above
     # ground level: from a pad 1400 m above sea level the curves start at 0.
     environment = Environment(elevation=1400)
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), environment)
 
-    mission.plot_timeline(filename=None)
+    mission.plots.timeline(filename=None)
 
     ax = plt.gcf().axes[0]
     for line in ax.get_lines():
@@ -933,7 +934,7 @@ def test_trajectories_3d_can_leave_the_legend_out(example_plain_env):
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
-    mission.trajectories_3d(legend=False, filename=None)
+    mission.plots.trajectories_3d(legend=False, filename=None)
 
     assert plt.gcf().axes[0].get_legend() is None
     plt.close("all")
@@ -965,7 +966,69 @@ def test_positions_wraps_all_flights_through_compare_flights(example_plain_env):
         max_time=5,
     )
 
-    assert mission.positions(filename=None) is None
+    assert mission.plots.positions(filename=None) is None
+
+
+def test_mission_prints_every_timeline_event_and_one_line_per_flight(
+    example_plain_env, capsys
+):
+    # The printed summary is the quick way to read a mission: it must list
+    # every event of the timeline and every Flight that ran, so that none is
+    # silently left out.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    mission.prints.all()
+
+    output = capsys.readouterr().out
+    for time, name in mission.timeline:
+        assert f"{time:9.3f} s | {name}" in output
+    flight_lines = [line for line in output.splitlines() if " s to " in line]
+    assert len(flight_lines) == len(mission.all_flights)
+    for line, flight in zip(flight_lines, mission.all_flights):
+        start = flight.solution[0][0]
+        assert line.startswith(
+            f"{flight.name}: {start:.3f} s to {flight.t_final:.3f} s | "
+        )
+    # The stack separates while still climbing; the sustainer peaks later.
+    assert flight_lines[0].endswith("no apogee")
+    assert any("(AGL)" in line for line in flight_lines)
+
+
+def test_mission_info_prints_the_summary_and_all_info_adds_every_plot(
+    example_plain_env, capsys
+):
+    # info() and all_info() follow Flight's: info() prints, all_info() also
+    # draws each of the mission's four plots.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    mission.prints.all()
+    summary = capsys.readouterr().out
+
+    mission.info()
+    assert capsys.readouterr().out == summary
+
+    plt.close("all")
+    mission.all_info()
+    assert capsys.readouterr().out.startswith(summary)
+    assert len(plt.get_fignums()) == 4
+    plt.close("all")
+
+
+def test_mission_plots_all_draws_every_plot(example_plain_env):
+    # all() is the one call that shows a whole mission: each of its plots.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    plt.close("all")
+
+    assert mission.plots.all() is None
+
+    titles = [plt.figure(number).axes[0].get_title() for number in plt.get_fignums()]
+    assert "Mission: Trajectories" in titles
+    assert "Mission: Flight Profile" in titles
+    assert "Mission: Trajectory with Events" in titles
+    assert len(titles) == 4
+    plt.close("all")
 
 
 def test_flight_names_distinguish_each_body_and_phase(example_plain_env):
@@ -1503,13 +1566,13 @@ def test_deployable_with_powered_free_rocket(example_plain_env):
         assert all(math.isfinite(v) for v in state)
 
 
-def test_plot_timeline_marks_every_event_and_plots_every_flight(example_plain_env):
+def test_timeline_plot_marks_every_event_and_plots_every_flight(example_plain_env):
     # A "mission profile" chart: altitude vs time for every flight, with
     # every timeline event (ignition, burnout, separation, ejection,
     # apogee, impact, ...) marked at its own time - useful today from
     # Mission's own deterministic timeline, and designed to keep working
     # unchanged if that timeline is ever built from real Event objects
-    # instead (upstream PR #968) - plot_timeline() only ever reads
+    # instead (upstream PR #968) - mission.plots.timeline() only ever reads
     # mission.timeline's (time, name) tuples, never how they got there.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
@@ -1523,7 +1586,7 @@ def test_plot_timeline_marks_every_event_and_plots_every_flight(example_plain_en
         max_time=5,
     )
 
-    assert mission.plot_timeline(filename=None) is None
+    assert mission.plots.timeline(filename=None) is None
     ax = plt.gca()
 
     # One vertical marker line (2-point, x0==x1) per timeline event.
@@ -1539,7 +1602,7 @@ def test_plot_timeline_marks_every_event_and_plots_every_flight(example_plain_en
     assert len(trajectory_lines) == len(mission.all_flights)
 
 
-def test_plot_timeline_runs_for_the_degenerate_single_flight_case(
+def test_timeline_plot_runs_for_the_degenerate_single_flight_case(
     calisto, example_plain_env
 ):
     mission = Mission(
@@ -1550,7 +1613,7 @@ def test_plot_timeline_runs_for_the_degenerate_single_flight_case(
         heading=0,
     )
 
-    assert mission.plot_timeline(filename=None) is None
+    assert mission.plots.timeline(filename=None) is None
 
 
 def test_mission_timeline_omits_apogee_for_a_flight_truncated_before_reaching_it(
@@ -1613,23 +1676,29 @@ def test_flight_covering_time_finds_the_right_flight(example_plain_env):
         all_flights[2],
     )
 
-    assert mission._flight_covering_time(0.0) is stack_flight
-    assert mission._flight_covering_time(0.75) is stack_flight
+    assert mission.plots._flight_covering_time(0.0) is stack_flight
+    assert mission.plots._flight_covering_time(0.75) is stack_flight
     # at the exact separation instant, either the ending stack flight or
     # the just-starting child is an equally correct answer (position is
     # continuous across the handoff) - only assert it resolves to ONE
     # of the two plausible flights, not a specific one.
-    assert mission._flight_covering_time(1.5) in (
+    assert mission.plots._flight_covering_time(1.5) in (
         stack_flight,
         booster_flight,
         sustainer_flight,
     )
-    assert mission._flight_covering_time(booster_flight.apogee_time) is booster_flight
-    assert mission._flight_covering_time(sustainer_flight.t_final) is sustainer_flight
-    assert mission._flight_covering_time(1000.0) is None
+    assert (
+        mission.plots._flight_covering_time(booster_flight.apogee_time)
+        is booster_flight
+    )
+    assert (
+        mission.plots._flight_covering_time(sustainer_flight.t_final)
+        is sustainer_flight
+    )
+    assert mission.plots._flight_covering_time(1000.0) is None
 
 
-def test_plot_trajectory_events_marks_each_event_on_the_body_it_names(
+def test_trajectory_events_plot_marks_each_event_on_the_body_it_names(
     example_plain_env,
 ):
     # After the split, the booster and the sustainer fly at the same
@@ -1644,7 +1713,7 @@ def test_plot_trajectory_events_marks_each_event_on_the_body_it_names(
         heading=30,
         max_time=10,
     )
-    mission.plot_trajectory_events(filename=None)
+    mission.plots.trajectory_events(filename=None)
     ax = plt.gcf().axes[0]
     plotted = [
         np.array(point, dtype=float)
@@ -1718,15 +1787,15 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
     apogees = [(t, n) for t, n in mission.timeline if n == "apogee:carrier+p"]
     assert len(apogees) == 2
     for time, name in apogees:
-        drawn_on = mission._flight_of_event(time, name)
+        drawn_on = mission.plots._flight_of_event(time, name)
         assert drawn_on.apogee_time == pytest.approx(time)
 
 
-def test_plot_trajectory_events_marks_every_resolvable_event(example_plain_env):
+def test_trajectory_events_plot_marks_every_resolvable_event(example_plain_env):
     # 3D trajectory with every timeline event as a colored, labeled-by-
     # legend POINT (not a line - a line has no natural per-instant
     # meaning in 3D the way a vertical line does on an altitude-vs-time
-    # axis). Reads mission.timeline the same way plot_timeline() does -
+    # axis). Reads mission.timeline the same way mission.plots.timeline() does -
     # forward compatible with a future Event-object-backed timeline for
     # the same reason.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
@@ -1741,13 +1810,13 @@ def test_plot_trajectory_events_marks_every_resolvable_event(example_plain_env):
         max_time=10,
     )
 
-    assert mission.plot_trajectory_events(filename=None) is None
+    assert mission.plots.trajectory_events(filename=None) is None
     ax = plt.gcf().axes[0]
 
     resolvable = [
         (t, name)
         for t, name in mission.timeline
-        if mission._flight_covering_time(t) is not None
+        if mission.plots._flight_covering_time(t) is not None
     ]
     assert len(resolvable) == len(mission.timeline)  # every event resolves
 
@@ -1760,7 +1829,7 @@ def test_plot_trajectory_events_marks_every_resolvable_event(example_plain_env):
     assert total_points == len(mission.timeline)
 
 
-def test_plot_trajectory_events_runs_for_the_degenerate_single_flight_case(
+def test_trajectory_events_plot_runs_for_the_degenerate_single_flight_case(
     calisto, example_plain_env
 ):
     mission = Mission(
@@ -1771,7 +1840,7 @@ def test_plot_trajectory_events_runs_for_the_degenerate_single_flight_case(
         heading=0,
     )
 
-    assert mission.plot_trajectory_events(filename=None) is None
+    assert mission.plots.trajectory_events(filename=None) is None
 
 
 def test_stage_separates_when_its_event_fires(example_plain_env):
@@ -2142,18 +2211,18 @@ def test_a_deployable_that_is_never_released_needs_no_free_rocket(
     assert any(name == "impact:carrier" for _, name in mission.timeline)
 
 
-def test_plot_timeline_names_every_flight_apart(example_plain_env):
+def test_timeline_plot_names_every_flight_apart(example_plain_env):
     # The sustainer's unlit coast and its burn share a name; the timeline's
     # legend tells them apart the way both 3D trajectory plots do.
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
-    mission.plot_timeline(filename=None)
+    mission.plots.timeline(filename=None)
 
     labels = [text.get_text() for text in plt.gca().get_legend().get_texts()]
     plt.close("all")
     flights = labels[: len(mission.all_flights)]
-    assert flights == mission._flight_labels()
+    assert flights == mission.plots._flight_labels()
     assert "sustainer (coasting)" in flights
 
 
@@ -2631,9 +2700,9 @@ def test_a_flight_ending_on_a_repeated_row_still_plots(example_plain_env, monkey
 
     times = np.asarray(mission.flights["booster"][-1].solution)[:, 0]
     assert np.all(np.diff(times) > 0)
-    assert mission.positions(filename=None) is None
-    assert mission.trajectories_3d(filename=None) is None
-    assert mission.plot_trajectory_events(filename=None) is None
+    assert mission.plots.positions(filename=None) is None
+    assert mission.plots.trajectories_3d(filename=None) is None
+    assert mission.plots.trajectory_events(filename=None) is None
 
 
 def test_a_separation_while_on_the_rail_raises(example_plain_env):
@@ -2751,7 +2820,7 @@ def test_events_that_flight_also_marks_look_the_same_in_mission_plots(
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
-    mission.plot_trajectory_events(filename=None)
+    mission.plots.trajectory_events(filename=None)
 
     ax = plt.gcf().axes[0]
     legend = {

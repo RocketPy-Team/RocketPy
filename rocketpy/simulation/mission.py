@@ -1,53 +1,21 @@
 """Mission – orchestrates one Flight per vehicle configuration."""
 
 import warnings
-from collections import Counter
 from copy import copy, deepcopy
 from typing import NamedTuple
 
-import matplotlib.pyplot as plt
-from matplotlib.markers import MarkerStyle
 import numpy as np
 
 from rocketpy.mathutils.function import Function
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.motors.empty_motor import EmptyMotor
-from rocketpy.plots.compare.compare_flights import CompareFlights
-from rocketpy.plots.flight_plots import _FlightPlots
-from rocketpy.plots.plot_helpers import show_or_save_plot
+from rocketpy.plots.mission_plots import _MissionPlots
+from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
 from rocketpy.simulation.helpers.dynamics import PARACHUTE_DYNAMICS
-
-# Colors and markers for the events in plot_timeline() and
-# plot_trajectory_events(), keyed by the event name's prefix before ":" (or
-# the whole name, for liftoff and rail_departure, which name no body). The
-# events Flight's own plots mark too take Flight's color and marker.
-_FLIGHT_EVENT_COLORS = _FlightPlots._RESERVED_COLORS
-_EVENT_COLORS = {
-    "liftoff": "black",
-    "rail_departure": _FLIGHT_EVENT_COLORS["Out Of Rail"],
-    "ignition": "green",
-    "burnout": _FLIGHT_EVENT_COLORS["Burnout"],
-    "separation": "royalblue",
-    "ejection": "magenta",
-    "apogee": _FLIGHT_EVENT_COLORS["Apogee"],
-    "impact": _FLIGHT_EVENT_COLORS["Impact"],
-    "end": "dimgray",
-}
-_EVENT_MARKERS = {
-    "liftoff": "^",
-    "rail_departure": "o",
-    "ignition": ">",
-    "burnout": "o",
-    "separation": "D",
-    "ejection": "v",
-    "apogee": "o",
-    "impact": "x",
-    "end": "s",
-}
 
 # Motor attributes that are Functions of the motor's own local time and
 # must be re-anchored when a stage ignites later than its own local t=0.
@@ -148,6 +116,12 @@ class Mission:
         (time, event_name, event) for every split a staging Event caused,
         sorted by time. ``event`` is the user's own Event, as given to the
         Stage or Deployable, and ``event_name`` matches the timeline's.
+    plots : _MissionPlots
+        The mission's plots, e.g. ``mission.plots.timeline()``; see
+        :class:`rocketpy.plots.mission_plots._MissionPlots`.
+    prints : _MissionPrints
+        The mission's printed summaries, e.g. ``mission.prints.timeline()``;
+        see :class:`rocketpy.prints.mission_prints._MissionPrints`.
     """
 
     def __init__(
@@ -189,6 +163,9 @@ class Mission:
         self._recorded_motor_events = set()
         self._simulate()
 
+        self.plots = _MissionPlots(self)
+        self.prints = _MissionPrints(self)
+
     @property
     def all_flights(self):
         """Every Flight object, in execution order, each appearing once
@@ -196,286 +173,19 @@ class Mission:
         repeated). Feeds this mission's plots, and is also usable
         directly with any
         :class:`~rocketpy.plots.compare.compare_flights.CompareFlights`
-        plot :meth:`positions` doesn't wrap, e.g.
+        plot ``mission.plots.positions()`` doesn't wrap, e.g.
         ``CompareFlights(mission.all_flights).velocities()``.
         """
         return list(self._all_flights)
 
-    def trajectories_3d(self, figsize=(10, 8), legend=True, filename=None):
-        """Plain 3D trajectory plot for every flight in this mission, with
-        no event markers - the mission-level equivalent of a single
-        ``Flight``'s own ``flight.plots.trajectory_3d()``. It is
-        :meth:`plot_trajectory_events` without the events: same view, same
-        axes, same legend. Heights are above ground level, as in
-        ``flight.plots.trajectory_3d()``.
+    def info(self):
+        """Prints out a summary of the data available about the Mission."""
+        self.prints.all()
 
-        Parameters
-        ----------
-        figsize : tuple, optional
-            Figure size, (width, height) in inches. Default (10, 8).
-        legend : bool | None, optional
-            Whether to show the legend, which names every flight. Default
-            True; None also shows it.
-        filename : str | None, optional
-            Path to save the plot to. Default None, which shows it
-            instead.
-        """
-        _, ax = self._draw_trajectories(f"{self.name}: Trajectories", figsize=figsize)
-        if legend or legend is None:
-            ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
-        show_or_save_plot(filename)
-
-    def _draw_trajectories(self, title, figsize):
-        """A 3D figure with one line per flight, labelled so that every
-        flight in the legend is told apart, looking from the angle both
-        trajectory plots share, with heights above ground level. Returns
-        the figure and its axes."""
-        fig = plt.figure(figsize=figsize)
-        # Room on the right for the legend, which sits outside the axes
-        fig.subplots_adjust(left=0.0, right=0.75, bottom=0.05, top=0.93)
-        ax = fig.add_subplot(111, projection="3d")
-        points = []
-        for flight, label in zip(self.all_flights, self._flight_labels()):
-            xyz = np.array([state[1:4] for state in flight.solution], dtype=float)
-            xyz[:, 2] -= self.environment.elevation
-            points.append(xyz)
-            ax.plot(xyz[:, 0], xyz[:, 1], xyz[:, 2], label=label, linewidth=1.5)
-        # Fixed limits, so markers drawn later do not rescale the axes and
-        # both trajectory plots of a mission frame it alike
-        points = np.vstack(points)
-        for set_limits, low, high in zip(
-            (ax.set_xlim, ax.set_ylim, ax.set_zlim),
-            np.nanmin(points, axis=0),
-            np.nanmax(points, axis=0),
-        ):
-            pad = 0.03 * (high - low) or 1.0
-            set_limits(low - pad, high + pad)
-        ax.set_xlabel("X - East (m)")
-        ax.set_ylabel("Y - North (m)")
-        ax.set_zlabel("Z - Altitude AGL (m)")
-        ax.set_title(title)
-        ax.view_init(elev=_TRAJECTORY_VIEW[0], azim=_TRAJECTORY_VIEW[1])
-        return fig, ax
-
-    def _flight_labels(self):
-        """A legend label for each flight in ``all_flights``: its name, and
-        when two flights share a name, " (coasting)" on the one a stage
-        flies unlit before its ignition, then a number if still needed."""
-        names = [flight.name for flight in self.all_flights]
-        stage_names = {stage.name for stage in self.vehicle.stages}
-        labels = []
-        for flight in self.all_flights:
-            label = flight.name
-            if (
-                names.count(flight.name) > 1
-                and isinstance(flight.rocket.motor, EmptyMotor)
-                and flight.name.split("+")[0] in stage_names
-            ):
-                label += " (coasting)"
-            labels.append(label)
-        return _distinct_labels(labels)
-
-    def positions(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
-    ):
-        """x/y/z vs time, side by side, for every flight in this mission -
-        sugar for ``CompareFlights(mission.all_flights).positions()``.
-
-        Parameters
-        ----------
-        figsize : tuple, optional
-            Passed through to CompareFlights.positions(). Default (7, 10).
-        x_lim : tuple, optional
-            Passed through to CompareFlights.positions(). Default None.
-        y_lim : tuple, optional
-            Passed through to CompareFlights.positions(). Default None.
-        legend : bool, optional
-            Passed through to CompareFlights.positions(). Default True.
-        filename : str | None, optional
-            Path to save the plot to. Default None, which shows it
-            instead.
-        """
-        CompareFlights(self.all_flights).positions(
-            figsize=figsize, x_lim=x_lim, y_lim=y_lim, legend=legend, filename=filename
-        )
-
-    def _event_label_positions(self):
-        """(time, name, color, label_x, stagger_level) per timeline
-        event, for :meth:`plot_timeline`.
-
-        Deterministic-delay/apogee timing tends to bunch several events
-        close together (e.g. every stage's own ignition/burnout right
-        around a separation) - events within a small fraction of the
-        mission's own time span of each other are grouped into a
-        cluster and their LABELS (not the marker lines themselves,
-        which stay at each event's exact time) are fanned out across a
-        small horizontal window and staggered vertically, so a dense
-        cluster doesn't render as unreadable stacked text.
-        """
-        if not self.timeline:
-            return []
-        times = [t for t, _ in self.timeline]
-        time_span = (max(times) - min(times)) or 1.0
-        cluster_gap = time_span * 0.03
-        fan_width = time_span * 0.06
-
-        clusters = []
-        current = []
-        last_time = None
-        for entry in self.timeline:
-            t, _ = entry
-            if last_time is not None and t - last_time > cluster_gap:
-                clusters.append(current)
-                current = []
-            current.append(entry)
-            last_time = t
-        if current:
-            clusters.append(current)
-
-        positions = []
-        level = 0
-        for cluster in clusters:
-            size = len(cluster)
-            for i, (t, name) in enumerate(cluster):
-                color = _EVENT_COLORS.get(name.split(":")[0], "black")
-                spread = (i / (size - 1) - 0.5) if size > 1 else 0.0
-                label_x = t + fan_width * spread
-                positions.append((t, name, color, label_x, level % 10))
-                level += 1
-        return positions
-
-    def plot_timeline(self, filename=None):
-        """Plot altitude above ground level vs time for every flight in
-        this mission, as Flight's own plots do, with every timeline event
-        (ignition, burnout, separation, ejection, apogee, impact, ...)
-        marked and labeled at its own time - a "mission profile" chart.
-
-        Reads only ``self.timeline``'s ``(time, name)`` tuples and each
-        flight's own solution, so it draws any timeline entry the same
-        way, whatever produced it.
-
-        Parameters
-        ----------
-        filename : str | None, optional
-            Path to save the plot to. Default None, which shows it
-            instead.
-        """
-        _, ax = plt.subplots(figsize=(12, 6))
-
-        for flight, label in zip(self.all_flights, self._flight_labels()):
-            times = [state[0] for state in flight.solution]
-            altitudes = [
-                state[3] - self.environment.elevation for state in flight.solution
-            ]
-            ax.plot(times, altitudes, label=label, linewidth=1.5)
-
-        ymin, ymax = ax.get_ylim()
-        label_span = (ymax - ymin) or 1.0
-        for time, name, color, label_x, level in self._event_label_positions():
-            ax.axvline(time, color=color, linestyle="--", linewidth=0.8, alpha=0.6)
-            label_y = ymax - label_span * 0.035 * (1 + level)
-            ax.text(
-                label_x,
-                label_y,
-                name,
-                rotation=90,
-                ha="center",
-                va="top",
-                color=color,
-                fontsize=7,
-            )
-
-        ax.set_xlabel("Time (s)")
-        ax.set_ylabel("Altitude AGL (m)")
-        ax.set_title(f"{self.name}: Flight Profile")
-        ax.legend(
-            loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8, title="Flights"
-        )
-        plt.tight_layout()
-
-        show_or_save_plot(filename)
-
-    def _flight_covering_time(self, time, tolerance=1e-6):
-        """The flight (from :attr:`all_flights`, in execution order)
-        whose own solution spans ``time``, or ``None`` if none does.
-
-        Position is continuous across every handoff (by construction -
-        see ``_handoff_state``), so at an exact boundary instant (e.g.
-        a separation time, simultaneously the end of the parent flight
-        and the start of a child's) either flight is an equally correct
-        answer; this returns whichever comes first in execution order.
-        """
-        return _first_covering(self.all_flights, time, tolerance)
-
-    def _flight_of_event(self, time, name):
-        """The flight to draw timeline event ``name`` on at ``time``.
-
-        After a split several bodies fly at once, so the time alone does not
-        say whose position to use. ``apogee:<flight>`` names a Flight, and
-        every other ``<kind>:<body>`` names a body: use the flight of that
-        name, or a flight of that body, that spans ``time``. Two Flights can
-        share a name (e.g. a deployable named "sustainer+p" and the
-        sustainer still carrying "p"), so an apogee also goes to the one
-        that reached its apogee then. ``liftoff`` and ``rail_departure``
-        name nothing and happen before any split.
-        """
-        kind, _, subject = name.partition(":")
-        if kind == "apogee":
-            candidates = [
-                f
-                for f in self.all_flights
-                if f.name == subject and abs(f.apogee_time - time) <= 1e-6
-            ]
-        else:
-            candidates = self.flights.get(subject, [])
-        return _first_covering(candidates, time) or self._flight_covering_time(time)
-
-    def plot_trajectory_events(self, filename=None):
-        """3D trajectory for every flight in this mission, with every
-        timeline event marked as a colored, shaped point at its own
-        position - not a line, which has no natural per-instant meaning
-        in 3D the way a vertical line does on an altitude-vs-time axis.
-
-        Reads only ``self.timeline``'s ``(time, name)`` tuples and each
-        flight's own ``x``/``y``/``z``, with heights above ground level, as
-        :meth:`plot_timeline` does.
-
-        Parameters
-        ----------
-        filename : str | None, optional
-            Path to save the plot to. Default None, which shows it
-            instead.
-        """
-        _, ax = self._draw_trajectories(
-            f"{self.name}: Trajectory with Events", figsize=(10, 8)
-        )
-
-        seen_event_types = set()
-        for time, name in self.timeline:
-            flight = self._flight_of_event(time, name)
-            if flight is None:
-                continue
-            event_type = name.split(":")[0]
-            color = _EVENT_COLORS.get(event_type, "black")
-            marker = _EVENT_MARKERS.get(event_type, "o")
-            size = 160 if event_type == "apogee" else 70
-            ax.scatter(
-                [flight.x(time)],
-                [flight.y(time)],
-                [flight.z(time) - self.environment.elevation],
-                color=color,
-                marker=marker,
-                s=size,
-                # Outline the filled markers; an "x" is all outline
-                edgecolor="black" if MarkerStyle(marker).is_filled() else None,
-                linewidth=0.5 if MarkerStyle(marker).is_filled() else 2.0,
-                zorder=10,
-                label=None if event_type in seen_event_types else event_type,
-            )
-            seen_event_types.add(event_type)
-
-        ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
-        show_or_save_plot(filename)
+    def all_info(self):
+        """Prints out all data and graphs available about the Mission."""
+        self.info()
+        self.plots.all()
 
     def _simulate(self):
         if not self.vehicle.stages:
@@ -1460,42 +1170,6 @@ def _drop_repeated_last_row(flight):
     last, before = flight.solution.raw_row(-1), flight.solution.raw_row(-2)
     if len(last) == len(before) and np.array_equal(last, before):
         flight.solution._drop_last()
-
-
-# Elevation and azimuth, in degrees, of both 3D trajectory plots.
-_TRAJECTORY_VIEW = (30, -60)
-
-
-def _distinct_labels(names):
-    """The names, with every name that appears more than once numbered
-    " (1)", " (2)", ... in order, skipping numbers that would collide with
-    another name, so that no two labels are equal."""
-    counts = Counter(names)
-    used = {name for name in names if counts[name] == 1}
-    last_number = Counter()
-    labels = []
-    for name in names:
-        if counts[name] == 1:
-            labels.append(name)
-            continue
-        number = last_number[name] + 1
-        while f"{name} ({number})" in used:
-            number += 1
-        last_number[name] = number
-        label = f"{name} ({number})"
-        used.add(label)
-        labels.append(label)
-    return labels
-
-
-def _first_covering(flights, time, tolerance=1e-6):
-    """The first of ``flights`` whose solution spans ``time``, or None."""
-    for flight in flights:
-        start_time = flight.solution[0][0]
-        end_time = flight.solution[-1][0]
-        if start_time - tolerance <= time <= end_time + tolerance:
-            return flight
-    return None
 
 
 def _is_apogee_event(event):
