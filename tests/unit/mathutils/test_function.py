@@ -444,7 +444,9 @@ def test_regular_grid_get_value_opt_broadcasts_scalar_and_vector_inputs():
         extrapolation="Natural",
     )
 
-    assert func.get_interpolation_method() == "regular_grid"
+    # The former name is read as the linear interpolation on the grid
+    assert func.is_regular_grid
+    assert func.get_interpolation_method() == "linear"
     assert func.get_extrapolation_method() == "natural"
     assert np.array_equal(
         func.get_value(1.0, np.array([0.0, 1.0])), np.array([10.0, 11.0])
@@ -1100,12 +1102,21 @@ def test_multivariate_dataset(a, b):
     ]
     func = Function(source=source, inputs=["x", "y"], outputs=["z"])
 
-    # Assert interpolation and extrapolation methods
-    assert func.get_interpolation_method() == "shepard"
+    # The points cover every combination of x and y: they are read as a grid
+    assert func.is_regular_grid
+    assert func.get_interpolation_method() == "linear"
     assert func.get_extrapolation_method() == "natural"
 
     # Assert values
     assert np.isclose(func(a, b), a + b, atol=1e-6)
+
+    # Asking for an interpolation written for scattered points keeps them so
+    scattered = Function(
+        source=source, inputs=["x", "y"], outputs=["z"], interpolation="shepard"
+    )
+    assert not scattered.is_regular_grid
+    assert scattered.get_interpolation_method() == "shepard"
+    assert np.isclose(scattered(a, b), a + b, atol=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -1357,13 +1368,15 @@ def test_set_discrete_1d_respects_interpolation_extrapolation(
 )
 def test_set_discrete_nd_shape_and_forced_interp(samples):
     """Test that set_discrete on an N-D (3-D) function produces a source array
-    with the correct shape (samples^3, 4) and forces shepard/natural."""
+    with the correct shape (samples^3, 4), interpolated linearly on the grid
+    the samples form, with natural extrapolation."""
     func = Function(lambda x, y, z: x + y + z, inputs=["x", "y", "z"])
     disc = func.set_discrete(0, 2, samples, mutate_self=False)
 
     assert isinstance(disc, Function)
     assert disc.source.shape == (samples**3, 4)
-    assert disc.__interpolation__ == "shepard"
+    assert disc.is_regular_grid
+    assert disc.__interpolation__ == "linear"
     assert disc.__extrapolation__ == "natural"
 
 
@@ -2011,6 +2024,12 @@ def test_short_time_fft(
             assert np.all(frequencies <= sampling_frequency / 2)
 
 
+def _grid_points(axes, data):
+    """Write data on a grid as a table of points, one row per node."""
+    mesh = np.meshgrid(*axes, indexing="ij")
+    return np.column_stack([m.ravel() for m in mesh] + [np.ravel(data)])
+
+
 @pytest.fixture
 def bilinear_grid_2d():
     """Return a 2-D regular_grid Function for f(x, y) = 2x + 3y.
@@ -2028,10 +2047,7 @@ def bilinear_grid_2d():
     X, Y = np.meshgrid(x_axis, y_axis, indexing="ij")
     data = 2.0 * X + 3.0 * Y
     return Function(
-        ([x_axis, y_axis], data),
-        inputs=["x", "y"],
-        outputs=["z"],
-        interpolation="regular_grid",
+        _grid_points([x_axis, y_axis], data), inputs=["x", "y"], outputs=["z"]
     )
 
 
@@ -2042,7 +2058,8 @@ def test_regular_grid_constructor_sets_metadata(bilinear_grid_2d):
     are all stored correctly after construction via the ``(axes, grid_data)``
     tuple form.
     """
-    assert bilinear_grid_2d.get_interpolation_method() == "regular_grid"
+    assert bilinear_grid_2d.is_regular_grid
+    assert bilinear_grid_2d.get_interpolation_method() == "linear"
     assert bilinear_grid_2d.get_extrapolation_method() == "natural"
     assert bilinear_grid_2d.get_domain_dim() == 2
     assert bilinear_grid_2d.get_inputs() == ["x", "y"]
@@ -2116,11 +2133,11 @@ def test_3d_regular_grid_interpolation(x, y, z, expected):
     X, Y, Z = np.meshgrid(x_axis, y_axis, z_axis, indexing="ij")
     data = X + 2.0 * Y + 3.0 * Z
     func = Function(
-        ([x_axis, y_axis, z_axis], data),
+        _grid_points([x_axis, y_axis, z_axis], data),
         inputs=["x", "y", "z"],
         outputs=["w"],
-        interpolation="regular_grid",
     )
+    assert func.is_regular_grid
 
     result = func(x, y, z)
     result_opt = func.get_value_opt(x, y, z)
@@ -2164,12 +2181,12 @@ def test_regular_grid_extrapolation(extrapolation, x_out, y_out, expected):
     X, Y = np.meshgrid(x_axis, y_axis, indexing="ij")
     data = 2.0 * X + 3.0 * Y
     func = Function(
-        ([x_axis, y_axis], data),
+        _grid_points([x_axis, y_axis], data),
         inputs=["x", "y"],
         outputs=["z"],
-        interpolation="regular_grid",
         extrapolation=extrapolation,
     )
+    assert func.is_regular_grid
 
     result = func(x_out, y_out)
 
@@ -2208,6 +2225,78 @@ def test_regular_grid_invalid_source_raises(bad_source, match):
             outputs=["z"],
             interpolation="regular_grid",
         )
+
+
+def test_regular_grid_sorts_unsorted_axes():
+    """A descending (or shuffled) axis is sorted, with the grid data reordered
+    to match, so the resulting Function matches the equivalent ascending grid."""
+    x_axis = np.array([0.0, 1.0, 2.0])
+    y_axis = np.array([0.0, 1.0, 2.0])
+    x_grid, y_grid = np.meshgrid(x_axis, y_axis, indexing="ij")
+    data = 2.0 * x_grid + 3.0 * y_grid
+
+    # The (axes, values) form is deprecated but must keep working
+    with pytest.warns(DeprecationWarning, match="regular_grid"):
+        ascending = Function(
+            ([x_axis, y_axis], data),
+            interpolation="regular_grid",
+            extrapolation="natural",
+        )
+        # First axis descending, data reversed along that axis to describe the
+        # SAME surface. It must be read in ascending order with the same values.
+        descending = Function(
+            ([x_axis[::-1], y_axis], data[::-1, :]),
+            interpolation="regular_grid",
+            extrapolation="natural",
+        )
+    assert np.all(np.diff(descending._grid.axes[0]) > 0)
+    assert np.isclose(descending(1.5, 0.5), ascending(1.5, 0.5))
+
+
+def test_regular_grid_repeated_axis_coordinate_raises():
+    """An axis with duplicate coordinates cannot form a grid and raises a clear
+    error instead of a cryptic SciPy failure."""
+    with pytest.raises(ValueError, match="repeated coordinates"):
+        Function(
+            ([np.array([0.0, 1.0, 1.0]), np.array([0.0, 1.0, 2.0])], np.ones((3, 3))),
+            interpolation="regular_grid",
+        )
+
+
+def test_regular_grid_dict_round_trip(bilinear_grid_2d):
+    """A regular_grid Function round-trips through to_dict/from_dict, rebuilding
+    from the (axes, grid_data) structure rather than the flat scatter source."""
+    restored = Function.from_dict(bilinear_grid_2d.to_dict())
+
+    assert restored.is_regular_grid
+    assert restored.get_domain_dim() == 2
+    for x, y in [(0.5, 1.5), (1.25, 0.75), (2.0, 2.0)]:
+        assert np.isclose(restored(x, y), bilinear_grid_2d(x, y))
+
+
+def test_previous_interpolation_holds_each_value_until_the_next_point():
+    """A sampled signal keeps its value until the next sample."""
+    held = Function(
+        [[0.0, 0.0], [1.0, 0.5], [2.0, 0.2]],
+        interpolation="previous",
+        extrapolation="constant",
+    )
+    assert held.get_interpolation_method() == "previous"
+    assert held(0.5) == 0.0
+    assert held(1.0) == 0.5  # a point holds from its own time on
+    assert held(1.99) == 0.5
+    assert held(2.0) == 0.2
+    assert held(5.0) == 0.2
+    assert held(-1.0) == 0.0
+    assert list(held.get_value([0.5, 1.5])) == [0.0, 0.5]
+
+
+def test_previous_interpolation_extrapolates_at_the_edge_values():
+    held = Function(
+        [[0.0, 1.0], [1.0, 3.0]], interpolation="previous", extrapolation="natural"
+    )
+    assert held(-2.0) == 1.0
+    assert held(4.0) == 3.0
 
 
 def test_2d_linear_interpolation_no_nan_outside_convex_hull():
@@ -2350,3 +2439,35 @@ def test_compose_with_callable_source(outer_is_array, inner_is_array):
 
     # outer(inner(3)) == (3 + 1) * 2
     assert float(outer.compose(inner)(3.0)) == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize(
+    "interpolation, value_at_jump", [("linear", 1), ("previous", 5)]
+)
+def test_repeated_input_of_a_table_is_a_jump(interpolation, value_at_jump):
+    """A table that gives the same input twice jumps there, from the first
+    value given to the second, and stays finite everywhere. Exactly at the
+    jump, "linear" gives the first value and "previous" the second."""
+    func = Function([[0, 1], [1, 1], [1, 5], [2, 5]], "x", "y", interpolation)
+
+    assert func(0.999) == pytest.approx(1)
+    assert func(1) == pytest.approx(value_at_jump)
+    assert func(1.001) == pytest.approx(5)
+    assert np.isfinite(func(np.linspace(0, 2, 201))).all()
+
+
+@pytest.mark.parametrize(
+    "points, start, value_at_start",
+    [
+        ([[0, 0], [0, 2], [1, 4]], 0, 0),
+        ([[0, 0], [1, 4], [1, 6]], 1, 4),
+    ],
+    ids=["repeated first input", "repeated last input"],
+)
+def test_linear_table_is_finite_at_a_repeated_edge_input(points, start, value_at_start):
+    """A jump at the first or at the last input of a linear table gives a
+    number there, and a finite integral, instead of a division by zero."""
+    func = Function(points, "x", "y", "linear", "constant")
+
+    assert func(start) == pytest.approx(value_at_start)
+    assert func.integral(0, 1) == pytest.approx(3 if start == 0 else 2)

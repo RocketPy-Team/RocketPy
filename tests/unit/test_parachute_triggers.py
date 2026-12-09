@@ -7,7 +7,10 @@ from rocketpy.simulation.flight import Flight
 
 class _Check(dict):
     """The values a parachute's event reads at one check. A value that was not
-    given fails when read, so a test can tell the trigger did not need it."""
+    given fails when read, so a test can tell the trigger did not need it. The
+    air pressure is read as ``context.pressure``, as on a real check."""
+
+    pressure = 0.0
 
     def __missing__(self, key):
         raise AssertionError(f"the trigger read {key!r}, which it should not need")
@@ -17,17 +20,16 @@ def _check(**values):
     return _Check(
         {
             "time": 0.0,
-            "pressure": 0.0,
             "height_agl": 0.0,
             "canonical_state": np.zeros(13),
-            "sensors": [],
+            "sensors": {},
             **values,
         }
     )
 
 
 def _legacy_parachute(name, trigger):
-    with pytest.warns(DeprecationWarning, match="Positional-argument"):
+    with pytest.warns(FutureWarning, match="Positional-argument"):
         return Parachute(name=name, cd_s=1.0, trigger=trigger, sampling_rate=100)
 
 

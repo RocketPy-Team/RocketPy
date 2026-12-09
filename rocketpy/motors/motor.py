@@ -1387,7 +1387,7 @@ class GenericMotor(Motor):
     therefore for more accurate results, use the ``SolidMotor``, ``HybridMotor``
     or ``LiquidMotor`` classes."""
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         thrust_source,
         burn_time,

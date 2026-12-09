@@ -1,7 +1,8 @@
-from rocketpy.control.controller import _Controller
+from rocketpy.control.controller import Controller
 from rocketpy.rocket.aero_surface import (
     AeroSurface,
     AirBrakes,
+    ControlFins,
     EllipticalFin,
     EllipticalFins,
     Fin,
@@ -17,6 +18,7 @@ from rocketpy.rocket.aero_surface import (
     TrapezoidalFins,
     TubeFins,
 )
+from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
 from rocketpy.rocket.components import Components
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.point_mass_rocket import PointMassRocket

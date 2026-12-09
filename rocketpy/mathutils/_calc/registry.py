@@ -16,6 +16,7 @@ from rocketpy.mathutils._calc.polation_1d import (
     Linear1DPolation,
     Pchip1DPolation,
     Polynomial1DPolation,
+    Previous1DPolation,
     Spline1DPolation,
     Zero1DExtrapolation,
 )
@@ -26,7 +27,6 @@ from rocketpy.mathutils._calc.polation_nd import (
     RbfNDPolation,
     RegularGridConstantExtrapolation,
     RegularGridInterpolation,
-    RegularGridNaturalExtrapolation,
     RegularGridZeroExtrapolation,
     ShepardNDPolation,
     ZeroNDExtrapolation,
@@ -38,6 +38,7 @@ _INTERP_1D = {
     "akima": Akima1DPolation,
     "pchip": Pchip1DPolation,
     "spline": Spline1DPolation,
+    "previous": Previous1DPolation,
 }
 
 _INTERP_ND = {
@@ -78,11 +79,10 @@ _EXTRAP_ND = {
 }
 
 _EXTRAP_GRID = {
-    "zero": lambda interp, axes, data: RegularGridZeroExtrapolation(),
-    "constant": lambda interp, axes, data: RegularGridConstantExtrapolation(axes, data),
-    # RegularGridInterpolator extrapolates with fill_value=None when
-    # bounds_error=False. This is the regular-grid natural policy.
-    "natural": lambda interp, axes, data: RegularGridNaturalExtrapolation(axes, data),
+    "zero": lambda interp, axes: RegularGridZeroExtrapolation(),
+    "constant": RegularGridConstantExtrapolation,
+    # The grid interpolation continues past the edge of the grid
+    "natural": lambda interp, axes: interp,
 }
 
 
@@ -99,17 +99,15 @@ def build_interpolation_evaluator(
 ):
     """Build the evaluator router for interpolation and extrapolation.
 
-    Routes to the correct 1D, ND, or Regular Grid construction path early
-    to avoid passing unused arguments to the underlying classes.
+    Routes to the regular grid, 1D or scattered ND construction path early to
+    avoid passing unused arguments to the underlying classes. Data on a
+    regular grid is given as ``grid_axes`` and ``grid_data``, with ``method``
+    one of SciPy's ``RegularGridInterpolator`` methods.
     """
-    if method == "regular_grid":
-        if grid_axes is None or grid_data is None:
-            raise ValueError("Regular grid requires both grid_axes and grid_data.")
-
-        interp = RegularGridInterpolation(grid_axes, grid_data)
+    if grid_axes is not None:
+        interp = RegularGridInterpolation(grid_axes, grid_data, method)
         extrap_cls = _EXTRAP_GRID.get(extrap_method, _EXTRAP_GRID["constant"])
-        extrap = extrap_cls(interp, grid_axes, grid_data)
-
+        extrap = extrap_cls(interp, grid_axes)
         return RegularGridEvaluator(interp, extrap, grid_axes)
 
     if dom_dim == 1:

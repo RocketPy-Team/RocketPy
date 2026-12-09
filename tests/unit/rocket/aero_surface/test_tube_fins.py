@@ -3,6 +3,8 @@ import json
 import numpy as np
 import pytest
 
+from rocketpy.mathutils.vector_matrix import Vector
+
 from rocketpy import TubeFins
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 
@@ -80,9 +82,18 @@ def test_tube_fins_normal_force_does_not_depend_on_mach(tube_fins):
 def test_tube_fins_lift_is_linear_in_the_angle_of_attack(tube_fins):
     slope = tube_fins.clalpha(0)
 
-    assert tube_fins.cl(np.radians(10), 0) == pytest.approx(slope * np.radians(10))
-    assert tube_fins.cl(np.radians(30), 0) == pytest.approx(slope * np.radians(30))
-    assert tube_fins.cl(np.radians(-30), 0) == pytest.approx(-slope * np.radians(30))
+    def normal_force_coefficient(alpha):
+        return tube_fins.cN(alpha, 0, 0, 0, 0, 0, 0)
+
+    assert normal_force_coefficient(np.radians(10)) == pytest.approx(
+        slope * np.radians(10)
+    )
+    assert normal_force_coefficient(np.radians(30)) == pytest.approx(
+        slope * np.radians(30)
+    )
+    assert normal_force_coefficient(np.radians(-30)) == pytest.approx(
+        -slope * np.radians(30)
+    )
 
 
 # Center of pressure from the leading edge, in tube lengths, read from
@@ -142,10 +153,10 @@ def test_tube_fins_roll_rate_does_not_change_the_normal_force(tube_fins):
     stream_velocity = (speed * np.sin(0.05), 0.0, -speed * np.cos(0.05))
 
     still = tube_fins.compute_forces_and_moments(
-        stream_velocity, speed, 0.3, rho, (0, 0, 0), (0, 0, 0)
+        stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, 0)
     )
     rolling = tube_fins.compute_forces_and_moments(
-        stream_velocity, speed, 0.3, rho, (0, 0, 0), (0, 0, 10.0)
+        stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, 10.0)
     )
 
     assert still[0] > 0

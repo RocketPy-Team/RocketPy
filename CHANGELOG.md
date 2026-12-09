@@ -34,7 +34,12 @@ Attention: The newest changes should be on top -->
 
 ### Changed
 
+- ENH: `cl` of an aerodynamic surface (nose cones, fins, tails and generic surfaces) is now its roll moment coefficient. What `surface.cl(alpha, mach)` used to return is the normal force coefficient, now `surface.cN(alpha, 0, mach, 0, 0, 0, 0)`; `surface.cL` is the lift coefficient in the wind frame. The name was reused, so no warning can be given: update code that calls `cl` for the lift. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
+- ENH: a table of two or more inputs whose points form a complete grid is now interpolated linearly on that grid by default, where it used `shepard`. This holds for `Function` and for every coefficient given as such a table, and changes the values between the points and outside the grid, where the table now extends its edge cells in a straight line without bound. Pass `interpolation="shepard"` to get the previous values, or `extrapolation="constant"` to keep the values outside the grid within the data. Coefficients given to a `GenericSurface` already hold their edge values. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
+
 ### Fixed
+
+- BUG: Flight results change for any flight with propellant and a side load, such as a crosswind. In the default `standard` equations of motion, the aerodynamic moments are now taken about the center of mass of the rocket with its propellant, where they were taken about its center of dry mass. The drag given to `Rocket` now acts along the rocket axis only, so the drag force carries the cosine of the total angle of attack. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
 
 ## [v1.14.0] - 2026-11-29
 

@@ -6,6 +6,8 @@ supported and are rejected by the evaluator before reaching these strategies.
 
 from __future__ import annotations
 
+from bisect import bisect_right
+
 import numpy as np
 from numpy.typing import NDArray
 from scipy.interpolate import (
@@ -286,143 +288,128 @@ class RbfNaturalNDExtrapolation(PolationBase):
 
 
 class RegularGridInterpolation(PolationBase):
-    """Interpolation for N-dimensional data defined on a regular grid."""
+    """Interpolation one variable at a time, on data given on a regular grid.
 
-    __slots__ = ("_grid_axes", "_interpolator")
+    Outside the grid it continues the interpolation of the cells at its edge,
+    which is the natural extrapolation of the grid.
+    """
+
+    __slots__ = ("_interpolator", "evaluate_point")
 
     def __init__(
-        self, grid_axes: list[NDArray[np.float64]], grid_data: NDArray[np.float64]
+        self,
+        grid_axes: list[NDArray[np.float64]],
+        grid_data: NDArray[np.float64],
+        method: str = "linear",
     ) -> None:
         """Initialize the RegularGridInterpolation.
 
         Parameters
         ----------
         grid_axes : list of np.ndarray
-            A list containing 1D arrays defining the grid coordinates
-            for each dimension.
+            Values taken by each variable, in increasing order.
         grid_data : np.ndarray
-            The N-dimensional array containing the function values at
-            the grid points.
+            Value at each node, with one dimension per variable.
+        method : str, optional
+            One of SciPy's ``RegularGridInterpolator`` methods: ``"linear"``,
+            ``"nearest"``, ``"slinear"``, ``"cubic"``, ``"quintic"`` or
+            ``"pchip"``. Default is ``"linear"``.
         """
         self._interpolator = RegularGridInterpolator(
-            grid_axes, grid_data, bounds_error=True
+            grid_axes, grid_data, method=method, bounds_error=False, fill_value=None
         )
+        if method == "linear":
+            self.evaluate_point = _linear_grid_point(grid_axes, grid_data)
+        else:
+            self.evaluate_point = self._scipy_point
 
     def evaluate(
         self, x: NDArray[np.float64], _is_iterable: bool | None = None
     ) -> NDArray[np.float64]:
-        """Evaluate the regular grid interpolation at the given coordinates.
-
-        Parameters
-        ----------
-        x : np.ndarray
-            The points where the function is to be evaluated, of shape
-            (n_points, n_dimensions).
-        _is_iterable : bool, optional
-            Whether the input represents a batch of points. Default is None.
-
-        Returns
-        -------
-        np.ndarray
-            The interpolated values at the given coordinates.
-        """
+        """Evaluate the interpolation at points of shape (n_points, n_dims)."""
         return self._interpolator(x)
 
+    def _scipy_point(self, *args):
+        """Evaluate the interpolation at a single point given as numbers."""
+        if any(np.iscomplexobj(x) for x in args):
+            raise TypeError("Complex coordinates are not supported.")
+        return float(self._interpolator([args])[0])
 
-class RegularGridNaturalExtrapolation(PolationBase):
-    """Natural extrapolation for N-dimensional data defined on a regular grid."""
 
-    __slots__ = ("_grid_axes", "_interpolator")
+def _linear_grid_point(grid_axes, grid_data):
+    """Build the evaluation of the linear interpolation at a single point.
 
-    def __init__(
-        self, grid_axes: list[NDArray[np.float64]], grid_data: NDArray[np.float64]
-    ) -> None:
-        """Initialize the RegularGridNaturalExtrapolation.
+    A simulation asks for one point at a time, which SciPy is slow at. This
+    finds the cell around the point and blends the values at its corners, which
+    gives the values of SciPy's interpolator, inside and outside the grid. It
+    keeps plain lists, faster to index one number at a time than arrays: the
+    axes, the values in a flat list, the step in that list between neighbors
+    along each axis, and, for each corner of a cell, whether it lies on the
+    lower (0) or upper (1) grid line of each variable with its offset in the
+    flat list.
+    """
+    axes = [axis.tolist() for axis in grid_axes]
+    strides = [int(np.prod(grid_data.shape[i + 1 :])) for i in range(len(axes))]
+    corners = [
+        (corner, sum(bit * stride for bit, stride in zip(corner, strides)))
+        for corner in np.ndindex(*([2] * len(axes)))
+    ]
+    values = np.asarray(grid_data, dtype=np.float64).ravel().tolist()
 
-        Parameters
-        ----------
-        grid_axes : list of np.ndarray
-            A list containing 1D arrays defining the grid coordinates
-            for each dimension.
-        grid_data : np.ndarray
-            The N-dimensional array containing the function values at
-            the grid points.
-        """
-        self._interpolator = RegularGridInterpolator(
-            grid_axes, grid_data, bounds_error=False, fill_value=None
-        )
+    def evaluate_point(*args):
+        base = 0
+        fractions = []
+        for x, axis, stride in zip(args, axes, strides):
+            i = min(max(bisect_right(axis, x) - 1, 0), len(axis) - 2)
+            fractions.append((x - axis[i]) / (axis[i + 1] - axis[i]))
+            base += i * stride
+        result = 0.0
+        for corner, offset in corners:
+            weight = 1.0
+            for bit, fraction in zip(corner, fractions):
+                weight *= fraction if bit else 1.0 - fraction
+            result += weight * values[base + offset]
+        return result
 
-    def evaluate(
-        self, x: NDArray[np.float64], _is_iterable: bool | None = None
-    ) -> NDArray[np.float64]:
-        """Evaluate the natural regular grid extrapolation at
-        the given coordinates.
-
-        Parameters
-        ----------
-        x : np.ndarray
-            The points where the function is to be evaluated, of shape
-            (n_points, n_dimensions).
-        _is_iterable : bool, optional
-            Whether the input represents a batch of points. Default is None.
-
-        Returns
-        -------
-        np.ndarray
-            The extrapolated values at the given coordinates.
-        """
-        return self._interpolator(x)
+    return evaluate_point
 
 
 class RegularGridConstantExtrapolation(PolationBase):
-    """Constant extrapolation for N-dimensional data defined on a
-    regular grid by clamping coordinates.
-    """
+    """Extrapolation on a regular grid holding the value at its nearest edge."""
 
-    __slots__ = ("_grid_axes", "_interpolator")
+    __slots__ = ("_interpolation", "_lower", "_upper")
 
     def __init__(
-        self, grid_axes: list[NDArray[np.float64]], grid_data: NDArray[np.float64]
+        self,
+        interpolation: RegularGridInterpolation,
+        grid_axes: list[NDArray[np.float64]],
     ) -> None:
         """Initialize the RegularGridConstantExtrapolation.
 
         Parameters
         ----------
+        interpolation : RegularGridInterpolation
+            The interpolation of the grid, evaluated at the point moved onto
+            the edge of the grid.
         grid_axes : list of np.ndarray
-            A list containing 1D arrays defining the grid coordinates
-            for each dimension.
-        grid_data : np.ndarray
-            The N-dimensional array containing the function values
-            at the grid points.
+            Values taken by each variable, in increasing order.
         """
-        self._grid_axes = grid_axes
-        self._interpolator = RegularGridInterpolator(
-            grid_axes, grid_data, bounds_error=True
-        )
+        self._interpolation = interpolation
+        self._lower = [float(axis[0]) for axis in grid_axes]
+        self._upper = [float(axis[-1]) for axis in grid_axes]
 
     def evaluate(
         self, x: NDArray[np.float64], _is_iterable: bool | None = None
     ) -> NDArray[np.float64]:
-        """Evaluate the constant regular grid extrapolation
-        at the given coordinates.
+        """Evaluate at points of shape (n_points, n_dims), each moved onto the
+        edge of the grid."""
+        return self._interpolation.evaluate(np.clip(x, self._lower, self._upper))
 
-        Parameters
-        ----------
-        x : np.ndarray
-            The points where the function is to be evaluated,
-            of shape (n_points, n_dimensions).
-        _is_iterable : bool, optional
-            Whether the input represents a batch of points. Default is None.
-
-        Returns
-        -------
-        np.ndarray
-            The extrapolated values at the clamped coordinates.
-        """
-        x_clamped = np.array(x, copy=True)
-        for i, axis in enumerate(self._grid_axes):
-            x_clamped[:, i] = np.clip(x_clamped[:, i], axis[0], axis[-1])
-        return self._interpolator(x_clamped)
+    def evaluate_point(self, *args):
+        """Evaluate at a single point, moved onto the edge of the grid."""
+        return self._interpolation.evaluate_point(
+            *(min(max(x, lo), hi) for x, lo, hi in zip(args, self._lower, self._upper))
+        )
 
 
 class RegularGridZeroExtrapolation(PolationBase):
@@ -433,19 +420,9 @@ class RegularGridZeroExtrapolation(PolationBase):
     def evaluate(
         self, x: NDArray[np.float64], _is_iterable: bool | None = None
     ) -> NDArray[np.float64]:
-        """Evaluate the zero extrapolation at the given coordinates.
-
-        Parameters
-        ----------
-        x : np.ndarray
-            The points where the function is to be evaluated,
-            of shape (n_points, n_dimensions).
-        _is_iterable : bool, optional
-            Whether the input represents a batch of points. Default is None.
-
-        Returns
-        -------
-        np.ndarray
-            An array of zeros matching the number of input points.
-        """
+        """Return zeros, one per point of the (n_points, n_dims) input."""
         return np.zeros(len(x))
+
+    def evaluate_point(self, *args):  # pylint: disable=unused-argument
+        """Return zero for a single point."""
+        return 0.0

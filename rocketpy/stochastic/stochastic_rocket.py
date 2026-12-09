@@ -1,8 +1,8 @@
 """Defines the StochasticRocket class."""
 
 import warnings
+from copy import deepcopy
 
-from rocketpy.control import _Controller
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
@@ -38,6 +38,9 @@ from .stochastic_parachute import StochasticParachute
 from .stochastic_solid_motor import StochasticSolidMotor
 
 # TODO: Private methods of this class should be double underscored
+
+# Surfaces with a stochastic version, which is added with the ``add_*`` methods
+_DISPERSED_SURFACES = (NoseCone, TrapezoidalFins, EllipticalFins, Tail)
 
 
 class StochasticRocket(StochasticModel):
@@ -78,9 +81,11 @@ class StochasticRocket(StochasticModel):
     inertia_23 : tuple, list, int, float
         The inertia of the rocket around the yz axis.
     power_off_drag : list
-        The power off drag of the rocket.
+        The power off drag curves to choose from. By default, the rocket's own
+        ``power_off_drag_7d``, with every variable it depends on.
     power_on_drag : list
-        The power on drag of the rocket.
+        The power on drag curves to choose from. By default, the rocket's own
+        ``power_on_drag_7d``.
     power_off_drag_factor : tuple, list, int, float
         The power off drag factor of the rocket.
     power_on_drag_factor : tuple, list, int, float
@@ -90,6 +95,16 @@ class StochasticRocket(StochasticModel):
     coordinate_system_orientation : list[str]
         The orientation of the coordinate system of the rocket. This attribute
         can not be a randomized.
+
+    Notes
+    -----
+    The rocket's ``stability_phase`` and ``length`` are kept as they are.
+    Surfaces with no stochastic version yet, the ones built from their own
+    coefficients (``GenericSurface`` and its linear and controllable versions),
+    the free-form fins and the individual fins, are added to every generated
+    rocket unchanged, at their position. So are the rocket's effectors, and a
+    copy of each of its controllers and sensors: every generated rocket flies
+    the same control loop, with its own measurements.
     """
 
     def __init__(
@@ -136,9 +151,12 @@ class StochasticRocket(StochasticModel):
         inertia_23 : int, float, tuple, list, optional
             The inertia of the rocket around the yz axis.
         power_off_drag : list, optional
-            The power off drag of the rocket.
+            Drag curves to choose from, in any form the ``Rocket`` accepts
+            (CSV paths, lists of points, Functions, AeroCoefficients or
+            functions). Default is the rocket's own ``power_off_drag_7d``.
         power_on_drag : list, optional
-            The power on drag of the rocket.
+            Drag curves to choose from, as ``power_off_drag``. Default is the
+            rocket's own ``power_on_drag_7d``.
         power_off_drag_factor : int, float, tuple, list, optional
             The power off drag factor of the rocket. This represents a factor
             that multiplies the power off drag curve.
@@ -149,12 +167,17 @@ class StochasticRocket(StochasticModel):
             The center of mass of the rocket without the motor.
         """
         # TODO: mention that these factors are validated differently
+        # The rocket's ``power_off_drag`` is its Mach-only view; the simulation
+        # uses the full coefficient, so that is the default.
+        power_off_drag = power_off_drag or [rocket.power_off_drag_7d]
+        power_on_drag = power_on_drag or [rocket.power_on_drag_7d]
         self._validate_1d_array_like("power_off_drag", power_off_drag)
         self._validate_1d_array_like("power_on_drag", power_on_drag)
         self.motors = Components()
         self.aerodynamic_surfaces = Components()
         self.rail_buttons = Components()
         self.air_brakes = []
+        self._air_brake_controllers = []
         self.parachutes = []
         self.__components_map = {}
         super().__init__(
@@ -445,9 +468,14 @@ class StochasticRocket(StochasticModel):
         Parameters
         ----------
         air_brakes : StochasticAirBrakes or Airbrakes
-            The air brake to be added to the stochastic rocket.
-        controller : _Controller
-            Deterministic air brake controller.
+            The air brake to be added to the stochastic rocket. Without this
+            call, every sampled rocket flies the rocket's air brakes as they
+            are, not dispersed.
+        controller : Controller
+            The controller of the air brakes. Every sampled rocket flies a
+            copy of each controller of the rocket, so this one is only added
+            when it is not already among them, as for air brakes that are not
+            on the rocket.
         """
         if not isinstance(air_brakes, (AirBrakes, StochasticAirBrakes)):
             raise StochasticTypeError(
@@ -457,7 +485,8 @@ class StochasticRocket(StochasticModel):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
 
         self.air_brakes.append(air_brakes)
-        self.air_brake_controller = controller
+        if controller is not None:
+            self._air_brake_controllers.append(controller)
 
     def add_cp_eccentricity(self, x=None, y=None):
         """Moves line of action of aerodynamic forces to simulate an
@@ -759,6 +788,15 @@ class StochasticRocket(StochasticModel):
         )
         return rail_buttons, lower_button_position_rnd, upper_button_position_rnd
 
+    def _air_brake_position(self, air_brakes):
+        """Return where ``air_brakes`` sit on the base rocket, or its center of
+        dry mass when they are not on it."""
+        for surface, position in self.obj.aerodynamic_surfaces:
+            if surface is air_brakes:
+                at_center = self.obj._is_at_center_of_dry_mass(surface)
+                return None if at_center else position
+        return None
+
     def _create_air_brake(self, stochastic_air_brake):
         air_brake = stochastic_air_brake.create_object()
         self.last_rnd_dict["air_brakes"].append(stochastic_air_brake.last_rnd_dict)
@@ -809,9 +847,11 @@ class StochasticRocket(StochasticModel):
             coordinate_system_orientation=generated_dict[
                 "coordinate_system_orientation"
             ],
+            length=self.obj._length,
         )
         rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
+        rocket.stability_phase = self.obj.stability_phase
 
         if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
             cp_ecc_x, cp_ecc_y = self._create_eccentricities(
@@ -838,19 +878,55 @@ class StochasticRocket(StochasticModel):
             surface, position_rnd = self._create_surface(component_surface)
             rocket.add_surfaces(surface, position_rnd)
 
+        # Surfaces with no stochastic version are carried over as they are.
+        # Air brakes have one, added with add_air_brakes; when none was added,
+        # the rocket's air brakes are carried over as they are too, so that
+        # their controller, which is carried, finds them
+        dispersed = _DISPERSED_SURFACES
+        if self.air_brakes:
+            dispersed = (*dispersed, AirBrakes)
+        for surface, position in self.obj.aerodynamic_surfaces:
+            if not isinstance(surface, dispersed):
+                at_center = self.obj._is_at_center_of_dry_mass(surface)
+                with warnings.catch_warnings():
+                    # The rocket was already warned when its air brakes were
+                    # added, if their curve and its drag disagree
+                    warnings.simplefilter("ignore", UserWarning)
+                    rocket.add_surfaces(surface, None if at_center else position)
+
         for air_brake in self.air_brakes:
-            air_brake = self._create_air_brake(air_brake)
-            base_controller = self.air_brake_controller
-            _controller = _Controller(
-                controller_function=base_controller.controller_function,
-                controlled_objects=air_brake,
-                controlled_objects_name=base_controller.controlled_objects_name,
-                sampling_rate=base_controller.sampling_rate,
-                memory=base_controller.memory.copy(),
-                name=base_controller.name,
-            )
-            rocket.air_brakes.append(air_brake)
-            rocket._add_controllers(_controller)
+            created = self._create_air_brake(air_brake)
+            with warnings.catch_warnings():
+                # The rocket these are sampled from was warned when its air
+                # brakes were added, if their curve and its drag disagree: no
+                # need to say it again at every sample
+                warnings.simplefilter("ignore", UserWarning)
+                rocket.add_surfaces(created, self._air_brake_position(air_brake.obj))
+
+        # Thrust effectors and force effectors have no stochastic
+        # version: they are carried over as they are, holding no state
+        for effector, position in self.obj.effectors:
+            rocket.add_effector(effector, position)
+        for controller in self.obj.continuous_controllers:
+            rocket.add_controller(controller)
+
+        # A controller sets its controls by name and points at no object, so
+        # each sampled rocket flies a copy of every controller of the rocket,
+        # in the order they were added
+        for controller in self.obj.controllers:
+            rocket.add_controller(deepcopy(controller))
+        for controller in self._air_brake_controllers:
+            if controller not in self.obj.controllers:
+                rocket.add_controller(deepcopy(controller))
+
+        # The sensors, each sampled rocket with its own copies. A sensor
+        # added in more than one position stays one sensor
+        sensor_copies = {}
+        for sensor, position in self.obj.sensors:
+            if sensor not in sensor_copies:
+                # pylint: disable-next=protected-access
+                sensor_copies[sensor] = sensor._detached_copy()
+            rocket.add_sensor(sensor_copies[sensor], position)
 
         for component_rail_buttons in self.rail_buttons:
             (

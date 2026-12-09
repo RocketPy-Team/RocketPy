@@ -19,6 +19,7 @@ RocketPy's User Guide
    Environment <environment.rst>
    Flight <flight.rst>
    Event Usage <event_usage.rst>
+   Controllers and Effectors <controllers.rst>
 
 .. toctree::
    :maxdepth: 2
@@ -31,6 +32,7 @@ RocketPy's User Guide
    Deployable Payload <deployable.rst>
    Controllers <controllers.rst>
    Air Brakes Example <airbrakes.rst>
+   Control Fins <control_fins.rst>
    Sensors <sensors_usage.rst>
    ../matlab/matlab.rst
 
@@ -50,6 +52,7 @@ RocketPy's User Guide
    :maxdepth: 2
    :caption: Further Analysis
 
+   Center of Pressure and Stability <center_of_pressure_and_stability.rst>
    Function <function.rst>
    Utilities <analysis.rst>
    Aerodynamic Surfaces <aerodynamics/surfaces.rst>

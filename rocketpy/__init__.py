@@ -1,4 +1,9 @@
-from .control import _Controller
+from .control import (
+    ContinuousController,
+    Controller,
+    ForceEffector,
+    ThrustEffector,
+)
 from .environment import Environment, EnvironmentAnalysis
 from .exceptions import (
     InvalidInertiaError,
@@ -34,9 +39,11 @@ from .motors import (
 )
 from .plots.compare import Compare, CompareFlights
 from .rocket import (
+    AeroCoefficient,
     AeroSurface,
     AirBrakes,
     Components,
+    ControlFins,
     EllipticalFin,
     EllipticalFins,
     Fin,
