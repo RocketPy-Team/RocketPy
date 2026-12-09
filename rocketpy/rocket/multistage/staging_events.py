@@ -20,7 +20,10 @@ def _no_action(_context):
 
 
 def after_burnout(delay, callback=None, name="After burnout"):
-    """An Event that fires ``delay`` seconds after the firing stage burns out.
+    """An Event that fires ``delay`` seconds after the motor that is
+    burning burns out: the motor of the bottom stage of what is flying at
+    that moment. Given to a stage's ``separation``, that is the stage's own
+    motor, since it is the bottom stage until it separates.
 
     Parameters
     ----------
@@ -48,12 +51,14 @@ def after_burnout(delay, callback=None, name="After burnout"):
 
 
 def at_altitude(height, callback=None, name="At altitude"):
-    """An Event that fires when the vehicle is ``height`` metres above ground.
+    """An Event that fires when the vehicle climbs to ``height`` meters
+    above ground level. It does not fire if the vehicle never gets that
+    high.
 
     Parameters
     ----------
     height : float
-        Height above ground level, in metres.
+        Height above ground level, in meters.
     callback : callable, optional
         ``callback(context)``, run when the event fires. Default: nothing.
     name : str, optional
@@ -104,11 +109,8 @@ def at_time(time, callback=None, name="At time"):
 
 
 def at_apogee(callback=None, name="At apogee"):
-    """An Event that fires at apogee.
-
-    It uses the ``"apogee"`` trigger. A Mission runs every Flight that has such
-    an event pending with ``terminate_on_apogee=True``, so the Flight's own
-    apogee search locates it exactly.
+    """An Event that fires at apogee, the highest point of the flight,
+    found exactly.
 
     Parameters
     ----------

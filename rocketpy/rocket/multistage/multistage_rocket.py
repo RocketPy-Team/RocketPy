@@ -17,41 +17,34 @@ from rocketpy.tools import parallel_axis_theorem_from_com
 
 
 class MultiStageRocket:
-    """A launch vehicle composed of stacked stages and carried deployables.
+    """A launch vehicle made of stages stacked on top of each other, and
+    the payloads it carries.
 
-    Owns the derivation problem: given the stages and deployables, produce
-    the single-body ``Rocket`` configuration flown during each part of the
-    mission. Mass, inertia and center of mass are composed automatically.
-
-    Parameters
-    ----------
-    stages : list of Stage or Rocket, optional
-        Ordered bottom to top: stages[0] burns first (booster), stages[-1]
-        is the final, surviving stage (sustainer). A plain Rocket is
-        wrapped in a Stage with defaults (single-stage vehicle). Every
-        stage's Rocket must share one ``coordinate_system_orientation``.
-    deployables : list of Deployable, optional
-        The payloads the vehicle carries, each aboard the stage it names.
-        More can be added later with :meth:`add_deployable`.
-    stack_power_off_drag, stack_power_on_drag : optional
-        Drag overrides for the full stack, every stage attached, accepting
-        the same inputs as ``Rocket`` drag (constant, callable, CSV, ...).
-        Once a stage separates, what flies on derives its drag from its own
-        stages' curves, and a stage flying alone uses its own. When None,
-        the full stack's drag is derived the same way.
-    interstage_lengths : list of float, optional
-        Axial adapter/overlap length between consecutive stages, in
-        meters, len(stages) - 1 entries. Default zeros.
-    name : str
+    Each stage is a complete Rocket. For every group of stages and
+    payloads that flies together during a mission, MultiStageRocket builds
+    one Rocket that Flight can fly: it adds up their masses, centers of
+    mass and inertias, keeps the motor of the bottom stage, and places
+    every stage's aerodynamic surfaces at their position in the stack.
+    Mission uses it to fly each part of the mission.
 
     Attributes
     ----------
-    plots : _MultiStageRocketPlots
-        The vehicle's plots, e.g. ``vehicle.plots.draw()``; see
-        :class:`rocketpy.plots.multistage_rocket_plots._MultiStageRocketPlots`.
-    prints : _MultiStageRocketPrints
-        The vehicle's printed summaries, e.g. ``vehicle.prints.all()``; see
-        :class:`rocketpy.prints.multistage_rocket_prints._MultiStageRocketPrints`.
+    MultiStageRocket.stages : list of Stage
+        The stages, from the bottom of the stack to the top.
+    MultiStageRocket.deployables : list of Deployable
+        The payloads the vehicle carries, in the order they were added.
+    MultiStageRocket.stack_power_off_drag : optional
+        Drag coefficient of the full stack with the motor off, if given.
+    MultiStageRocket.stack_power_on_drag : optional
+        Drag coefficient of the full stack with the motor on, if given.
+    MultiStageRocket.interstage_lengths : list of float or None
+        Length, in meters, between each pair of adjacent stages, if given.
+    MultiStageRocket.name : str
+        Name of the vehicle.
+    MultiStageRocket.plots : _MultiStageRocketPlots
+        The vehicle's plots, e.g. ``vehicle.plots.draw()``.
+    MultiStageRocket.prints : _MultiStageRocketPrints
+        The vehicle's printed summaries, e.g. ``vehicle.prints.all()``.
     """
 
     def __init__(
@@ -63,6 +56,46 @@ class MultiStageRocket:
         interstage_lengths=None,
         name="MultiStageRocket",
     ):
+        """Initialize the vehicle from its stages and payloads.
+
+        Parameters
+        ----------
+        stages : list of Stage or Rocket
+            The stages, from the bottom of the stack to the top: the first
+            one ignites at liftoff and the last one never separates. A plain
+            Rocket is turned into a Stage named "stage_1", "stage_2", ...
+            by its place in the list, so a single Rocket gives a
+            single-stage vehicle. Every stage's Rocket must use the same
+            ``coordinate_system_orientation``.
+        deployables : list of Deployable, optional
+            The payloads the vehicle carries, each aboard the stage it
+            names. More can be added later with :meth:`add_deployable`.
+            Default None: no payloads.
+        stack_power_off_drag : int, float, callable, string, array, Function, optional
+            Drag coefficient of the full stack, every stage attached, with
+            the motor off. Takes the same inputs as a Rocket's
+            ``power_off_drag``. Default None: each stage's own drag curve,
+            scaled by its cross-section area relative to the stack's, is
+            added up. Whatever flies on after a separation always uses that
+            sum over its own stages, and a stage flying alone uses its own
+            curve.
+        stack_power_on_drag : int, float, callable, string, array, Function, optional
+            The same as ``stack_power_off_drag``, with the motor on.
+        interstage_lengths : list of float, optional
+            Length, in meters, between each pair of adjacent stages (an
+            adapter or a gap), one entry per pair, from the bottom up. When
+            given, each stage is placed that far above the top of the stage
+            below it, so every stage can be built in its own coordinate
+            system. Default None: the stages are not moved, so every
+            stage's Rocket must already place its parts where they sit in
+            the full vehicle, in one shared coordinate system.
+        name : str, optional
+            Name of the vehicle. Default "MultiStageRocket".
+
+        Returns
+        -------
+        None
+        """
         self.stages = [
             stage
             if isinstance(stage, Stage)
@@ -92,14 +125,38 @@ class MultiStageRocket:
         ejection=None,
         separation_delta_v=0.0,
     ):
-        """Add a carried body that is ejected during flight. Returns the
-        Deployable.
+        """Build a Deployable and put it aboard the vehicle, the same as
+        passing it in ``deployables``. The arguments are those of
+        :class:`Deployable`.
 
         Parameters
         ----------
-        stage : str, Stage, optional
-            Which stage carries it. Default: the top stage.
-        (remaining parameters match Deployable's constructor)
+        name : str
+            Name of the deployable, e.g. "payload".
+        mass : float
+            Mass carried aboard, in kg.
+        inertia : tuple of float
+            Inertia (I11, I22, I33) about its own center of mass, in kg*m^2.
+        position : float
+            Position of its center of mass in the coordinate system of the
+            stage that carries it, in meters.
+        radius : float, optional
+            Its largest radius, in meters. Default None.
+        stage : str or Stage, optional
+            The stage that carries it, by name or as the Stage itself.
+            Default None: the top stage.
+        free_rocket : Rocket, PointMassRocket, optional
+            How it flies once ejected. Default None.
+        ejection : Event, optional
+            When it is ejected. Default None: it is never released.
+        separation_delta_v : float, optional
+            Speed, in m/s, at which it and the vehicle push apart at the
+            ejection. Default 0.
+
+        Returns
+        -------
+        Deployable
+            The deployable that was added.
         """
         return self._add_deployable(
             Deployable(

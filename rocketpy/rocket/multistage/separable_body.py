@@ -1,27 +1,36 @@
-"""The body a separation event turns loose from the vehicle."""
+"""The common base of a stage and a payload: a body the vehicle releases."""
 
 
 class SeparableBody:
-    """A body that starts attached to the vehicle and becomes a free body
-    when its separation event fires. Base class for Stage and Deployable.
+    """What a stage and a payload have in common: a body that starts
+    attached to the vehicle and flies on its own once it is released.
+    Stage and Deployable are built on it.
 
-    Parameters
+    Attributes
     ----------
-    name : str
-        Unique body name within the vehicle; used to group Mission
-        results (e.g. ``mission.flights["booster"]``).
-    separation_delta_v : float, optional
-        Relative separation speed along the stack's longitudinal axis,
-        in m/s, split by momentum conservation. Default 0.
-
-    Notes
-    -----
-    Subclasses each hold their own release-event attribute under its own
-    name (``Stage.separation``, ``Deployable.ejection``) rather than a
-    shared base attribute, since the two events are conceptually similar
-    but not interchangeable.
+    SeparableBody.name : str
+        Name of the body. Mission's results are grouped by it.
+    SeparableBody.separation_delta_v : float
+        Speed, in m/s, at which the body and the vehicle push apart when
+        it is released.
     """
 
     def __init__(self, name, separation_delta_v=0.0):
+        """Initialize the parts every separable body has.
+
+        Parameters
+        ----------
+        name : str
+            Name of the body. Each stage and payload of a vehicle needs its
+            own name, since Mission's results are grouped by it.
+        separation_delta_v : float, optional
+            Speed, in m/s, at which the body and the vehicle push apart when
+            it is released, along the vehicle's axis. It is shared between
+            the two so that momentum is conserved. Default 0.
+
+        Returns
+        -------
+        None
+        """
         self.name = name
         self.separation_delta_v = separation_delta_v

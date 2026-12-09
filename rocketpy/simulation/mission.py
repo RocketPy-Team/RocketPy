@@ -46,82 +46,77 @@ _MOTOR_TIME_FUNCTIONS = (
 
 
 class Mission:
-    """Simulate a complete mission: a vehicle that splits into multiple
-    bodies, each simulated to impact (or until max_time).
+    """Simulates a whole multistage mission: a vehicle that splits into
+    several bodies in flight, each flown until it lands or until
+    ``max_time``.
 
-    Walks the vehicle's staging Events, runs one Flight per
-    vehicle configuration with correct state handoff between them, and
-    groups the resulting Flight objects per physical body along with a
-    global event timeline.
+    The vehicle flies as one body until its first staging Event fires: a
+    stage separates, an upper stage ignites, or a payload is ejected. At
+    that moment it splits, and each part flies on as its own Flight,
+    starting from the position, velocity and attitude the vehicle had.
+    This repeats at every staging Event, for any number of stages and
+    payloads, so ``Mission`` creates every Flight itself.
 
-    Any number of stages, and any number of deployables (each riding a
-    chosen stage, ejecting independently), are supported, in any
-    combination - e.g. a deployable riding the second of three stages,
-    ejecting after the first stage separates but before the second does.
+    When two staging Events fire at the same moment, both are applied,
+    separations and ignitions first, then ejections in the order the
+    payloads were added. ``Mission`` flies copies of the Events and never
+    changes the ones the user passed in.
 
-    Every staging moment is a :class:`rocketpy.Event`: a Stage's
-    ``separation`` and ``ignition`` and a Deployable's ``ejection`` (see
-    ``after_burnout``, ``at_altitude``, ``at_time`` and ``at_apogee`` in
-    ``rocketpy.rocket.multistage``). Each configuration flies until the first
-    of its pending Events fires, and splits there; Events that fire in the
-    same step are applied together, separation or ignition first, then
-    deployables in the order they were added. Mission flies a copy of each
-    Event and never modifies the user's own; ``fired_events`` records which
-    one caused each split.
+    Parachutes:
 
-    A stage's parachutes fly only once it flies alone, with or without
-    payloads still aboard; a configuration of stacked stages has none. A
-    parachute deployed before a split (e.g. a carrier's drogue, before it
-    releases a payload) stays deployed on the body that keeps that stage:
-    it deploys again just after the split, with whatever lag it had left,
-    so it opens when it would have. The next configuration's Flight
-    lists it in its ``parachute_events`` at that moment. A parachute a later
-    one replaced does not deploy again. A parachute descent integrates
-    neither the attitude nor the angular velocity, so a split during one
-    hands on no rotation, and the children's offsets and
-    ``separation_delta_v`` follow the body axis the vehicle had when the
-    parachute opened.
-
-    Parameters
-    ----------
-    vehicle : MultiStageRocket or Rocket
-        The vehicle to fly. A plain Rocket is sugar for a single-stage
-        MultiStageRocket with nothing separable (one Flight).
-    environment : Environment
-    rail_length, inclination, heading : same vocabulary as Flight.
-    max_time : float
-        Mission-wide limit in seconds; every body's flight ends by then.
-    (remaining solver parameters are passed through to each Flight)
+    - A stage's parachutes can only open once that stage flies alone,
+      with or without payloads still aboard. While stages fly stacked
+      together, none of their parachutes open.
+    - A parachute that opened before a split stays open on the body that
+      keeps its stage, and finishes opening when it would have.
+    - While a parachute is open, RocketPy does not compute the attitude,
+      so a split during that time hands on no rotation to the parts.
 
     Attributes
     ----------
-    flights : dict
-        Body name -> list of Flight, in time order. A Flight appears
-        under every body that was aboard it.
-    timeline : list of (float, str)
-        (time, event_name) tuples sorted by time. Canonical names:
-        "ignition:<body>", "burnout:<body>" (a stage, or a deployable
-        whose free_rocket has a motor, which ignites at its ejection),
-        "liftoff",
-        "rail_departure", "separation:<stage>", "ejection:<deployable>",
-        "apogee:<flight>", "impact:<body>" and "end:<body>".
-        ``apogee`` is named after the Flight that reached it, e.g.
-        "apogee:booster+sustainer" for the stack. A body still flying at
-        ``max_time`` gets "end:<body>" there instead of an impact, and so
-        does a body whose last Flight the solver ended early (with a
-        warning). If
-        ``max_time`` comes before a staging Event fires, the mission ends
-        there, the vehicle still whole.
-    fired_events : list of (float, str, Event)
-        (time, event_name, event) for every split a staging Event caused,
-        sorted by time. ``event`` is the user's own Event, as given to the
-        Stage or Deployable, and ``event_name`` matches the timeline's.
-    plots : _MissionPlots
-        The mission's plots, e.g. ``mission.plots.timeline()``; see
-        :class:`rocketpy.plots.mission_plots._MissionPlots`.
-    prints : _MissionPrints
-        The mission's printed summaries, e.g. ``mission.prints.timeline()``;
-        see :class:`rocketpy.prints.mission_prints._MissionPrints`.
+    Mission.vehicle : MultiStageRocket
+        The vehicle that was flown. A plain Rocket passed in is wrapped
+        in a single-stage MultiStageRocket.
+    Mission.environment : Environment
+        The launch site and atmosphere every Flight uses.
+    Mission.name : str
+        Name of the mission, used in plot titles.
+    Mission.max_time : float
+        Time, in seconds after liftoff, at which every Flight stops.
+    Mission.flights : dict
+        Maps each body's name (a stage or a payload) to the list of
+        Flights it took part in, in time order. A Flight that carried
+        several bodies appears under each of them; for example the first
+        Flight of a two-stage rocket appears under both stages.
+    Mission.all_flights : list of Flight
+        Every Flight of the mission once, in the order they were
+        simulated.
+    Mission.timeline : list of (float, str)
+        Every event of the mission as ``(time, name)``, sorted by time.
+        The names are:
+
+        - ``"liftoff"`` and ``"rail_departure"``;
+        - ``"ignition:<body>"`` and ``"burnout:<body>"``, for each stage,
+          and for each payload whose ``free_rocket`` has a motor (it
+          ignites when the payload is ejected);
+        - ``"separation:<stage>"`` and ``"ejection:<payload>"``;
+        - ``"apogee:<flight>"``, named after the Flight that reached it,
+          e.g. ``"apogee:booster+sustainer"`` for the full stack;
+        - ``"impact:<body>"`` when a body lands;
+        - ``"end:<body>"`` when a body is still flying at ``max_time``,
+          or when its Flight stopped early because the solver failed
+          (that Flight warns about it).
+
+        If ``max_time`` comes before a staging Event fires, the mission
+        ends there with the vehicle still whole.
+    Mission.fired_events : list of (float, str, Event)
+        ``(time, name, event)`` for every split, sorted by time. ``event``
+        is the Event the user gave the Stage or Deployable, and ``name``
+        matches the timeline entry.
+    Mission.plots : _MissionPlots
+        The mission's plots, e.g. ``mission.plots.timeline()``.
+    Mission.prints : _MissionPrints
+        The mission's printed summaries, e.g. ``mission.prints.timeline()``.
     """
 
     def __init__(
@@ -139,6 +134,49 @@ class Mission:
         ode_solver="LSODA",
         verbose=False,
     ):
+        """Flies the whole mission. Every Flight is simulated here, so the
+        results are ready as soon as the Mission is created.
+
+        Parameters
+        ----------
+        vehicle : MultiStageRocket or Rocket
+            The vehicle to fly. A plain Rocket flies as a single stage,
+            which gives exactly one Flight.
+        environment : Environment
+            The launch site and atmosphere.
+        rail_length : int, float
+            Length of the launch rail, in meters, as in Flight.
+        inclination : int, float, optional
+            Rail inclination relative to the ground, in degrees, as in
+            Flight. Default 80.
+        heading : int, float, optional
+            Heading angle of the rail relative to North, in degrees, as in
+            Flight. Default 90.
+        name : str, optional
+            Name of the mission, used in plot titles. Default "Mission".
+        max_time : int, float, optional
+            Time, in seconds after liftoff, at which every Flight stops,
+            whether or not it has landed. Default 600.
+        rtol : float, array, optional
+            Maximum relative error tolerance of the solver, passed to every
+            Flight. Default 1e-6.
+        atol : float, array, optional
+            Maximum absolute error tolerance of the solver, passed to every
+            Flight. Default None, which uses Flight's default.
+        time_overshoot : bool, optional
+            If True, the solver may step past the moments when parachute
+            triggers and controllers are checked, and their inputs are
+            interpolated, which is usually faster. Passed to every Flight.
+            Default True.
+        ode_solver : str, optional
+            Solver used by every Flight, as in Flight. Default "LSODA".
+        verbose : bool, optional
+            If True, every Flight reports its progress. Default False.
+
+        Returns
+        -------
+        None
+        """
         self.vehicle = (
             vehicle
             if isinstance(vehicle, MultiStageRocket)
