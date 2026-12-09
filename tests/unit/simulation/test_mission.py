@@ -865,6 +865,31 @@ def test_trajectories_3d_wraps_all_flights_through_compare_flights(example_plain
     assert mission.trajectories_3d(filename=None) is None
 
 
+def test_both_trajectory_plots_share_a_view_and_name_every_flight(
+    example_plain_env,
+):
+    # trajectories_3d and plot_trajectory_events draw the same flights, so
+    # they look from the same angle, and each has a legend that tells every
+    # flight apart: the sustainer's unlit coast and its burn share a name.
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    views, labels = [], []
+    for plot in (mission.trajectories_3d, mission.plot_trajectory_events):
+        plot(filename=None)
+        ax = plt.gcf().axes[0]
+        views.append((ax.elev, ax.azim))
+        labels.append([text.get_text() for text in ax.get_legend().get_texts()])
+        plt.close("all")
+
+    assert views[0] == views[1]
+    flights = labels[0]
+    assert len(flights) == len(mission.all_flights)
+    assert len(set(flights)) == len(flights)
+    assert "sustainer (coasting)" in flights
+    assert labels[1][: len(flights)] == flights
+
+
 def test_positions_wraps_all_flights_through_compare_flights(example_plain_env):
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])

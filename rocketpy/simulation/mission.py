@@ -198,29 +198,80 @@ class Mission:
         """
         return list(self._all_flights)
 
-    def trajectories_3d(self, figsize=(7, 7), legend=None, filename=None):
+    def trajectories_3d(self, figsize=(10, 8), legend=True, filename=None):
         """Plain 3D trajectory plot for every flight in this mission, with
         no event markers - the mission-level equivalent of a single
-        ``Flight``'s own ``flight.plots.trajectory_3d()``, so a caller
-        doesn't need to reach for :class:`CompareFlights` directly for
-        this. See :meth:`plot_trajectory_events` for the same plot with
-        every timeline event marked.
+        ``Flight``'s own ``flight.plots.trajectory_3d()``. It is
+        :meth:`plot_trajectory_events` without the events: same view, same
+        axes, same legend.
 
         Parameters
         ----------
         figsize : tuple, optional
-            Passed through to CompareFlights.trajectories_3d(). Default
-            (7, 7).
+            Figure size, (width, height) in inches. Default (10, 8).
         legend : bool | None, optional
-            Passed through to CompareFlights.trajectories_3d(). Default
-            None (shows the legend).
+            Whether to show the legend, which names every flight. Default
+            True; None also shows it.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
         """
-        CompareFlights(self.all_flights).trajectories_3d(
-            figsize=figsize, legend=legend, filename=filename
-        )
+        _, ax = self._draw_trajectories(f"{self.name}: Trajectories", figsize=figsize)
+        if legend or legend is None:
+            ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
+        show_or_save_plot(filename)
+
+    def _draw_trajectories(self, title, figsize):
+        """A 3D figure with one line per flight, labelled so that every
+        flight in the legend is told apart, looking from the angle both
+        trajectory plots share. Returns the figure and its axes."""
+        fig = plt.figure(figsize=figsize)
+        # Room on the right for the legend, which sits outside the axes
+        fig.subplots_adjust(left=0.0, right=0.75, bottom=0.05, top=0.93)
+        ax = fig.add_subplot(111, projection="3d")
+        points = []
+        for flight, label in zip(self.all_flights, self._flight_labels()):
+            xyz = np.array([state[1:4] for state in flight.solution], dtype=float)
+            points.append(xyz)
+            ax.plot(xyz[:, 0], xyz[:, 1], xyz[:, 2], label=label, linewidth=1.5)
+        # Fixed limits, so markers drawn later do not rescale the axes and
+        # both trajectory plots of a mission frame it alike
+        points = np.vstack(points)
+        for set_limits, low, high in zip(
+            (ax.set_xlim, ax.set_ylim, ax.set_zlim),
+            points.min(axis=0),
+            points.max(axis=0),
+        ):
+            pad = 0.03 * (high - low) or 1.0
+            set_limits(low - pad, high + pad)
+        ax.set_xlabel("X - East (m)")
+        ax.set_ylabel("Y - North (m)")
+        ax.set_zlabel("Z - Altitude (m)")
+        ax.set_title(title)
+        ax.view_init(elev=_TRAJECTORY_VIEW[0], azim=_TRAJECTORY_VIEW[1])
+        return fig, ax
+
+    def _flight_labels(self):
+        """A legend label for each flight in ``all_flights``: its name, and
+        when two flights share a name, " (coasting)" on the one a stage
+        flies unlit before its ignition, then a number if still needed."""
+        names = [flight.name for flight in self.all_flights]
+        stage_names = {stage.name for stage in self.vehicle.stages}
+        labels = []
+        for flight in self.all_flights:
+            label = flight.name
+            if (
+                names.count(flight.name) > 1
+                and isinstance(flight.rocket.motor, EmptyMotor)
+                and flight.name.split("+")[0] in stage_names
+            ):
+                label += " (coasting)"
+            labels.append(label)
+        for index, label in enumerate(labels):
+            repeats = labels[:index].count(label)
+            if repeats or labels.count(label) > 1:
+                labels[index] = f"{label} ({repeats + 1})"
+        return labels
 
     def positions(
         self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
@@ -398,14 +449,9 @@ class Mission:
             Path to save the plot to. Default None, which shows it
             instead.
         """
-        fig = plt.figure(figsize=(10, 10))
-        ax = fig.add_subplot(111, projection="3d")
-
-        for flight in self.all_flights:
-            xs = [state[1] for state in flight.solution]
-            ys = [state[2] for state in flight.solution]
-            zs = [state[3] for state in flight.solution]
-            ax.plot(xs, ys, zs, label=flight.name, linewidth=1.5)
+        _, ax = self._draw_trajectories(
+            f"{self.name}: Trajectory with Events", figsize=(10, 8)
+        )
 
         seen_event_types = set()
         for time, name in self.timeline:
@@ -430,13 +476,7 @@ class Mission:
             )
             seen_event_types.add(event_type)
 
-        ax.set_xlabel("X (m)")
-        ax.set_ylabel("Y (m)")
-        ax.set_zlabel("Z (m)")
-        ax.set_title(f"{self.name}: Trajectory with Events")
-        ax.legend(loc="upper left", bbox_to_anchor=(1.05, 1), fontsize=8)
-        plt.tight_layout()
-
+        ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
         show_or_save_plot(filename)
 
     def _simulate(self):
@@ -1400,6 +1440,10 @@ def _drop_repeated_last_row(flight):
     last, before = flight.solution.raw_row(-1), flight.solution.raw_row(-2)
     if len(last) == len(before) and np.array_equal(last, before):
         flight.solution._drop_last()
+
+
+# Elevation and azimuth, in degrees, of both 3D trajectory plots.
+_TRAJECTORY_VIEW = (30, -60)
 
 
 def _first_covering(flights, time, tolerance=1e-6):
