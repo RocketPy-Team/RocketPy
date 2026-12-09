@@ -343,10 +343,10 @@ class Mission:
         return positions
 
     def plot_timeline(self, filename=None):
-        """Plot altitude vs time for every flight in this mission, with
-        every timeline event (ignition, burnout, separation, ejection,
-        apogee, impact, ...) marked and labeled at its own time - a
-        "mission profile" chart.
+        """Plot altitude above ground level vs time for every flight in
+        this mission, as Flight's own plots do, with every timeline event
+        (ignition, burnout, separation, ejection, apogee, impact, ...)
+        marked and labeled at its own time - a "mission profile" chart.
 
         Reads only ``self.timeline``'s ``(time, name)`` tuples and each
         flight's own solution - nothing here assumes how a timeline
@@ -366,7 +366,9 @@ class Mission:
 
         for flight in self.all_flights:
             times = [state[0] for state in flight.solution]
-            altitudes = [state[3] for state in flight.solution]
+            altitudes = [
+                state[3] - self.environment.elevation for state in flight.solution
+            ]
             ax.plot(times, altitudes, label=flight.name, linewidth=1.5)
 
         ymin, ymax = ax.get_ylim()
@@ -386,7 +388,7 @@ class Mission:
             )
 
         ax.set_xlabel("Time (s)")
-        ax.set_ylabel("Altitude (m)")
+        ax.set_ylabel("Altitude AGL (m)")
         ax.set_title(f"{self.name}: Flight Profile")
         ax.legend(
             loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8, title="Flights"

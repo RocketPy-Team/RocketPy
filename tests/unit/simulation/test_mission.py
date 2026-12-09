@@ -908,6 +908,24 @@ def test_both_trajectory_plots_measure_height_above_the_launch_site():
         plt.close("all")
 
 
+def test_plot_timeline_measures_height_above_the_launch_site():
+    # Like every Flight height plot, the timeline plots altitude above
+    # ground level: from a pad 1400 m above sea level the curves start at 0.
+    environment = Environment(elevation=1400)
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), environment)
+
+    mission.plot_timeline(filename=None)
+
+    ax = plt.gcf().axes[0]
+    for line in ax.get_lines():
+        heights = line.get_ydata()
+        if len(heights) > 2:  # a flight, not an event's vertical line
+            assert min(heights) < 1.0
+    assert "AGL" in ax.get_ylabel()
+    plt.close("all")
+
+
 def test_trajectories_3d_can_leave_the_legend_out(example_plain_env):
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
