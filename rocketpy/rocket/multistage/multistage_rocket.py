@@ -80,7 +80,8 @@ class MultiStageRocket:
             added up. Whatever flies on after a separation always uses that
             sum over its own stages, and a stage flying alone uses the
             curve of its ``free_rocket``, or of its ``rocket`` if it has
-            none.
+            none. On a single-stage vehicle, the one stage is the full
+            stack, so this curve replaces its ``free_rocket``'s.
         stack_power_on_drag : int, float, callable, string, array, Function, optional
             The same as ``stack_power_off_drag``, with the motor on.
         interstage_lengths : list of float, optional
@@ -366,9 +367,10 @@ class MultiStageRocket:
     def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
         """Return the single-body Rocket for one part of the mission.
 
-        A single active stage with no deployables and no axial offset uses
-        its own Rocket directly, unless ``unlit`` is set or the stage is the
-        whole vehicle and a stack drag override replaces its drag.
+        A single active stage flies as its ``free_rocket``, if it has one.
+        With no deployables and no axial offset it uses that Rocket (or its
+        own ``rocket``) directly, unless ``unlit`` is set or the stage is
+        the whole vehicle and a stack drag override replaces its drag.
 
         Composes mass, inertia and CoM of the listed stages and
         deployables (parallel axis theorem), attaches the bottom
@@ -410,6 +412,11 @@ class MultiStageRocket:
         if len(active_stages) == 1:
             # The only stage flying flies as its free_rocket, if it has one
             active_stages = (active_stages[0]._flying_alone(),)
+        return self._compose(active_stages, carried_deployables, unlit)
+
+    def _compose(self, active_stages, carried_deployables=(), unlit=False):
+        """The Rocket of :meth:`flight_rocket`, built from each stage's
+        ``rocket`` as given, with no stage swapped for its ``free_rocket``."""
         bottom_rocket = active_stages[0].rocket
         bottom_offset = self._stack_position_of(active_stages[0])
         if self._flies_as_its_own_rocket(active_stages, carried_deployables, unlit):

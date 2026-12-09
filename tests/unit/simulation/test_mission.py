@@ -540,8 +540,8 @@ def test_two_stage_mission_splits_separation_delta_v_by_momentum_conservation(
 def _single_stage_with_deployable_vehicle(
     deployable_delta_v=0.0, ejection=None, *, payload_com=0.0, payload_motor=None
 ):
-    """A carrier stage with a payload that ejects at apogee, via a fully
-    built free_rocket (no add_surface() aerodynamics). ``payload_motor`` is
+    """A carrier stage with a payload that ejects at apogee, flying
+    afterwards as its own free_rocket. ``payload_motor`` is
     an optional ``(motor, position)`` for the payload; the deployable's mass
     is the loaded payload's.
     """
@@ -2851,7 +2851,11 @@ def _flying_alone(stage, drag, radius):
     free_rocket = Rocket(
         radius=radius,
         mass=rocket.mass,
-        inertia=(rocket.I_11_without_motor, rocket.I_22_without_motor, 0.01),
+        inertia=(
+            rocket.I_11_without_motor,
+            rocket.I_22_without_motor,
+            rocket.I_33_without_motor,
+        ),
         power_off_drag=drag,
         power_on_drag=drag,
         center_of_mass_without_motor=rocket.center_of_mass_without_motor,
@@ -2907,3 +2911,27 @@ def test_a_late_igniting_stage_burns_as_its_free_rocket(example_plain_env):
     assert burning.rocket.power_off_drag(0.3) == pytest.approx(1.5)
     assert burning.rocket.motor.burn_start_time == pytest.approx(2.5)
     assert sustainer_alone.motor.burn_start_time == pytest.approx(0.0)
+
+
+def test_mission_rejects_a_free_rocket_changed_after_its_stage_was_built(
+    example_plain_env,
+):
+    # The stage checks its free_rocket when it is built, and the mission
+    # checks it again: here the booster's free_rocket got another motor since.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    booster_alone = _flying_alone(booster, drag=2.0, radius=0.1)
+    booster = Stage(
+        name="booster",
+        rocket=booster.rocket,
+        separation=booster.separation,
+        free_rocket=booster_alone,
+    )
+    booster_alone.add_motor(
+        PointMassMotor(
+            thrust_source=10, dry_mass=1.0, propellant_initial_mass=2.0, burn_time=5
+        ),
+        booster.rocket.motor_position,
+    )
+
+    with pytest.raises(ValueError, match="booster.*motor"):
+        _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)

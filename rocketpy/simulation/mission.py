@@ -12,6 +12,7 @@ from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.mission_plots import _MissionPlots
 from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
+from rocketpy.rocket.multistage.stage import _check_free_rocket
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
@@ -240,6 +241,9 @@ class Mission:
                 "liftoff, so it cannot take an ignition Event or an "
                 "ignition_delay."
             )
+        for stage in self.vehicle.stages:
+            # Either rocket may have changed since the stage was built
+            _check_free_rocket(stage.name, stage.rocket, stage.free_rocket)
 
         self._warn_about_inexact_events()
 

@@ -42,10 +42,10 @@ class _MultiStageRocketPlots:
         self.vehicle = vehicle
 
     def draw(self, vis_args=None, plane=None, *, filename=None):
-        """Draw the stacked vehicle: every stage's aerodynamic surfaces and
-        motor, with each stage's span and each deployable's position marked
-        and labeled on top of the rocket's silhouette. At least one stage
-        must have an aerodynamic surface.
+        """Draw the stacked vehicle: the aerodynamic surfaces and motor of
+        every stage's ``rocket``, with each stage's span and each
+        deployable's position marked and labeled on top of the rocket's
+        silhouette. At least one stage must have an aerodynamic surface.
 
         Parameters
         ----------
@@ -72,7 +72,8 @@ class _MultiStageRocketPlots:
                 "The plane must be 'xz' (or 'yaw') or 'yz' (or 'pitch'), "
                 f"got {plane!r}."
             )
-        stack = vehicle.flight_rocket(
+        # Each stage drawn as its rocket, the stage as it sits in the stack
+        stack = vehicle._compose(
             active_stages=tuple(vehicle.stages),
             carried_deployables=tuple(vehicle.deployables),
         )

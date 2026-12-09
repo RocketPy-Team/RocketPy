@@ -15,6 +15,7 @@ from rocketpy.rocket.multistage import (
     at_time,
     axial_extent,
 )
+from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
 
 
@@ -1647,7 +1648,11 @@ def _copy_of(rocket, motor=None, **changes):
     arguments = {
         "radius": rocket.radius,
         "mass": rocket.mass,
-        "inertia": (rocket.I_11_without_motor, rocket.I_22_without_motor, 0.005),
+        "inertia": (
+            rocket.I_11_without_motor,
+            rocket.I_22_without_motor,
+            rocket.I_33_without_motor,
+        ),
         "power_off_drag": 0.9,
         "power_on_drag": 0.9,
         "center_of_mass_without_motor": rocket.center_of_mass_without_motor,
@@ -1676,6 +1681,7 @@ def test_a_stage_alone_is_its_free_rocket_and_stacked_is_its_rocket():
         ({"mass": 6.0}, "mass"),
         ({"center_of_mass_without_motor": 2.5}, "center of"),
         ({"coordinate_system_orientation": "nose_to_tail"}, "orientation"),
+        ({"inertia": (5.0, 5.0, 0.05)}, "inertia"),
     ],
 )
 def test_a_stage_free_rocket_must_be_the_same_stage(changes, message):
@@ -1700,6 +1706,51 @@ def test_a_stage_free_rocket_must_have_the_same_motor():
 
     with pytest.raises(ValueError, match="sustainer.*motor"):
         Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=other_motor)
+
+
+def test_a_stage_free_rocket_must_start_its_burn_when_the_rocket_does():
+    # 100 N from 0.5 s to 1 s gives the same impulse and burnout as the
+    # sustainer's 50 N from 0 to 1 s, but a different burn.
+    _, sustainer = _two_stage_vehicle()
+    late_burn = _copy_of(
+        sustainer.rocket,
+        motor=PointMassMotor(
+            thrust_source=100,
+            dry_mass=0.5,
+            propellant_initial_mass=1.0,
+            burn_time=(0.5, 1.0),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="sustainer.*motor"):
+        Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=late_burn)
+
+
+def test_a_stage_free_rocket_must_be_the_same_class_as_its_rocket():
+    _, sustainer = _two_stage_vehicle()
+    rocket = sustainer.rocket
+    point_mass = PointMassRocket(
+        radius=rocket.radius,
+        mass=rocket.mass,
+        center_of_mass_without_motor=rocket.center_of_mass_without_motor,
+        power_off_drag=0.9,
+        power_on_drag=0.9,
+    )
+    point_mass.add_motor(rocket.motor, rocket.motor_position)
+
+    with pytest.raises(ValueError, match="sustainer.*class"):
+        Stage(name="sustainer", rocket=rocket, free_rocket=point_mass)
+
+
+def test_draw_shows_a_lone_stage_as_its_rocket(calisto_robust):
+    # The free_rocket has no surfaces, so the drawing must come from the
+    # rocket, the stage as it sits on the pad.
+    alone = _copy_of(calisto_robust)
+    vehicle = MultiStageRocket(
+        stages=[Stage(name="only", rocket=calisto_robust, free_rocket=alone)]
+    )
+
+    assert vehicle.draw(filename=None) is None
 
 
 def test_a_stage_free_rocket_must_be_a_rocket():

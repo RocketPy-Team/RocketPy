@@ -96,7 +96,7 @@ class Stage(SeparableBody):
             fins or a tail and no nose cone, its top is ``length`` above its
             lowest surface. With no surfaces at all, its bottom is at
             position 0 of its coordinate system. Default None.
-        free_rocket : Rocket, PointMassRocket, optional
+        free_rocket : Rocket, optional
             The stage when it is the only stage flying: after the stage
             below separates, when the stages above have separated from it,
             or from the pad for a single-stage vehicle. Use it when the
@@ -104,11 +104,13 @@ class Stage(SeparableBody):
             example a booster whose ``rocket`` has only its fins and body,
             since the stage above covers its top, while its ``free_rocket``
             also has the drag of its open top, or a full-body model of the
-            stage alone. It is the same stage, so it must have the same mass,
-            center of mass, motor and ``coordinate_system_orientation`` as
-            ``rocket``; its aerodynamic surfaces, drag, parachutes and rail
-            buttons may differ. Default None: the stage flies alone as
-            ``rocket``.
+            stage alone. It is the same stage, so it must be the same class
+            as ``rocket``, with the same mass, center of mass, inertia,
+            motor and ``coordinate_system_orientation``; its aerodynamic
+            surfaces, drag, parachutes and rail buttons may differ. For a
+            single-stage vehicle, the vehicle's ``stack_power_off_drag`` and
+            ``stack_power_on_drag``, if given, still replace its drag.
+            Default None: the stage flies alone as ``rocket``.
 
         Returns
         -------
@@ -164,7 +166,8 @@ class Stage(SeparableBody):
 
 def _check_free_rocket(name, rocket, free_rocket):
     """Raise unless ``free_rocket`` describes the same stage as ``rocket``:
-    the same mass, center of mass, motor and orientation."""
+    the same class, mass, center of mass, inertia, motor and
+    orientation."""
     if free_rocket is None:
         return
     if not isinstance(free_rocket, Rocket):
@@ -176,19 +179,37 @@ def _check_free_rocket(name, rocket, free_rocket):
     def differ(first, second):
         return not math.isclose(first, second, rel_tol=1e-6, abs_tol=1e-9)
 
+    def differ_all(pairs):
+        return any(differ(first, second) for first, second in pairs)
+
+    rocket_motor, free_motor = rocket.motor, free_rocket.motor
     mismatch = None
-    if free_rocket.coordinate_system_orientation != (
+    if type(free_rocket) is not type(rocket):
+        mismatch = "class"
+    elif free_rocket.coordinate_system_orientation != (
         rocket.coordinate_system_orientation
     ):
         mismatch = "coordinate_system_orientation"
     elif differ(free_rocket.total_mass(0), rocket.total_mass(0)):
         mismatch = "mass"
-    elif differ(
-        free_rocket.center_of_dry_mass_position, rocket.center_of_dry_mass_position
-    ) or differ(free_rocket.center_of_mass(0), rocket.center_of_mass(0)):
+    elif differ_all(
+        [
+            (
+                free_rocket.center_of_dry_mass_position,
+                rocket.center_of_dry_mass_position,
+            ),
+            (free_rocket.center_of_mass(0), rocket.center_of_mass(0)),
+        ]
+    ):
         mismatch = "center of mass"
-    elif differ(free_rocket.motor.burn_out_time, rocket.motor.burn_out_time) or differ(
-        free_rocket.motor.total_impulse, rocket.motor.total_impulse
+    elif differ_all(
+        (getattr(free_rocket, axis), getattr(rocket, axis))
+        for axis in ("dry_I_11", "dry_I_22", "dry_I_33")
+    ):
+        mismatch = "inertia"
+    elif differ_all(
+        (getattr(free_motor, attribute), getattr(rocket_motor, attribute))
+        for attribute in ("burn_start_time", "burn_out_time", "total_impulse")
     ):
         mismatch = "motor"
     if mismatch is not None:
