@@ -157,7 +157,10 @@ def test_a_failed_solver_step_ends_the_flight_where_it_failed(
             return super()._step_impl()
 
     monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", FailsAfterApogee)
-    with pytest.warns(UserWarning, match=r"solver failed at t=26\.\d+ s"):
+    with pytest.warns(
+        UserWarning,
+        match=r"solver failed at t=\d+\.\d+ s \(repeated convergence failures\)",
+    ):
         flight = Flight(
             environment=example_spaceport_env,
             rocket=calisto_robust,
@@ -169,6 +172,49 @@ def test_a_failed_solver_step_ends_the_flight_where_it_failed(
     times = flight.solution.time
     assert np.all(np.diff(times) > 0)
     assert fail_at <= flight.t_final < drogue_opens
+    assert times[-1] == flight.t_final
+    assert flight.x(flight.t_final) == pytest.approx(flight.solution[-1][1])
+
+
+def test_a_solver_failing_on_the_first_step_of_a_phase_ends_the_flight_there(
+    flight_calisto_robust, calisto_robust, example_spaceport_env, monkeypatch
+):
+    """A phase's solver can fail on its very first step, before it has made
+    any progress. The flight ends at the start of that phase, the last time
+    it has a state for, with a warning.
+
+    Here the first solver to start after apogee, the one flying the drogue
+    while it opens, fails at once.
+    """
+    apogee_time = flight_calisto_robust.apogee_time
+    drogue_opens = flight_calisto_robust.parachute_events[0][0] + 1.5
+
+    class FailsFirstStepAfterApogee(LSODA):
+        """LSODA whose first step fails when it starts after apogee."""
+
+        def _step_impl(self):
+            if self.t_old is None and self.t > apogee_time:
+                return False, "repeated convergence failures"
+            return super()._step_impl()
+
+    monkeypatch.setitem(
+        flight_module.ODE_SOLVER_MAP, "LSODA", FailsFirstStepAfterApogee
+    )
+    with pytest.warns(
+        UserWarning,
+        match=r"solver failed at t=\d+\.\d+ s \(repeated convergence failures\)",
+    ):
+        flight = Flight(
+            environment=example_spaceport_env,
+            rocket=calisto_robust,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+        )
+
+    times = flight.solution.time
+    assert np.all(np.diff(times) > 0)
+    assert apogee_time < flight.t_final < drogue_opens
     assert times[-1] == flight.t_final
     assert flight.x(flight.t_final) == pytest.approx(flight.solution[-1][1])
 
