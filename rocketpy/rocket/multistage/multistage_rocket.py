@@ -24,8 +24,9 @@ class MultiStageRocket:
     payloads that flies together during a mission, MultiStageRocket builds
     one Rocket that Flight can fly: it adds up their masses, centers of
     mass and inertias, keeps the motor of the bottom stage, and places
-    every stage's aerodynamic surfaces at their position in the stack.
-    Mission uses it to fly each part of the mission.
+    every stage's aerodynamic surfaces at their position in the stack. A
+    stage that is the only stage flying flies as its ``free_rocket``, if
+    it has one. Mission uses it to fly each part of the mission.
 
     Attributes
     ----------
@@ -77,8 +78,9 @@ class MultiStageRocket:
             ``power_off_drag``. Default None: each stage's own drag curve,
             scaled by its cross-section area relative to the stack's, is
             added up. Whatever flies on after a separation always uses that
-            sum over its own stages, and a stage flying alone uses its own
-            curve.
+            sum over its own stages, and a stage flying alone uses the
+            curve of its ``free_rocket``, or of its ``rocket`` if it has
+            none.
         stack_power_on_drag : int, float, callable, string, array, Function, optional
             The same as ``stack_power_off_drag``, with the motor on.
         interstage_lengths : list of float, optional
@@ -405,6 +407,9 @@ class MultiStageRocket:
         -------
         Rocket
         """
+        if len(active_stages) == 1:
+            # The only stage flying flies as its free_rocket, if it has one
+            active_stages = (active_stages[0]._flying_alone(),)
         bottom_rocket = active_stages[0].rocket
         bottom_offset = self._stack_position_of(active_stages[0])
         if self._flies_as_its_own_rocket(active_stages, carried_deployables, unlit):

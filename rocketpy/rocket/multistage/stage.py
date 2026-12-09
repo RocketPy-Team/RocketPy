@@ -1,6 +1,9 @@
 """One stage of a multistage rocket."""
 
+import math
+
 from rocketpy.rocket.multistage.separable_body import SeparableBody
+from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events import Event
 
 
@@ -15,7 +18,10 @@ class Stage(SeparableBody):
         Name of the stage, e.g. "booster". Mission's results are grouped
         by it.
     Stage.rocket : Rocket
-        The stage as a Rocket that could fly by itself.
+        The stage as part of the stack.
+    Stage.free_rocket : Rocket or None
+        The stage flying alone, if it flies differently from ``rocket``
+        then.
     Stage.separation : Event or None
         When this stage separates from the stages above it. None for a
         stage that never separates, such as the top stage.
@@ -40,6 +46,7 @@ class Stage(SeparableBody):
         ignition=None,
         ignition_delay=0.0,
         length=None,
+        free_rocket=None,
     ):
         """Initialize a stage from the Rocket that describes it.
 
@@ -50,10 +57,12 @@ class Stage(SeparableBody):
             payload of a vehicle needs its own name, since Mission's results
             are grouped by it.
         rocket : Rocket
-            The stage as a complete Rocket that could fly by itself: its
-            structure, its motor, its aerodynamic surfaces and its
-            parachutes. Its parachutes can only open once the stage flies
-            alone.
+            The stage as a complete Rocket: its structure, its motor, its
+            aerodynamic surfaces and its parachutes. While stacked with
+            other stages, the vehicle's aerodynamics are the sum of every
+            stage's surfaces and drag. Its parachutes can only open once
+            the stage flies alone. Without a ``free_rocket``, the stage also
+            flies alone as this Rocket.
         separation : Event, optional
             When this stage separates from the stages above it. Use one of
             the ready-made Events, such as ``after_burnout(0.5)`` (half a
@@ -87,6 +96,19 @@ class Stage(SeparableBody):
             fins or a tail and no nose cone, its top is ``length`` above its
             lowest surface. With no surfaces at all, its bottom is at
             position 0 of its coordinate system. Default None.
+        free_rocket : Rocket, PointMassRocket, optional
+            The stage when it is the only stage flying: after the stage
+            below separates, when the stages above have separated from it,
+            or from the pad for a single-stage vehicle. Use it when the
+            stage's aerodynamics differ between stacked and alone, for
+            example a booster whose ``rocket`` has only its fins and body,
+            since the stage above covers its top, while its ``free_rocket``
+            also has the drag of its open top, or a full-body model of the
+            stage alone. It is the same stage, so it must have the same mass,
+            center of mass, motor and ``coordinate_system_orientation`` as
+            ``rocket``; its aerodynamic surfaces, drag, parachutes and rail
+            buttons may differ. Default None: the stage flies alone as
+            ``rocket``.
 
         Returns
         -------
@@ -121,3 +143,57 @@ class Stage(SeparableBody):
         self.ignition = ignition
         self.ignition_delay = ignition_delay
         self.length = length
+        _check_free_rocket(name, rocket, free_rocket)
+        self.free_rocket = free_rocket
+
+    def _flying_alone(self):
+        """This stage as it flies when it is the only stage flying: its
+        free_rocket in place of its rocket, if it has one."""
+        if self.free_rocket is None:
+            return self
+        return Stage(
+            name=self.name,
+            rocket=self.free_rocket,
+            separation=self.separation,
+            separation_delta_v=self.separation_delta_v,
+            ignition=self.ignition,
+            ignition_delay=self.ignition_delay,
+            length=self.length,
+        )
+
+
+def _check_free_rocket(name, rocket, free_rocket):
+    """Raise unless ``free_rocket`` describes the same stage as ``rocket``:
+    the same mass, center of mass, motor and orientation."""
+    if free_rocket is None:
+        return
+    if not isinstance(free_rocket, Rocket):
+        raise TypeError(
+            f"Stage '{name}': free_rocket must be a Rocket or None, got "
+            f"{free_rocket!r}."
+        )
+
+    def differ(first, second):
+        return not math.isclose(first, second, rel_tol=1e-6, abs_tol=1e-9)
+
+    mismatch = None
+    if free_rocket.coordinate_system_orientation != (
+        rocket.coordinate_system_orientation
+    ):
+        mismatch = "coordinate_system_orientation"
+    elif differ(free_rocket.total_mass(0), rocket.total_mass(0)):
+        mismatch = "mass"
+    elif differ(
+        free_rocket.center_of_dry_mass_position, rocket.center_of_dry_mass_position
+    ) or differ(free_rocket.center_of_mass(0), rocket.center_of_mass(0)):
+        mismatch = "center of mass"
+    elif differ(free_rocket.motor.burn_out_time, rocket.motor.burn_out_time) or differ(
+        free_rocket.motor.total_impulse, rocket.motor.total_impulse
+    ):
+        mismatch = "motor"
+    if mismatch is not None:
+        raise ValueError(
+            f"Stage '{name}': its free_rocket has a different {mismatch} from "
+            "its rocket. The free_rocket is the same stage flying alone, so "
+            "only its aerodynamics, parachutes and rail buttons may differ."
+        )

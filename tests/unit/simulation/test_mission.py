@@ -2842,3 +2842,68 @@ def test_events_that_flight_also_marks_look_the_same_in_mission_plots(
         drawn = handle.get_paths()[0].vertices
         expected = MarkerStyle(marker).get_path().vertices
         assert np.allclose(drawn / abs(drawn).max(), expected / abs(expected).max())
+
+
+def _flying_alone(stage, drag, radius):
+    """A free_rocket for ``stage``: the same mass, motor and center of mass
+    as its own Rocket, but its own drag, as a stage flying alone has."""
+    rocket = stage.rocket
+    free_rocket = Rocket(
+        radius=radius,
+        mass=rocket.mass,
+        inertia=(rocket.I_11_without_motor, rocket.I_22_without_motor, 0.01),
+        power_off_drag=drag,
+        power_on_drag=drag,
+        center_of_mass_without_motor=rocket.center_of_mass_without_motor,
+    )
+    free_rocket.add_motor(rocket.motor, rocket.motor_position)
+    return free_rocket
+
+
+def test_stages_fly_alone_as_their_free_rocket(example_plain_env):
+    # While stacked, each stage counts with its own rocket. Once a stage is
+    # the only stage flying, it flies as its free_rocket: the falling booster
+    # with its own drag, the sustainer with its own drag and parachute.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    booster_alone = _flying_alone(booster, drag=2.0, radius=0.1)
+    sustainer_alone = _flying_alone(sustainer, drag=1.5, radius=0.08)
+    sustainer_alone.add_parachute("main", cd_s=1.0, trigger="apogee")
+    booster = Stage(
+        name="booster",
+        rocket=booster.rocket,
+        separation=booster.separation,
+        free_rocket=booster_alone,
+    )
+    sustainer = Stage(
+        name="sustainer", rocket=sustainer.rocket, free_rocket=sustainer_alone
+    )
+
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    stack, falling_booster = mission.flights["booster"]
+    sustainer_flight = mission.flights["sustainer"][-1]
+    assert stack.rocket.power_off_drag(0.3) < 1.0
+    assert falling_booster.rocket.power_off_drag(0.3) == pytest.approx(2.0)
+    assert sustainer_flight.rocket.power_off_drag(0.3) == pytest.approx(1.5)
+    assert [p.name for p in sustainer_flight.rocket.parachutes] == ["main"]
+
+
+def test_a_late_igniting_stage_burns_as_its_free_rocket(example_plain_env):
+    # The sustainer coasts until 2.5 s, then burns. Flying alone, it is its
+    # free_rocket, with the motor moved to ignite at 2.5 s like its rocket's.
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    sustainer_alone = _flying_alone(sustainer, drag=1.5, radius=0.08)
+    sustainer = Stage(
+        name="sustainer",
+        rocket=sustainer.rocket,
+        ignition=sustainer.ignition,
+        free_rocket=sustainer_alone,
+    )
+
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+    _, coast, burning = mission.flights["sustainer"]
+    assert coast.rocket.power_off_drag(0.3) == pytest.approx(1.5)
+    assert burning.rocket.power_off_drag(0.3) == pytest.approx(1.5)
+    assert burning.rocket.motor.burn_start_time == pytest.approx(2.5)
+    assert sustainer_alone.motor.burn_start_time == pytest.approx(0.0)

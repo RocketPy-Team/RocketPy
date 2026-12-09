@@ -944,6 +944,11 @@ class Mission:
             ignition=bottom.ignition,
             ignition_delay=bottom.ignition_delay,
             length=bottom.length,
+            free_rocket=(
+                None
+                if bottom.free_rocket is None
+                else Mission._rocket_igniting_at(bottom.free_rocket, ignition_time)
+            ),
         )
         return (shifted_stage,) + active_stages[1:]
 

@@ -1639,3 +1639,71 @@ def test_vehicle_rejects_a_deployable_whose_name_is_taken(name):
 def test_vehicle_rejects_a_deployable_that_is_not_one():
     with pytest.raises(TypeError, match="Deployable"):
         MultiStageRocket(stages=list(_two_stage_vehicle()), deployables=["payload"])
+
+
+def _copy_of(rocket, motor=None, **changes):
+    """A Rocket like ``rocket``, with the given constructor arguments
+    changed, and its motor or ``motor``."""
+    arguments = {
+        "radius": rocket.radius,
+        "mass": rocket.mass,
+        "inertia": (rocket.I_11_without_motor, rocket.I_22_without_motor, 0.005),
+        "power_off_drag": 0.9,
+        "power_on_drag": 0.9,
+        "center_of_mass_without_motor": rocket.center_of_mass_without_motor,
+        "coordinate_system_orientation": rocket.coordinate_system_orientation,
+    }
+    arguments.update(changes)
+    copy_ = Rocket(**arguments)
+    copy_.add_motor(motor or rocket.motor, rocket.motor_position)
+    return copy_
+
+
+def test_a_stage_alone_is_its_free_rocket_and_stacked_is_its_rocket():
+    booster, sustainer = _two_stage_vehicle()
+    alone = _copy_of(sustainer.rocket)
+    sustainer = Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=alone)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    assert vehicle.flight_rocket((sustainer,)) is alone
+    stack = vehicle.flight_rocket((booster, sustainer))
+    assert stack.power_off_drag(0.3) != pytest.approx(alone.power_off_drag(0.3))
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"mass": 6.0}, "mass"),
+        ({"center_of_mass_without_motor": 2.5}, "center of"),
+        ({"coordinate_system_orientation": "nose_to_tail"}, "orientation"),
+    ],
+)
+def test_a_stage_free_rocket_must_be_the_same_stage(changes, message):
+    _, sustainer = _two_stage_vehicle()
+
+    with pytest.raises(ValueError, match=f"sustainer.*{message}"):
+        Stage(
+            name="sustainer",
+            rocket=sustainer.rocket,
+            free_rocket=_copy_of(sustainer.rocket, **changes),
+        )
+
+
+def test_a_stage_free_rocket_must_have_the_same_motor():
+    _, sustainer = _two_stage_vehicle()
+    other_motor = _copy_of(
+        sustainer.rocket,
+        motor=PointMassMotor(
+            thrust_source=50, dry_mass=0.5, propellant_initial_mass=1.0, burn_time=2.0
+        ),
+    )
+
+    with pytest.raises(ValueError, match="sustainer.*motor"):
+        Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=other_motor)
+
+
+def test_a_stage_free_rocket_must_be_a_rocket():
+    _, sustainer = _two_stage_vehicle()
+
+    with pytest.raises(TypeError, match="sustainer.*free_rocket"):
+        Stage(name="sustainer", rocket=sustainer.rocket, free_rocket="sustainer")
