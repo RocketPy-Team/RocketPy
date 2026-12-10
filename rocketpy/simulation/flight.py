@@ -1161,7 +1161,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             self.__set_solver_bound(phase, node)
             phase.solver.status = "running"
             while phase.solver.status == "running":
-                self.__execute_solver_step(phase)
+                failure = self.__execute_solver_step(phase)
+                if phase.solver.status == "failed":
+                    self.__end_on_solver_failure(phase, phase_index, failure)
+                    break
                 self.__process_events(phase, phase_index)
                 self.__store_row_controls()
             if phase.over:
@@ -1173,6 +1176,26 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             last_phase = phase_index == len(self.flight_phases) - 2
             if phase.node < phase.time_bound or last_phase:
                 self.__run_node_events(phase, phase_index)
+
+    def __end_on_solver_failure(self, phase, phase_index, message):
+        """End the flight where the ODE solver failed.
+
+        A failed step leaves the solver at its last good step, with no state
+        to go on from: flying on would hold that state frozen until the next
+        phase, e.g. a parachute opening after its lag, and start that phase
+        from it. So the flight ends at its last stored row, as a terminating
+        event would end it, and the phases still to come are dropped.
+        """
+        warnings.warn(
+            f"The ODE solver failed at t={self.t:.4f} s ({message}), so the "
+            "flight ends there, before landing. Tighter tolerances or another "
+            "ode_solver may get past it.",
+            UserWarning,
+            stacklevel=2,
+        )
+        self.flight_phases.flush_after(phase_index)
+        self.flight_phases.add_phase(self.t, name="solver_failure_stop")
+        phase.over = True
 
     def __next_node(self, phase):
         """Return the next time node of ``phase``, the next time the solver
@@ -1229,11 +1252,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             )
 
     def __execute_solver_step(self, phase):
-        """Execute one solver step and update simulation history."""
+        """Execute one solver step and update simulation history.
+
+        Returns
+        -------
+        str or None
+            The solver's message when the step failed, else None. A failed
+            step leaves the solver where it was, so nothing is stored.
+        """
         # Execute solver step, log solution and function evaluations
-        phase.solver.step()
-        self.solution._append_step([phase.solver.t, *phase.solver.y])
+        message = phase.solver.step()
         self.function_evaluations.append(phase.solver.nfev)
+        if phase.solver.status == "failed":
+            return message
+        self.solution._append_step([phase.solver.t, *phase.solver.y])
 
         # Update time and state
         self.t = phase.solver.t
