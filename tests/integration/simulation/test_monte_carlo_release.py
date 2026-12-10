@@ -276,6 +276,21 @@ def test_logs_written_out_of_order_are_read_back_by_index(release_study):
     )
 
 
+def test_finished_convergence_study_rejects_a_different_seed(release_study):
+    """A study that needs no more batches still refuses a seed it was not run with."""
+    kwargs = {
+        "target_attribute": "max_speed",
+        "tolerance": 1e-12,
+        "max_simulations": 4,
+        "batch_size": 2,
+    }
+    release_study.simulate_convergence(random_seed=42, **kwargs)
+
+    with pytest.raises(ValueError, match="different root seed"):
+        release_study.simulate_convergence(random_seed=7, **kwargs)
+    assert release_study.simulate_convergence(random_seed=42, **kwargs) == []
+
+
 def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):
     """Batches reuse what the study just wrote instead of parsing the logs again."""
     reads = []

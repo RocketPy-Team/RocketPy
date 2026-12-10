@@ -1057,6 +1057,15 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             )
         confidence_interval_history = []
 
+        # A finished study runs no batch, so simulate() never compares the
+        # requested seed with the one recorded in the logs.
+        if (
+            random_seed is not None
+            and self.num_of_loaded_sims >= max_simulations
+            and os.path.exists(self.input_file)
+        ):
+            _checkpoint_seed(_checkpoint_rows(self.input_file), random_seed)
+
         while self.num_of_loaded_sims < max_simulations:
             total_sims = min(self.num_of_loaded_sims + batch_size, max_simulations)
 
