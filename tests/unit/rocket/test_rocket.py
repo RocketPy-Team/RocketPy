@@ -6,7 +6,13 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, GenericSurface, NoseCone, Rocket, SolidMotor
+from rocketpy import (
+    Function,
+    GenericSurface,
+    NoseCone,
+    Rocket,
+    SolidMotor,
+)
 from rocketpy.exceptions import (
     InvalidInertiaError,
     InvalidParameterError,
@@ -1179,6 +1185,88 @@ def test_power_drag_exposed_as_function_objects_and_inputs_preserved():
     # Raw user input is preserved for serialization / round-tripping.
     assert rocket._power_off_drag_input == off_input
     assert rocket._power_on_drag_input == on_input
+
+
+def _drag_test_rocket(**kwargs):
+    """Minimal motorless rocket with constant 0.5 drag for the #1240 tests."""
+    params = {
+        "radius": 0.0635,
+        "mass": 14.426,
+        "inertia": (6.321, 6.321, 0.034),
+        "power_off_drag": 0.5,
+        "power_on_drag": 0.5,
+        "center_of_mass_without_motor": 0,
+    }
+    params.update(kwargs)
+    return Rocket(**params)
+
+
+DRAG_QUERY = (0, 0, 0.3, 1e6, 0, 0, 0)
+
+
+def test_post_construction_drag_assignment_rebuilds_7d_function():
+    """Regression for #1240: drag assigned after construction must update ``*_7d``."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag = Function(lambda mach: 0.9)
+    rocket.power_on_drag = Function(lambda mach: 0.9)
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(0.9)
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.9)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.9)
+
+    reference = _drag_test_rocket(
+        power_off_drag=Function(lambda mach: 0.9),
+        power_on_drag=Function(lambda mach: 0.9),
+    )
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(
+        reference.power_off_drag_7d(*DRAG_QUERY)
+    )
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(
+        reference.power_on_drag_7d(*DRAG_QUERY)
+    )
+
+
+def test_drag_in_place_scaling_does_not_recurse():
+    """Scaling the current curve (``power_off_drag *= k``) must not recurse."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag *= 2
+    rocket.power_on_drag *= 2
+
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(1.0)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(1.0)
+    assert rocket.power_off_drag(0.3) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "drag_input, expected",
+    [(0.4, 0.4), ([[0.0, 0.2], [1.0, 0.2]], 0.2)],
+    ids=["float", "list"],
+)
+def test_drag_assignment_accepts_any_drag_input(drag_input, expected):
+    """Float and list inputs assigned after construction rebuild Flight drag."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag = drag_input
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(expected)
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(expected)
+
+
+def test_drag_by_mach_assignment_rebuilds_7d_function():
+    """Assigning ``*_by_mach`` goes through the same rebuild."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag_by_mach = 0.7
+    rocket.power_on_drag_by_mach = 0.7
+
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.7)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.7)
+
+
+def test_drag_7d_rebinding_refreshes_mach_alias():
+    """Rebinding ``*_7d``, as StochasticRocket.create_object does, refreshes the alias."""
+    rocket = _drag_test_rocket(power_off_drag=0.7)
+    rocket.power_off_drag_7d *= 2
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(1.4)
 
 
 def test_evaluate_reduced_mass_without_motor(calisto_motorless):
