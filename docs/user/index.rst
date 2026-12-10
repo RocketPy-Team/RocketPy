@@ -34,6 +34,9 @@ RocketPy's User Guide
    Air Brakes Example <airbrakes.rst>
    Control Fins <control_fins.rst>
    Sensors <sensors_usage.rst>
+   Multistage: Two-Stage Rocket <../notebooks/multistage_two_stage.ipynb>
+   Multistage: N-Stage Rocket <../notebooks/multistage_n_stage.ipynb>
+   Staging Events <staging_events.rst>
    ../matlab/matlab.rst
 
 .. toctree::
