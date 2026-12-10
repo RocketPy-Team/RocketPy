@@ -483,7 +483,7 @@ class Rocket:
         Function) rebuilds both this alias and the 7-D drag used by
         ``Flight``.
         """
-        return self.power_off_drag_by_mach
+        return self._power_off_drag_by_mach
 
     @power_off_drag.setter
     def power_off_drag(self, input_data):
@@ -497,7 +497,7 @@ class Rocket:
         Function) rebuilds both this alias and the 7-D drag used by
         ``Flight``.
         """
-        return self.power_on_drag_by_mach
+        return self._power_on_drag_by_mach
 
     @power_on_drag.setter
     def power_on_drag(self, input_data):
