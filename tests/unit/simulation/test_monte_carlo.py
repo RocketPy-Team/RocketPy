@@ -759,6 +759,7 @@ def test_simulate_convergence_stops_at_the_floor_of_a_single_batch():
     assert mc.num_of_loaded_sims == MIN_RESULTS_FOR_CONVERGENCE
     assert history == [0.1]
 
+
 def test_simulate_convergence_runs_until_max_when_not_converging():
     """When the CI width never drops below the tolerance, the loop must run
     until max_simulations and never exceed it."""

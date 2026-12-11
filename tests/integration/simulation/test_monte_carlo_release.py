@@ -341,6 +341,7 @@ def test_convergence_with_a_batch_size_of_one_waits_for_a_second_result(
         3,
     ]
 
+
 def test_a_log_changed_after_the_run_is_read_again(release_study):
     """The shortcut only holds while the logs are what the study wrote."""
     release_study.simulate(2, random_seed=42, include_function_data=False)
