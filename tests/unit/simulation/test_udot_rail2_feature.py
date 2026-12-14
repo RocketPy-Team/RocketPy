@@ -335,7 +335,9 @@ def test_udot_rail2_reports_the_accelerations_it_integrates():
     assert flight.alpha1(time) == pytest.approx(u_dot[10], rel=1e-9)
     assert flight.alpha2(time) == pytest.approx(u_dot[11], rel=1e-9)
     assert u_dot[12] == 0
-    # Interpolation may leave roundoff even at a stored zero sample.
+    # alpha3 is a spline through every stored time. The values stored after
+    # the window are rounding noise (about 1e-18), not exactly zero, so the
+    # spline can be off by a far smaller amount even at a stored zero.
     assert flight.alpha3(time) == pytest.approx(u_dot[12], abs=1e-12)
     assert flight.ax(time) == pytest.approx(u_dot[3], abs=1e-9)
     assert flight.ay(time) == pytest.approx(u_dot[4], rel=1e-9)
