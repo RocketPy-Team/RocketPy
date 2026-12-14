@@ -242,6 +242,7 @@ def test_estimate_confidence_interval_raises_type_error_for_invalid_statistic():
         ({"tolerance": -1.0}, "tolerance"),
         ({"target_confidence": 1.5}, "target_confidence"),
         ({"target_confidence": 0}, "target_confidence"),
+        ({"random_seed": -1}, "random_seed"),
     ],
 )
 def test_simulate_convergence_validates_inputs(kwargs, match):
@@ -525,6 +526,57 @@ def test_set_num_of_loaded_sims_json(tmp_path):
     assert mc.num_of_loaded_sims == 3
 
 
+@pytest.mark.parametrize(
+    "extension, content",
+    [
+        (
+            "txt",
+            '{"index": 0, "apogee": 1.0}\n\n{"index": 1, "apogee": 2.0}\n\n',
+        ),
+        ("csv", "index,apogee\n0,1.0\n\n1,2.0\n\n"),
+    ],
+    ids=["jsonl", "csv"],
+)
+def test_set_num_of_loaded_sims_skips_blank_lines(tmp_path, extension, content):
+    """Tests that blank lines of an outputs log are not counted as simulations,
+    so that num_of_loaded_sims matches the rows read into outputs_log."""
+    mc = MockMonteCarloWithLogs()
+    filepath = tmp_path / f"outputs.{extension}"
+    filepath.write_text(content, encoding="utf-8")
+
+    mc._output_file = str(filepath)
+    mc.set_outputs_log()
+    mc.set_num_of_loaded_sims()
+
+    assert len(mc.outputs_log) == 2
+    assert mc.num_of_loaded_sims == 2
+
+
+def test_simulate_convergence_runs_after_a_log_with_blank_lines(tmp_path):
+    """Tests that blank lines in a loaded outputs log do not use up the
+    simulation budget of simulate_convergence."""
+    (tmp_path / "study.outputs.txt").write_text(
+        '{"index": 0, "apogee": 1.0}\n\n{"index": 1, "apogee": 2.0}\n\n',
+        encoding="utf-8",
+    )
+
+    def simulate(**kwargs):
+        raise RuntimeError("simulate called")
+
+    mc = MonteCarlo.__new__(MonteCarlo)
+    mc.filename = tmp_path / "study"
+    mc.simulate = simulate
+
+    with pytest.raises(RuntimeError, match="simulate called"):
+        mc.simulate_convergence(
+            target_attribute="apogee",
+            tolerance=1e-9,
+            max_simulations=4,
+            batch_size=2,
+        )
+    assert mc.num_of_loaded_sims == 2
+
+
 # --- Adaptive Monte Carlo convergence (PR #922) ---
 
 _CI = namedtuple("_CI", ["low", "high"])
@@ -573,6 +625,62 @@ def test_simulate_convergence_stops_early_when_tolerance_met():
     assert len(history) == 2  # stopped after the second batch
     assert mc.num_of_loaded_sims == 100
     assert mc.num_of_loaded_sims < 1000  # did not exhaust the simulation budget
+
+
+@pytest.mark.parametrize(
+    "random_seed, error",
+    [
+        (-1, ValueError),
+        (1.5, TypeError),
+        (True, TypeError),
+        ("42", TypeError),
+        (np.random.default_rng(42), TypeError),
+    ],
+)
+def test_simulate_convergence_refuses_a_bad_seed_with_nothing_to_run(
+    random_seed, error
+):
+    """A bad seed is refused even when the logs already hold every simulation."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+    mc.num_of_loaded_sims = 50
+
+    with pytest.raises(error, match="random_seed"):
+        mc.simulate_convergence(max_simulations=50, random_seed=random_seed)
+    assert mc.simulate_calls == 0
+
+
+@pytest.mark.parametrize("loaded", [50, 60])
+def test_simulate_convergence_runs_nothing_when_the_study_is_complete(loaded):
+    """A finished study warns and returns no widths, whatever valid seed it is given."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+    mc.num_of_loaded_sims = loaded
+
+    with pytest.warns(UserWarning, match="nothing was run") as caught:
+        history = mc.simulate_convergence(max_simulations=50, random_seed=7)
+    assert caught[0].filename == __file__  # names the caller
+
+    assert isinstance(history, list) and not history
+    assert mc.simulate_calls == 0
+
+
+@pytest.mark.parametrize(
+    "rows, ordered",
+    [
+        ([{"index": 2}, {"index": 0}, {"index": 1}], True),
+        ([{"index": 2}, {"x": 0}, {"index": 1}], False),
+        ([{"index": 2}, {"index": True}, {"index": 1}], False),
+        ([{"index": 2}, {"index": 1.0}, {"index": 1}], False),
+        ({}, False),
+    ],
+)
+def test_logs_are_ordered_only_when_every_row_records_an_index(rows, ordered):
+    """Rows are sorted by index if all of them carry an integer one."""
+    result = mc_module._in_simulation_order(rows)
+
+    if ordered:
+        assert [row["index"] for row in result] == [0, 1, 2]
+    else:
+        assert result is rows
 
 
 def test_simulate_convergence_runs_until_max_when_not_converging():

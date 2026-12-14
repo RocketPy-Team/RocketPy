@@ -215,25 +215,30 @@ Using Windy Atmosphere
 ----------------------
 
 **Windy.com** is a website that provides weather and atmospheric forecasts for
-any location worldwide.
-The same atmospheric predictions and data available on
-`**windy.com** <https://www.windy.com/>`_ can be used in RocketPy.
+any location worldwide. RocketPy reads its forecasts through the official
+`Windy Point Forecast API <https://api.windy.com/point-forecast/docs>`_, which
+requires an API key. Get one at https://api.windy.com/keys and set it in the
+``WINDY_API_KEY`` environment variable, so it stays out of scripts and
+notebooks. It can also be passed as ``api_key``.
+
+.. warning::
+
+    Windy's free **Testing** key returns randomly shuffled and slightly
+    modified data, meant only for development. Only a paid **Professional**
+    key returns the real forecast. RocketPy repeats Windy's warning when the
+    response carries one: do not fly simulations built on Testing data.
 
 The following models are accepted:
 
-- **ECMWF-HRES**
-- **GFS**
-- **ICON-Global**
+- **GFS** (the default)
 - **ICON-EU** (Europe only)
 
+The Point Forecast API has no ECMWF model and no ICON-Global pressure-level
+heights. For those, use :ref:`open_meteo` with ``file="ecmwf_ifs025"`` or
+``file="icon_seamless"``.
 
 Let's see how to use Windy's data in RocketPy. First, we will set the location
 to EuRoC's launch area in Portugal.
-
-.. note::
-
-    These examples require access to Windy's forecast service. If the service is
-    unavailable, try another forecast source such as :ref:`open_meteo`.
 
 .. code-block:: python
 
@@ -248,29 +253,6 @@ to EuRoC's launch area in Portugal.
     )
 
 
-ECMWF
-^^^^^
-
-ECMWF (HRES) is a global, high-skill forecast model known for strong
-medium-range performance. It is often a good choice for mission planning when
-you need reliable synoptic-scale forecasts several days ahead.
-
-We can use the ``ECMWF`` model from Windy.com. 
-
-.. code-block:: python
-
-    env_windy.set_atmospheric_model(type="Windy", file="ECMWF")
-    env_windy_ecmwf = env_windy
-    env_windy_ecmwf.plots.atmospheric_model()
-
-.. note::
-
-    The ECMWF model is a global model with a resolution of 9 km. It is updated \
-    every 12 hours and can forecast up to 10 days in advance. To learn more about \
-    the ECMWF model, visit the \
-    `ECMWF website <https://www.ecmwf.int/en/forecasts/datasets/open-data>`_.
-
-
 GFS
 ^^^
 
@@ -282,32 +264,10 @@ The ``GFS`` model is also available on Windy.com. This is the same model as
 described in the :ref:`global-forecast-system` section.
 
 .. code-block:: python
-    
+
+    # Reads the key from the WINDY_API_KEY environment variable.
     env_windy.set_atmospheric_model(type="Windy", file="GFS")
-    env_windy_gfs = env_windy
-    env_windy_gfs.plots.atmospheric_model()
-
-
-ICON
-^^^^
-
-ICON is DWD's global weather model, available in Windy for broad-scale
-forecasting. It is useful as an independent global model source to cross-check
-wind and temperature trends against GFS or ECMWF.
-
-The ICON model is a global weather forecasting model already available on Windy.com.
-
-.. code-block:: python
-
-    env_windy.set_atmospheric_model(type="Windy", file="ICON")
-    env_windy_icon = env_windy
-    env_windy_icon.plots.atmospheric_model()
-
-.. note::
-
-    The ICON model is a global model with a resolution of 13 km. It is updated \
-    every 6 hours and can forecast up to 7 days in advance. For more information, \
-    visit `here <https://windy.app/blog/what-is-icon-weather-model-forecast.html>`_.
+    env_windy.plots.atmospheric_model()
 
 ICON-EU
 ^^^^^^^
@@ -321,8 +281,7 @@ The ICON-EU model is a regional weather forecasting model available on Windy.com
 .. code-block:: python
 
     env_windy.set_atmospheric_model(type="Windy", file="ICONEU")
-    env_windy_icon_eu = env_windy
-    env_windy_icon_eu.plots.atmospheric_model()
+    env_windy.plots.atmospheric_model()
 
 .. important::
 
