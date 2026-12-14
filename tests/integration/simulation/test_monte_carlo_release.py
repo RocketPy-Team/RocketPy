@@ -201,13 +201,18 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
 
 
 def _converge_by_threes(
-    study, random_seed=None, parallel=False, tolerance=1e-12, max_simulations=12
+    study,
+    random_seed=None,
+    parallel=False,
+    tolerance=1e-12,
+    max_simulations=12,
+    batch_size=3,
 ):
     history = study.simulate_convergence(
         target_attribute="max_speed",
         tolerance=tolerance,
         max_simulations=max_simulations,
-        batch_size=3,
+        batch_size=batch_size,
         parallel=parallel,
         n_workers=2 if parallel else None,
         random_seed=random_seed,
@@ -217,14 +222,21 @@ def _converge_by_threes(
 
 def test_the_same_seed_gives_back_the_same_study(release_study):
     """The same seed draws the same inputs and stops after the same batch."""
-    widths, _ = _converge_by_threes(release_study, random_seed=42)
+    # Two batches of 15 reach the floor at which the tolerance counts, so the
+    # study can stop on the second batch rather than on max_simulations.
+    batches = {"max_simulations": 30, "batch_size": 15}
+    widths, _ = _converge_by_threes(release_study, random_seed=42, **batches)
     assert widths[1] < widths[0]  # so a tolerance between them stops batch two
     tolerance = (widths[0] + widths[1]) / 2
     release_study.simulate(0, append=False, random_seed=42)
-    first = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    first = _converge_by_threes(
+        release_study, random_seed=42, tolerance=tolerance, **batches
+    )
     release_study.simulate(0, append=False, random_seed=42)
 
-    again = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    again = _converge_by_threes(
+        release_study, random_seed=42, tolerance=tolerance, **batches
+    )
     assert again == first
     assert len(first[0]) == 2  # stopped on the tolerance, not on max_simulations
 
@@ -293,6 +305,35 @@ def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):
     )
 
     assert not reads  # the logs are the ones the first simulate wrote
+    assert sorted(row["index"] for row in _rows(release_study.input_file)) == [
+        0,
+        1,
+        2,
+        3,
+    ]
+
+
+def test_convergence_with_a_batch_size_of_one_waits_for_a_second_result(
+    release_study,
+):
+    """A fresh study with ``batch_size=1`` must not bootstrap a lone result.
+
+    The first batch leaves a single row, and ``scipy.stats.bootstrap`` needs at
+    least two, so the study has to keep running instead of raising on its very
+    first batch.
+    """
+    history = release_study.simulate_convergence(
+        target_attribute="max_speed",
+        tolerance=1e-12,
+        max_simulations=4,
+        batch_size=1,
+        random_seed=1,
+    )
+
+    assert release_study.num_of_loaded_sims == 4
+    # One width per batch that had two results to bootstrap: the batches that
+    # ended at 2, 3 and 4 rows.
+    assert len(history) == 3
     assert sorted(row["index"] for row in _rows(release_study.input_file)) == [
         0,
         1,
