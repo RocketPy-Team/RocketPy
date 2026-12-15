@@ -4,9 +4,6 @@ This script creates simulated Monte Carlo data for Kennedy Space Center
 and tests all background map options, saving the results as images.
 """
 
-import os
-import shutil
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -91,7 +88,7 @@ class MockMonteCarlo(MonteCarlo):
         ("CartoDB.Positron", "cartodb_positron"),
     ],
 )
-def test_all_background_options(example_kennedy_env, background, name):
+def test_all_background_options(example_kennedy_env, background, name, tmp_path):
     """Test all background map options and save images.
 
     This function tests:
@@ -109,32 +106,17 @@ def test_all_background_options(example_kennedy_env, background, name):
         Background map option to test.
     name : str
         Name identifier for the background option (used in filename).
+    tmp_path : pathlib.Path
+        Directory to save into, this is a pytest fixture.
     """
-    output_dir = "kennedy_background_tests"
-    os.makedirs(output_dir, exist_ok=True)
+    monte_carlo = MockMonteCarlo(
+        env=example_kennedy_env, filename=str(tmp_path / f"kennedy_{name}")
+    )
+    monte_carlo.plots.ellipses(
+        background=background,
+        xlim=(-5000, 5000),
+        ylim=(-5000, 5000),
+        save=True,
+    )
 
-    try:
-        monte_carlo = MockMonteCarlo(env=example_kennedy_env)
-
-        # Temporarily change filename to save with desired name
-        original_filename = monte_carlo.filename
-        monte_carlo.filename = os.path.join(output_dir, f"kennedy_{name}")
-
-        try:
-            monte_carlo.plots.ellipses(
-                background=background,
-                xlim=(-5000, 5000),
-                ylim=(-5000, 5000),
-                save=True,
-            )
-
-            expected_file = f"{monte_carlo.filename}.png"
-            if not os.path.exists(expected_file):
-                raise FileNotFoundError(
-                    f"Expected file {expected_file} was not created after plotting."
-                )
-        finally:
-            monte_carlo.filename = original_filename
-    finally:
-        if os.path.exists(output_dir):
-            shutil.rmtree(output_dir)
+    assert (tmp_path / f"kennedy_{name}.png").exists()

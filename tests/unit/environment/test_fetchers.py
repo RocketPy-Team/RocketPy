@@ -361,3 +361,147 @@ def test_fetch_open_elevation_error_payload_raises_runtime_error(monkeypatch):
     monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
     with pytest.raises(RuntimeError, match="Open-Elevation"):
         fetchers.fetch_open_elevation(48.858844, 2.294351)
+
+
+def test_windy_posts_the_key_and_levels_to_the_point_forecast_api(monkeypatch):
+    calls = []
+
+    def fake_post(url, json, timeout):  # pylint: disable=redefined-outer-name
+        calls.append((url, json, timeout))
+        return _FakeResponse({"ts": [0], "units": {}})
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+
+    response = fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
+
+    assert response == {"ts": [0], "units": {}}
+    url, body, _ = calls[0]
+    assert url == "https://api.windy.com/api/point-forecast/v2"
+    assert body["key"] == "k"
+    assert body["model"] == "gfs"
+    assert set(body["parameters"]) == {"temp", "wind", "gh", "pressure"}
+    assert "surface" in body["levels"] and "850h" in body["levels"]
+
+
+def test_windy_rejected_key_raises_value_error_without_retrying(monkeypatch):
+    calls = []
+
+    def fake_post(*_, **__):
+        calls.append(1)
+        return _FakeResponse(
+            {"message": "Invalid API key", "error": "Bad Request"}, status_code=400
+        )
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+    monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
+
+    with pytest.raises(ValueError, match="Invalid API key"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "bad")
+    assert len(calls) == 1
+
+
+def test_windy_unreachable_raises_runtime_error(monkeypatch):
+    def fake_post(*_, **__):
+        raise fetchers.requests.exceptions.ConnectionError("down")
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+    monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="Windy"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
+
+
+@pytest.mark.parametrize(("model", "sent"), [("GFS", "gfs"), ("ICONEU", "iconEu")])
+def test_windy_takes_the_key_from_the_environment_and_any_model_case(
+    monkeypatch, model, sent
+):
+    bodies = []
+
+    def fake_post(_url, json, timeout):  # pylint: disable=unused-argument
+        bodies.append(json)
+        return _FakeResponse({"ts": [0], "units": {}})
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+    monkeypatch.setenv("WINDY_API_KEY", "from-env")
+
+    fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, model)
+
+    assert bodies[0]["model"] == sent
+    assert bodies[0]["key"] == "from-env"
+
+
+def test_windy_without_a_key_raises_before_posting(monkeypatch):
+    monkeypatch.delenv("WINDY_API_KEY", raising=False)
+    monkeypatch.setattr(
+        fetchers.requests, "post", lambda *_, **__: pytest.fail("posted")
+    )
+
+    with pytest.raises(ValueError, match="WINDY_API_KEY"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs")
+
+
+def test_windy_no_content_points_to_the_model_domain(monkeypatch):
+    monkeypatch.setattr(
+        fetchers.requests,
+        "post",
+        lambda *_, **__: _FakeResponse(None, status_code=204),
+    )
+
+    with pytest.raises(ValueError, match="ICON-EU covers only Europe"):
+        fetchers.fetch_atmospheric_data_from_windy(-23.5, -46.6, "iconEu", "k")
+
+
+def test_windy_server_errors_are_retried_then_raise_runtime_error(monkeypatch):
+    calls = []
+
+    def fake_post(*_, **__):
+        calls.append(1)
+        return _FakeResponse({}, status_code=503)
+
+    monkeypatch.setattr(fetchers.requests, "post", fake_post)
+    monkeypatch.setattr("rocketpy.tools.time.sleep", lambda _: None)
+
+    with pytest.raises(RuntimeError, match="Windy"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
+    assert len(calls) == 3
+
+
+class _NotJsonResponse(_FakeResponse):
+    def json(self):
+        raise ValueError("Expecting value")
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        _NotJsonResponse(None, text="<html>captive portal</html>"),
+        _FakeResponse({"message": "maintenance"}),
+        _FakeResponse(["not", "a", "forecast"]),
+    ],
+)
+def test_windy_success_without_a_forecast_raises_value_error(monkeypatch, response):
+    monkeypatch.setattr(fetchers.requests, "post", lambda *_, **__: response)
+
+    with pytest.raises(ValueError, match="Windy answered"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
+
+
+def test_windy_error_body_that_is_not_an_object_keeps_the_text(monkeypatch):
+    monkeypatch.setattr(
+        fetchers.requests,
+        "post",
+        lambda *_, **__: _FakeResponse(["bad"], status_code=400, text="bad request"),
+    )
+
+    with pytest.raises(ValueError, match="HTTP 400.*bad request"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
+
+
+def test_windy_forwards_the_testing_key_warning(monkeypatch):
+    payload = {"ts": [0], "units": {}, "warning": "Data are randomly shuffled."}
+    monkeypatch.setattr(
+        fetchers.requests, "post", lambda *_, **__: _FakeResponse(payload)
+    )
+
+    with pytest.warns(UserWarning, match="randomly shuffled"):
+        fetchers.fetch_atmospheric_data_from_windy(39.39, -8.29, "gfs", "k")
