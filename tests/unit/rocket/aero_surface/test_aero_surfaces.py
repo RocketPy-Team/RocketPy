@@ -1,6 +1,8 @@
 from unittest.mock import patch
 
+import numpy as np
 import pytest
+from scipy.integrate import quad
 
 from rocketpy import NoseCone
 
@@ -8,6 +10,37 @@ NOSECONE_LENGTH = 1
 NOSECONE_BASE_RADIUS = 1
 NOSECONE_ROCKET_RADIUS = 1
 NOSECONE_KIND = "powerseries"
+
+
+@pytest.mark.parametrize(
+    "kind, power",
+    [
+        ("conical", None),
+        ("ogive", None),
+        ("elliptical", None),
+        ("vonkarman", None),
+        ("lvhaack", None),
+        ("parabolic", None),
+        ("powerseries", 0.5),
+    ],
+)
+def test_nose_cone_center_of_pressure_matches_shape(kind, power):
+    """Checks the center of pressure against the volume of the nose cone shape.
+    From slender body theory, it's at L - V / A from the tip, where L is the
+    length, V is the volume and A is the base area.
+    """
+    length, base_radius = 0.5, 0.06
+    nose_cone = NoseCone(
+        length=length,
+        base_radius=base_radius,
+        rocket_radius=base_radius,
+        kind=kind,
+        power=power,
+    )
+    volume, _ = quad(lambda x: np.pi * nose_cone.y_nosecone(x) ** 2, 0, length)
+    base_area = np.pi * base_radius**2
+
+    assert nose_cone.cpz == pytest.approx(length - volume / base_area, rel=1e-6)
 
 
 @pytest.mark.parametrize(

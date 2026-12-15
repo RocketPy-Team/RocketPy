@@ -143,7 +143,12 @@ def test_static_margin_internal_use_does_not_warn(calisto_motorless):
 
 @pytest.mark.parametrize(
     "k, type_",
-    ([2 / 3, "conical"], [0.46469957130675876, "ogive"], [0.563, "lvhaack"]),
+    (
+        [2 / 3, "conical"],
+        [0.46469957130675876, "ogive"],
+        [7 / 16, "lvhaack"],
+        [7 / 15, "parabolic"],
+    ),
 )
 def test_add_nose_assert_cp_cm_plus_nose(k, type_, calisto, dimensionless_calisto, m):
     calisto.add_nose(length=0.55829, kind=type_, position=1.160)
