@@ -183,8 +183,10 @@ class Rocket:
         (alpha, beta, mach, reynolds, pitch_rate, yaw_rate, roll_rate).
     Rocket.power_off_drag_by_mach : Function
         Rocket's drag coefficient with motor off as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_off_drag``.
     Rocket.power_on_drag_by_mach : Function
         Rocket's drag coefficient with motor on as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_on_drag``.
     Rocket.rail_buttons : RailButtons
         RailButtons object containing the rail buttons information.
     Rocket.motor : Motor
@@ -521,19 +523,19 @@ class Rocket:
 
     @property
     def power_off_drag_by_mach(self):
-        return self._power_off_drag_by_mach
+        """Read-only Mach-only drag coefficient with motor off.
 
-    @power_off_drag_by_mach.setter
-    def power_off_drag_by_mach(self, input_data):
-        self._set_power_off_drag_from_input(input_data)
+        Set the drag through ``power_off_drag`` instead.
+        """
+        return self._power_off_drag_by_mach
 
     @property
     def power_on_drag_by_mach(self):
-        return self._power_on_drag_by_mach
+        """Read-only Mach-only drag coefficient with motor on.
 
-    @power_on_drag_by_mach.setter
-    def power_on_drag_by_mach(self, input_data):
-        self._set_power_on_drag_from_input(input_data)
+        Set the drag through ``power_on_drag`` instead.
+        """
+        return self._power_on_drag_by_mach
 
     def _set_drag_7d_and_mach_alias(self, which, drag_7d):
         """Store a 7-D drag function and rebuild the Mach-only alias from it.

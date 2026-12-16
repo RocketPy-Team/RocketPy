@@ -1251,14 +1251,16 @@ def test_drag_assignment_accepts_any_drag_input(drag_input, expected):
     assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(expected)
 
 
-def test_drag_by_mach_assignment_rebuilds_7d_function():
-    """Assigning ``*_by_mach`` goes through the same rebuild."""
+def test_drag_by_mach_is_read_only():
+    """``*_by_mach`` are read-only; the drag is set through ``power_*_drag``."""
     rocket = _drag_test_rocket()
-    rocket.power_off_drag_by_mach = 0.7
-    rocket.power_on_drag_by_mach = 0.7
+    with pytest.raises(AttributeError):
+        rocket.power_off_drag_by_mach = 0.7
+    with pytest.raises(AttributeError):
+        rocket.power_on_drag_by_mach = 0.7
 
-    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.7)
-    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.7)
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.5)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.5)
 
 
 def test_drag_7d_rebinding_refreshes_mach_alias():
