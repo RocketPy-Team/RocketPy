@@ -1018,9 +1018,8 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             The last element corresponds to the width when the simulation stopped for
             either meeting the tolerance or reaching the maximum number of simulations.
             Empty, with a warning, when the logs already hold at least
-            ``max_simulations`` rows: nothing runs and ``random_seed`` is not
-            compared with the seed they record, so reproducing a study needs a
-            fresh ``filename``.
+            ``max_simulations`` rows: nothing runs. A ``random_seed`` different
+            from the seed they record raises ``ValueError``.
         """
 
         # Validate inputs up-front. Without this, a non-positive batch_size makes
@@ -1049,6 +1048,15 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
 
         self.import_outputs(self.filename.with_suffix(".outputs.txt"))
         if self.num_of_loaded_sims >= max_simulations:
+            # A finished study runs no batch, so simulate() never compares the
+            # requested seed with the one recorded in the logs.
+            input_file = getattr(self, "_input_file", None)
+            if (
+                random_seed is not None
+                and input_file is not None
+                and os.path.exists(input_file)
+            ):
+                _checkpoint_seed(_checkpoint_rows(input_file), random_seed)
             warnings.warn(
                 f"The logs already hold {self.num_of_loaded_sims} simulations, at "
                 f"least max_simulations={max_simulations}, so nothing was run and "
@@ -1056,15 +1064,6 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 stacklevel=2,
             )
         confidence_interval_history = []
-
-        # A finished study runs no batch, so simulate() never compares the
-        # requested seed with the one recorded in the logs.
-        if (
-            random_seed is not None
-            and self.num_of_loaded_sims >= max_simulations
-            and os.path.exists(self.input_file)
-        ):
-            _checkpoint_seed(_checkpoint_rows(self.input_file), random_seed)
 
         while self.num_of_loaded_sims < max_simulations:
             total_sims = min(self.num_of_loaded_sims + batch_size, max_simulations)
