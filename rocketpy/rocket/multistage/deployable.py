@@ -76,8 +76,9 @@ class Deployable(SeparableBody):
             When the deployable is ejected. Use one of the ready-made
             Events, such as ``at_apogee()`` or ``at_altitude(3000)``, or any
             other rocketpy Event. If the Event has a callback, it runs at
-            the moment of the ejection. Default None: the deployable is
-            never released and stays aboard as mass.
+            the moment of the ejection. If the Event never fires, the
+            deployable lands aboard, and Mission warns. Default None: the
+            deployable is never released and stays aboard as mass.
         separation_delta_v : float, optional
             Speed, in m/s, at which the deployable and the vehicle push
             apart at the ejection, along the vehicle's axis. It is shared

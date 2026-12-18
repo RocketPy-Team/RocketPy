@@ -123,19 +123,21 @@ The first stage ignites at liftoff and cannot take an ignition Event.
 What Mission does with your Event
 ---------------------------------
 
-``Mission`` never modifies your Event. It flies a deep copy that ends the flight
+``Mission`` never modifies your Event. It flies a copy that ends the flight
 where it fires. So:
 
 - your Event's ``triggered_times`` stay empty. ``Mission.fired_events`` lists
   ``(time, event_name, event)`` for each split, with your own Event, and
   ``Mission.timeline`` lists every moment by name,
-- anything the copy shares with your Event, such as an object its callback
-  closes over, is shared, and changes made to it in the callback are seen
-  outside,
+- the functions your Event calls are not copied: an object its callback
+  closes over, or the object a method callback belongs to, is your own, and
+  changes made to it in the callback are seen outside,
 - your callback runs once for each split your Event causes, as soon as the
   flight ends there and before the next flights start. Its ``context`` describes
   the moment the Event fired, as it would inside the flight. The flight is
   already over, so requests made through ``context.commands`` change nothing,
-- a stage or deployable that never sees its Event fire makes ``Mission`` raise
-  a ``ValueError`` that names it, rather than finishing the flight with it still
-  attached.
+- a stage or deployable whose Event never fires stays where it is: ``Mission``
+  warns, naming the Event, and the vehicle flies on with it until it lands or
+  reaches ``max_time``, as any vehicle would. A payload whose ``at_altitude``
+  is never reached is a result of the flight, not an error, so a Monte Carlo
+  run goes on.

@@ -611,18 +611,19 @@ def test_deployable_ejects_when_its_event_fires(example_plain_env):
     assert carrier_flight.solution[-1][6] > 0  # still climbing: not at apogee
 
 
-def test_mission_raises_when_a_deployable_ejection_never_fires(example_plain_env):
+def test_a_deployable_never_ejected_lands_aboard_with_a_warning(example_plain_env):
+    # Never reaching the altitude of the ejection is a result, not an input
+    # error: the payload lands aboard its carrier.
     vehicle, _, _ = _single_stage_with_deployable_vehicle(ejection=at_altitude(1.0e6))
 
-    with pytest.raises(ValueError, match="payload.*ejection.*never"):
-        Mission(
-            vehicle=vehicle,
-            environment=example_plain_env,
-            rail_length=1.0,
-            inclination=90,
-            heading=0,
-            max_time=20,
-        )
+    with pytest.warns(UserWarning, match="payload.*ejection.*never fired.*landed"):
+        mission = _mission(vehicle, example_plain_env, max_time=200)
+
+    names = [name for _, name in mission.timeline]
+    assert "ejection:payload" not in names
+    assert {"impact:carrier", "impact:payload"} <= set(names)
+    assert mission.flights["payload"] == mission.flights["carrier"]
+    assert not mission.fired_events
 
 
 def test_deployable_ejection_must_be_an_event():
@@ -1887,20 +1888,20 @@ def test_stage_separates_at_the_exact_apogee(example_plain_env):
     assert stack_flight.t_final == pytest.approx(stack_flight.apogee_time)
 
 
-def test_mission_raises_when_a_stage_separation_never_fires(example_plain_env):
+def test_a_stage_never_separated_lands_with_the_stack_and_a_warning(
+    example_plain_env,
+):
     booster, sustainer = _two_stage_vehicle()
     booster.separation = at_altitude(1.0e6)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    with pytest.raises(ValueError, match="booster.*separation.*never"):
-        Mission(
-            vehicle=vehicle,
-            environment=example_plain_env,
-            rail_length=1.0,
-            inclination=90,
-            heading=0,
-            max_time=20,
-        )
+    with pytest.warns(UserWarning, match="booster.*separation.*never fired"):
+        mission = _mission(vehicle, example_plain_env, max_time=200)
+
+    names = [name for _, name in mission.timeline]
+    assert {"impact:booster", "impact:sustainer"} <= set(names)
+    assert not any(name.startswith("separation:") for name in names)
+    assert mission.flights["booster"] == mission.flights["sustainer"]
 
 
 def test_stage_separation_must_be_an_event():
@@ -1991,14 +1992,14 @@ def _carrier_with_two_deployables(ejection_a, ejection_b):
     return vehicle, stage
 
 
-def _mission(vehicle, environment):
+def _mission(vehicle, environment, max_time=20):
     return Mission(
         vehicle=vehicle,
         environment=environment,
         rail_length=1.0,
         inclination=90,
         heading=0,
-        max_time=20,
+        max_time=max_time,
     )
 
 
@@ -2076,10 +2077,10 @@ def test_deployables_whose_events_fire_together_eject_at_the_same_instant(
     assert payload_a_start[3] == pytest.approx(payload_b_start[3])
 
 
-def test_mission_raises_naming_every_event_that_never_fired(example_plain_env):
+def test_the_warning_names_every_event_that_never_fired(example_plain_env):
     vehicle, _ = _carrier_with_two_deployables(at_altitude(1.0e6), at_altitude(2.0e6))
 
-    with pytest.raises(ValueError, match="payload_a.*payload_b.*never"):
+    with pytest.warns(UserWarning, match="payload_a.*payload_b.*never"):
         _mission(vehicle, example_plain_env)
 
 
@@ -2158,12 +2159,19 @@ def test_a_deployable_can_eject_while_its_stage_coasts_unlit(example_plain_env):
     )
 
 
-def test_mission_raises_when_an_ignition_never_fires(example_plain_env):
+def test_a_stage_never_ignited_coasts_to_the_ground_with_a_warning(
+    example_plain_env,
+):
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(1.0e4))
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    with pytest.raises(ValueError, match="sustainer.*ignition.*never"):
-        _mission(vehicle, example_plain_env)
+    with pytest.warns(UserWarning, match="sustainer.*ignition.*never fired"):
+        mission = _mission(vehicle, example_plain_env, max_time=200)
+
+    names = [name for _, name in mission.timeline]
+    assert "ignition:sustainer" not in names
+    assert "burnout:sustainer" not in names
+    assert "impact:sustainer" in names
 
 
 def test_the_first_stage_cannot_ignite_on_an_event(example_plain_env):
@@ -2725,22 +2733,33 @@ def test_a_time_shifted_motor_does_not_warn_about_reference_pressure(
         _mission(vehicle, example_plain_env)
 
 
-def test_a_flight_stopped_at_apogee_before_its_event_fires_raises(example_plain_env):
-    # An apogee Event checked only at a sampling rate ends its flight at
-    # apogee, before the sampled check ever sees it: the vehicle is still
-    # whole long before max_time, which is an error, not a quiet ending.
+@pytest.mark.parametrize(
+    "event_kwargs",
+    [{"sampling_rate": 10}, {"enabled": False, "enable_on": lambda context: context.state.vz < -0.5}],
+    ids=["sampled", "enabled_later"],
+)
+def test_an_apogee_event_checked_only_at_times_still_fires(
+    example_plain_env, event_kwargs
+):
+    # An apogee Event that is sampled, or not enabled from the start, may not
+    # be checked on the apogee row. The Flight must not stop there, or the
+    # event never fires: it fires at a later check, past the apogee, like any
+    # Event without an exact_time_function.
     booster, sustainer = _two_stage_vehicle()
     booster = Stage(
         name="booster",
         rocket=booster.rocket,
-        separation=Event(lambda context: None, trigger="apogee", sampling_rate=0.4),
+        separation=Event(lambda context: None, trigger="apogee", **event_kwargs),
     )
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        with pytest.raises(ValueError, match="never fired.*stopped at"):
-            Mission(vehicle, example_plain_env, rail_length=1, max_time=60)
+    with pytest.warns(UserWarning, match="booster.*separation.*exact_time_function"):
+        mission = Mission(vehicle, example_plain_env, rail_length=1, max_time=60)
+
+    stack_flight = mission.flights["booster"][0]
+    (separation_time,) = [t for t, name, _ in mission.fired_events]
+    assert separation_time >= stack_flight.apogee_time
+    assert "sustainer" in {flight.name for flight in mission.all_flights}
 
 
 def test_every_event_firing_at_max_time_is_recorded(example_plain_env):
@@ -2935,3 +2954,65 @@ def test_mission_rejects_a_free_rocket_changed_after_its_stage_was_built(
 
     with pytest.raises(ValueError, match="booster.*motor"):
         _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+
+
+def test_a_separation_during_tip_off_raises(calisto_robust, example_plain_env):
+    calisto = calisto_robust
+    # The upper rail button has left the rail, but the lower one has not:
+    # the stack is still pivoting on the rail, which Mission cannot split.
+    upper_rocket = Rocket(
+        radius=0.0635,
+        mass=1.0,
+        inertia=(0.1, 0.1, 0.001),
+        power_off_drag=0.3,
+        power_on_drag=0.3,
+        center_of_mass_without_motor=1.5,
+        coordinate_system_orientation=calisto.coordinate_system_orientation,
+    )
+    upper = Stage("upper", upper_rocket)
+    probe = Flight(calisto, example_plain_env, rail_length=5.2, max_time=2)
+    assert probe.tip_off_end_time > probe.out_of_rail_time
+    during_tip_off = (probe.out_of_rail_time + probe.tip_off_end_time) / 2
+
+    booster = Stage("booster", calisto, separation=at_time(during_tip_off))
+    vehicle = MultiStageRocket(stages=[booster, upper])
+
+    with pytest.raises(ValueError, match="rail"):
+        Mission(vehicle, example_plain_env, rail_length=5.2, max_time=20)
+
+
+def test_an_apogee_handed_on_at_an_ejection_is_listed_once(
+    example_plain_env, monkeypatch
+):
+    # At an ejection at apogee, the root-found apogee row's vz is zero only to
+    # within a residual of either sign. With a residual above zero, the
+    # carrier's own Flight finds the same apogee again one tiny step later.
+    original = Mission._handoff_state
+
+    def handoff_still_climbing(*args, **kwargs):
+        state = original(*args, **kwargs)
+        state[6] = abs(state[6]) + 3e-7
+        return state
+
+    monkeypatch.setattr(Mission, "_handoff_state", staticmethod(handoff_still_climbing))
+    vehicle, _, _ = _single_stage_with_deployable_vehicle()
+
+    mission = _mission(vehicle, example_plain_env)
+
+    apogees = [name for _, name in mission.timeline if name.startswith("apogee:")]
+    assert apogees == ["apogee:carrier+payload"]
+
+
+def test_a_first_stage_without_a_motor_has_no_ignition(example_plain_env):
+    rocket = Rocket(
+        radius=0.1,
+        mass=10.0,
+        inertia=(1.0, 1.0, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.6,
+        center_of_mass_without_motor=0.0,
+    )
+
+    mission = Mission(rocket, example_plain_env, rail_length=5.2, max_time=5)
+
+    assert not any(name.startswith("ignition:") for _, name in mission.timeline)

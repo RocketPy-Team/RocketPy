@@ -222,3 +222,33 @@ def test_the_callback_context_describes_the_moment_the_event_fired(
         assert after_flight[key] == (
             value if isinstance(value, str) else pytest.approx(value)
         )
+
+
+def test_a_bound_method_callback_runs_on_the_users_own_object(example_plain_env):
+    # Mission copies the Event, but the objects its functions belong to are
+    # the user's: a recorder's method must record on the user's recorder.
+    class Recorder:
+        """Records the time of each call of its method callback."""
+
+        def __init__(self):
+            self.calls = []
+
+        def on_event(self, context):
+            self.calls.append(context.time)
+
+        def reached(self, context):
+            return context.height_agl >= 20.0
+
+    recorder = Recorder()
+    user_event = Event(
+        recorder.on_event,
+        trigger=recorder.reached,
+        exact_time_function=lambda context: context.height_agl - 20.0,
+    )
+    staging_event = _wrap_event(user_event)
+
+    flight = _flight(example_plain_env, [staging_event])
+    staging_event.run_user_callback()
+
+    assert recorder.calls == [pytest.approx(flight.t_final)]
+    assert not user_event.triggered_times

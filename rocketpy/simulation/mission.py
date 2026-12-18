@@ -109,7 +109,9 @@ class Mission:
           (that Flight warns about it).
 
         If ``max_time`` comes before a staging Event fires, the mission
-        ends there with the vehicle still whole.
+        ends there with the vehicle still whole. A staging Event that never
+        fires before the vehicle lands leaves it whole too: Mission warns,
+        and every body aboard gets its ``"impact:<body>"``.
     Mission.fired_events : list of (float, str, Event)
         ``(time, name, event)`` for every split, sorted by time. ``event``
         is the Event the user gave the Stage or Deployable, and ``name``
@@ -247,7 +249,8 @@ class Mission:
 
         self._warn_about_inexact_events()
 
-        self._record_motor_event(first_stage, "ignition", 0.0)
+        if not isinstance(first_stage.rocket.motor, EmptyMotor):
+            self._record_motor_event(first_stage, "ignition", 0.0)
         self.timeline.append((0.0, "liftoff"))
         self._walk(
             tuple(self.vehicle.stages),
@@ -262,8 +265,9 @@ class Mission:
         """Warn about each staging Event the Flight cannot locate exactly.
 
         Mission never changes a user's Event, so it warns instead: without
-        an exact_time_function (or the "apogee" trigger), an event fires at
-        the end of the solver step in which its trigger turned true.
+        an exact_time_function (or the "apogee" trigger, checked at every
+        step from the start), an event fires at the end of the solver step
+        in which its trigger turned true.
         """
         stages = self.vehicle.stages
         staging_events = [
@@ -279,7 +283,7 @@ class Mission:
             if (
                 event is not None
                 and event.exact_time_function is None
-                and not _is_apogee_event(event)
+                and not _is_exact_apogee_event(event)
             ):
                 warnings.warn(
                     f"The {_describe(staging_event)} has no "
@@ -446,27 +450,19 @@ class Mission:
         fired = [event for event, _ in fired_pairs]
         left_rail = len(flight.out_of_rail_state) > 1
         if not fired:
-            described = ", ".join(_describe(event) for event in pending)
-            if len(flight.impact_state) > 1:
-                raise ValueError(
-                    f"The {described} never fired; the flight of '{name}' "
-                    f"landed at t={flight.t_final:.3f} s with the vehicle still "
-                    "whole."
-                )
+            # Nothing split this configuration: it flies whole to its end.
+            bodies = (*active_stages, *carried_deployables)
+            self._register_flight(bodies, flight)
             if not self._reached_max_time(flight.t_final):
-                raise ValueError(
-                    f"The {described} never fired; the flight of '{name}' "
-                    f"stopped at t={flight.t_final:.3f} s, before max_time and "
-                    "without landing, with the vehicle still whole. Its Flight "
-                    "ended early, e.g. at apogee, or its solver gave up: check "
-                    "that Flight's warnings."
-                )
-            # max_time came first: the mission ends with the vehicle whole.
-            self._register_flight((*active_stages, *carried_deployables), flight)
+                self._warn_never_fired(pending, flight)
+            self._end_if_stopped_early(bodies, flight)
             if is_root and left_rail:
                 self.timeline.append((flight.out_of_rail_time, "rail_departure"))
             return [], None, deployed_parachutes
-        if is_root and not left_rail:
+        # The lower rail button leaves the rail at the end of tip-off, or with
+        # the upper one when the Flight has no tip-off phase.
+        off_the_rail = len(flight.tip_off_end_state) > 1
+        if is_root and not off_the_rail:
             described = ", ".join(_describe(event) for event, _ in fired_pairs)
             raise ValueError(
                 f"The {described} fired at t={flight.t_final:.3f} s, while the "
@@ -491,6 +487,23 @@ class Mission:
             fired,
             ending_state,
             _deployed_parachutes(flight, deployed_parachutes),
+        )
+
+    @staticmethod
+    def _warn_never_fired(pending, flight):
+        """Warn that the ``pending`` events never fired before ``flight``,
+        which carried the vehicle whole, landed or stopped early."""
+        described = ", ".join(_describe(event) for event in pending)
+        ending = (
+            "landed"
+            if len(flight.impact_state) > 1
+            else "stopped before max_time without landing"
+        )
+        warnings.warn(
+            f"The {described} never fired: the flight of {flight.name!r} "
+            f"{ending} at t={flight.t_final:.3f} s with every body still aboard.",
+            UserWarning,
+            stacklevel=4,
         )
 
     def _separate(
@@ -800,7 +813,9 @@ class Mission:
         # always strictly after this flight's own start; testing that,
         # rather than the sign of the final vz, does not depend on which
         # side of zero the root-found apogee row lands.
-        if flight.apogee_time > flight.solution[0][0]:
+        if flight.apogee_time > flight.solution[0][0] and not self._apogee_handed_on(
+            flight
+        ):
             self.timeline.append((flight.apogee_time, f"apogee:{flight.name}"))
         if len(flight.impact_state) > 1:
             for body in bodies:
@@ -822,6 +837,22 @@ class Mission:
             ):
                 if flight.solution[0][0] <= time <= flight.t_final:
                     self._record_motor_event(stage, kind, time)
+
+    def _apogee_handed_on(self, flight):
+        """Whether the apogee ``flight`` found is the one its parent already
+        reached at the handoff.
+
+        A body handed off on the parent's root-found apogee row starts with
+        a vertical speed zero only to within a residual. When that residual
+        is above zero, the body's own Flight finds the same apogee again a
+        tiny step after its start.
+        """
+        start = flight.solution[0][0]
+        return flight.apogee_time - start < _HANDED_ON_APOGEE_TOLERANCE and any(
+            name.startswith("apogee:")
+            and abs(time - start) < _HANDED_ON_APOGEE_TOLERANCE
+            for time, name in self.timeline
+        )
 
     def _record_motor_event(self, body, kind, time):
         name = f"{kind}:{body.name}"
@@ -1048,7 +1079,24 @@ def _ends_on_apogee(pending, initial_solution):
     first solver step, like any condition already true at a handoff.
     """
     starts_descending = initial_solution is not None and initial_solution[6] <= 0
-    return not starts_descending and any(_is_apogee_event(e.event) for e in pending)
+    return not starts_descending and any(
+        _is_exact_apogee_event(e.event) for e in pending
+    )
+
+
+def _is_exact_apogee_event(event):
+    """Whether ``event`` fires on the Flight's exact apogee row.
+
+    Only an ``"apogee"`` Event checked at every solver step from the start
+    is sure to be checked on that row. A sampled Event, or one not enabled
+    yet, may not be, and stopping the Flight there would keep it from ever
+    firing: it is flown like any other Event, and fires at its next check.
+    """
+    return (
+        _is_apogee_event(event)
+        and event.sampling_rate is None
+        and event._initial_enabled
+    )
 
 
 def _describe(pending_event):
@@ -1148,10 +1196,24 @@ def _wrap_event(event):
     Returns
     -------
     rocketpy.Event
-        A deep copy whose callback terminates the Flight, with a
-        ``run_user_callback()`` method.
+        A copy whose callback terminates the Flight, with a
+        ``run_user_callback()`` method. The functions the user's Event
+        calls are shared with it, not copied.
     """
-    staging_event = deepcopy(event)
+    # The functions an Event calls are the user's, and so are the objects a
+    # bound method or a callable object carries: share them, copy the rest.
+    shared = {
+        id(function): function
+        for function in (
+            event.callback,
+            event.trigger,
+            event.exact_time_function,
+            event.enable_on,
+            event.disable_on,
+        )
+        if function is not None
+    }
+    staging_event = deepcopy(event, shared)
     if _is_apogee_event(event):
         staging_event.trigger = _at_root_found_apogee
     user_callback = staging_event.callback
@@ -1230,6 +1292,11 @@ def _is_apogee_event(event):
 # fires on that row, and fires early only if a solver step ends within about
 # 1e-6 s before apogee.
 _APOGEE_VZ_TOLERANCE = 1e-5
+
+# A body handed off with vz below _APOGEE_VZ_TOLERANCE reaches its apogee
+# within vz / g, about 1e-6 s: an apogee that close to a handoff at the
+# parent's apogee is that same apogee.
+_HANDED_ON_APOGEE_TOLERANCE = 1e-5
 
 
 def _at_root_found_apogee(context):

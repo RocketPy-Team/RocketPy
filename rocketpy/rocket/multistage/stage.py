@@ -68,9 +68,10 @@ class Stage(SeparableBody):
             the ready-made Events, such as ``after_burnout(0.5)`` (half a
             second after this stage's motor burns out) or
             ``at_altitude(3000)``, or any other rocketpy Event. If the Event
-            has a callback, it runs at the moment of the separation.
-            Default None: the stage never separates, which is what the top
-            stage needs.
+            has a callback, it runs at the moment of the separation. If the
+            Event never fires, the stage stays attached until the vehicle
+            lands, and Mission warns. Default None: the stage never
+            separates, which is what the top stage needs.
         separation_delta_v : float, optional
             Speed, in m/s, at which this stage and the rest of the vehicle
             push apart at the separation, along the vehicle's axis. It is
@@ -81,8 +82,9 @@ class Stage(SeparableBody):
             When this stage's motor ignites, for an upper stage that coasts
             unlit after the stage below separates, e.g. ``at_time(12)`` or
             ``at_apogee()``. Until then the stage flies at its full mass
-            with no thrust. Cannot be used on the first stage, which
-            ignites at liftoff. Default None: the stage ignites
+            with no thrust. If the Event never fires, the stage lands
+            unlit, and Mission warns. Cannot be used on the first stage,
+            which ignites at liftoff. Default None: the stage ignites
             ``ignition_delay`` seconds after the stage below separates.
         ignition_delay : float, optional
             Seconds between the separation of the stage below and this
