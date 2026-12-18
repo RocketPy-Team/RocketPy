@@ -3,11 +3,11 @@
 import math
 from numbers import Real
 
-from rocketpy.rocket.multistage.separable_body import SeparableBody
+from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events import Event
 
 
-class Stage(SeparableBody):
+class Stage:
     """One stage of a multistage rocket: a complete Rocket, with its own
     structure, motor, aerodynamic surfaces and parachutes, plus when it
     separates from the stage above and when its motor ignites.
@@ -81,10 +81,12 @@ class Stage(SeparableBody):
             Event never fires, the stage stays attached until the vehicle
             lands, and Mission warns. Default None: the stage never
             separates, which is what the top stage needs.
-        separation_delta_v : float, optional
+        separation_delta_v : int, float, optional
             Speed, in m/s, at which this stage and the rest of the vehicle
-            push apart at the separation, along the vehicle's axis. It is
-            shared between the two so that momentum is conserved: the
+            push apart at the separation, along the vehicle's axis: the
+            stage toward its tail, the rest toward the nose. It must not be
+            negative, which would push the stage into the one above it. It
+            is shared between the two so that momentum is conserved: the
             lighter part gets the larger share. Default 0, a separation
             with no push.
         ignition : Event, optional
@@ -104,8 +106,24 @@ class Stage(SeparableBody):
         -------
         None
         """
-        super().__init__(name=name, separation_delta_v=separation_delta_v)
+        if not isinstance(rocket, Rocket):
+            raise TypeError(
+                f"Stage '{name}': rocket must be a Rocket or a PointMassRocket, "
+                f"got {rocket!r}."
+            )
+        if (
+            not isinstance(separation_delta_v, Real)
+            or not math.isfinite(separation_delta_v)
+            or separation_delta_v < 0
+        ):
+            raise ValueError(
+                f"Stage '{name}': separation_delta_v must be a finite number, not "
+                f"negative, got {separation_delta_v!r}; a negative push would "
+                "drive the stage into the one above it."
+            )
+        self.name = name
         self.rocket = rocket
+        self.separation_delta_v = separation_delta_v
         if separation is not None and not isinstance(separation, Event):
             raise TypeError(
                 f"Stage '{name}': separation must be a rocketpy Event or None, "

@@ -2154,7 +2154,7 @@ def test_a_stage_never_ignited_coasts_to_the_ground_with_a_warning(
     assert "impact:sustainer" in names
 
 
-def test_the_first_stage_cannot_ignite_on_an_event(example_plain_env):
+def test_the_first_stage_cannot_ignite_on_an_event():
     booster, sustainer = _two_stage_vehicle()
     booster = Stage(
         name="booster",
@@ -2162,13 +2162,12 @@ def test_the_first_stage_cannot_ignite_on_an_event(example_plain_env):
         separation=booster.separation,
         ignition=at_time(1.0),
     )
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     with pytest.raises(ValueError, match="booster.*liftoff"):
-        _mission(vehicle, example_plain_env)
+        MultiStageRocket(stages=[booster, sustainer])
 
 
-def test_the_first_stage_cannot_take_an_ignition_delay(example_plain_env):
+def test_the_first_stage_cannot_take_an_ignition_delay():
     booster, sustainer = _two_stage_vehicle()
     booster = Stage(
         name="booster",
@@ -2176,10 +2175,9 @@ def test_the_first_stage_cannot_take_an_ignition_delay(example_plain_env):
         separation=booster.separation,
         ignition_delay=1.0,
     )
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     with pytest.raises(ValueError, match="booster.*liftoff.*ignition_delay"):
-        _mission(vehicle, example_plain_env)
+        MultiStageRocket(stages=[booster, sustainer])
 
 
 def test_a_deployable_that_is_never_released_rides_to_the_ground(

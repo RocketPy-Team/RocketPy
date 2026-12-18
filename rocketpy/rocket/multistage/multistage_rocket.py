@@ -43,7 +43,7 @@ class MultiStageRocket:
 
     def __init__(
         self,
-        stages=None,
+        stages,
         deployables=None,
         name="MultiStageRocket",
     ):
@@ -73,7 +73,7 @@ class MultiStageRocket:
             stage
             if isinstance(stage, Stage)
             else Stage(name=f"stage_{index + 1}", rocket=stage)
-            for index, stage in enumerate(stages or [])
+            for index, stage in enumerate(stages)
         ]
         self.deployables = []
         _check_stages(self.stages)
@@ -116,8 +116,6 @@ class MultiStageRocket:
         """The Stage of this vehicle that ``stage`` names: a Stage, a stage
         name, or None for the top stage.
         """
-        if not self.stages:
-            raise ValueError("A deployable requires at least one carrier stage.")
         if stage is None:
             return self.stages[-1]
         if isinstance(stage, str):
@@ -430,6 +428,8 @@ class MultiStageRocket:
 
 def _check_stages(stages):
     """Raise for a stack of stages Mission could not fly as described."""
+    if not stages:
+        raise ValueError("A MultiStageRocket needs at least one stage.")
     names = [stage.name for stage in stages]
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
@@ -445,7 +445,13 @@ def _check_stages(stages):
             f"{sorted(orientations)}: stages are composed in one shared frame, "
             "which stages whose axes point opposite ways cannot share."
         )
-    if stages and stages[-1].separation is not None:
+    first = stages[0]
+    if first.ignition is not None or first.ignition_delay != 0:
+        raise ValueError(
+            f"Stage {first.name!r}: the first stage ignites at liftoff, so it "
+            "cannot take an ignition Event or an ignition_delay."
+        )
+    if stages[-1].separation is not None:
         raise ValueError(
             f"Stage {stages[-1].name!r} is the top stage, so nothing sits above "
             "it to separate from; remove its separation Event."

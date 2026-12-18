@@ -229,20 +229,7 @@ class Mission:
         self.plots.all()
 
     def _simulate(self):
-        if not self.vehicle.stages:
-            raise ValueError("Vehicle has no stages.")
-        names = [
-            body.name for body in (*self.vehicle.stages, *self.vehicle.deployables)
-        ]
-        if len(set(names)) != len(names):
-            raise ValueError("Stages and deployables must have unique names.")
         first_stage = self.vehicle.stages[0]
-        if first_stage.ignition is not None or first_stage.ignition_delay != 0:
-            raise ValueError(
-                f"Stage '{first_stage.name}': the first stage ignites at "
-                "liftoff, so it cannot take an ignition Event or an "
-                "ignition_delay."
-            )
         self._warn_about_inexact_events()
 
         if not isinstance(first_stage.rocket.motor, EmptyMotor):

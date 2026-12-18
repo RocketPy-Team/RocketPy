@@ -720,6 +720,25 @@ def test_stage_rejects_a_negative_ignition_delay():
         Stage(name="sustainer", rocket=booster.rocket, ignition_delay=-0.5)
 
 
+def test_stage_rejects_a_rocket_that_is_not_one():
+    with pytest.raises(TypeError, match="booster.*Rocket"):
+        Stage(name="booster", rocket="booster.ork")
+
+
+@pytest.mark.parametrize("delta_v", [-1.0, float("nan"), "2"])
+def test_stage_rejects_a_separation_push_that_is_negative_or_no_number(delta_v):
+    # A negative push would drive the stage into the one above it
+    booster, _ = _two_stage_vehicle()
+
+    with pytest.raises(ValueError, match="booster.*separation_delta_v"):
+        Stage(name="booster", rocket=booster.rocket, separation_delta_v=delta_v)
+
+
+def test_vehicle_needs_a_stage():
+    with pytest.raises(ValueError, match="at least one stage"):
+        MultiStageRocket(stages=[])
+
+
 def test_vehicle_rejects_two_stages_with_one_name():
     booster, sustainer = _two_stage_vehicle()
     sustainer.name = booster.name
