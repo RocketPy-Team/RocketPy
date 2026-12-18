@@ -82,8 +82,26 @@ class Mission:
         The launch site and atmosphere every Flight uses.
     Mission.name : str
         Name of the mission, used in plot titles.
+    Mission.rail_length : float
+        Length of the launch rail, in meters.
+    Mission.inclination : float
+        Rail inclination relative to the ground, in degrees.
+    Mission.heading : float
+        Heading of the rail relative to North, in degrees.
     Mission.max_time : float
         Time, in seconds after liftoff, at which every Flight stops.
+    Mission.rtol : float, array
+        Relative error tolerance of the solver of every Flight.
+    Mission.atol : float, array or None
+        Absolute error tolerance of the solver of every Flight; None for
+        Flight's default.
+    Mission.time_overshoot : bool
+        Whether the solver of every Flight may step past the moments when
+        parachute triggers and controllers are checked.
+    Mission.ode_solver : str or scipy.integrate.OdeSolver
+        Solver of every Flight.
+    Mission.verbose : bool
+        Whether every Flight reports its progress.
     Mission.flights : list of Flight
         Every Flight of the mission, each once, in the order they were
         simulated: at each split, the departing body is flown to the end
@@ -151,13 +169,14 @@ class Mission:
         environment : Environment
             The launch site and atmosphere.
         rail_length : int, float
-            Length of the launch rail, in meters, as in Flight.
+            Length of the launch rail, in meters: the vehicle moves only
+            along the rail until it has left it. Must be positive.
         inclination : int, float, optional
-            Rail inclination relative to the ground, in degrees, as in
-            Flight. Default 80.
+            Rail inclination relative to the ground, in degrees: 90 is
+            vertical. Default 80.
         heading : int, float, optional
-            Heading angle of the rail relative to North, in degrees, as in
-            Flight. Default 90.
+            Heading of the rail relative to North, in degrees: 0 points
+            North and 90 East. Default 90.
         name : str, optional
             Name of the mission, used in plot titles. Default "Mission".
         max_time : int, float, optional
@@ -174,8 +193,12 @@ class Mission:
             triggers and controllers are checked, and their inputs are
             interpolated, which is usually faster. Passed to every Flight.
             Default True.
-        ode_solver : str, optional
-            Solver used by every Flight, as in Flight. Default "LSODA".
+        ode_solver : str, scipy.integrate.OdeSolver, optional
+            Method every Flight integrates its equations of motion with: one
+            of "RK23", "RK45", "DOP853", "Radau", "BDF" and "LSODA", the
+            methods of ``scipy.integrate.solve_ivp``, or a custom
+            ``scipy.integrate.OdeSolver``. Default "LSODA", which suits
+            most flights.
         verbose : bool, optional
             If True, every Flight reports its progress. Default False.
 
@@ -209,15 +232,6 @@ class Mission:
 
         self.plots = _MissionPlots(self)
         self.prints = _MissionPrints(self)
-
-    def info(self):
-        """Prints out a summary of the data available about the Mission."""
-        self.prints.all()
-
-    def all_info(self):
-        """Prints out all data and graphs available about the Mission."""
-        self.info()
-        self.plots.all()
 
     def _simulate(self):
         first_stage = self.vehicle.stages[0]
@@ -1004,6 +1018,15 @@ class Mission:
     @staticmethod
     def _shifted(function, offset):
         return lambda t: function(t - offset)
+
+    def info(self):
+        """Prints out a summary of the data available about the Mission."""
+        self.prints.all()
+
+    def all_info(self):
+        """Prints out all data and graphs available about the Mission."""
+        self.info()
+        self.plots.all()
 
 
 def _configuration_name(active_stages, carried_deployables):

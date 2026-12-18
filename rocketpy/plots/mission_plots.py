@@ -160,13 +160,18 @@ class _MissionPlots:
         Parameters
         ----------
         figsize : tuple, optional
-            Passed through to CompareFlights.positions(). Default (7, 10).
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (7, 10).
         x_lim : tuple, optional
-            Passed through to CompareFlights.positions(). Default None.
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the latest apogee time of all
+            the flights. Default None: matplotlib chooses them.
         y_lim : tuple, optional
-            Passed through to CompareFlights.positions(). Default None.
+            ``(lower, upper)`` limits of the position axis, in meters.
+            Default None: matplotlib chooses them.
         legend : bool, optional
-            Passed through to CompareFlights.positions(). Default True.
+            Whether to show the legend, which names each flight. Default
+            True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.

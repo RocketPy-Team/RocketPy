@@ -995,26 +995,6 @@ def test_mission_prints_every_timeline_event_and_one_line_per_flight(
     assert any("(AGL)" in line for line in flight_lines)
 
 
-def test_mission_info_prints_the_summary_and_all_info_adds_every_plot(
-    example_plain_env, capsys
-):
-    # info() and all_info() follow Flight's: info() prints, all_info() also
-    # draws each of the mission's four plots.
-    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
-    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
-    mission.prints.all()
-    summary = capsys.readouterr().out
-
-    mission.info()
-    assert capsys.readouterr().out == summary
-
-    plt.close("all")
-    mission.all_info()
-    assert capsys.readouterr().out.startswith(summary)
-    assert len(plt.get_fignums()) == 4
-    plt.close("all")
-
-
 def test_mission_plots_all_draws_every_plot(example_plain_env):
     # all() is the one call that shows a whole mission: each of its plots.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)

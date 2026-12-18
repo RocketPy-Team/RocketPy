@@ -56,9 +56,24 @@ class _MultiStageRocketPlots:
         Parameters
         ----------
         vis_args : dict, optional
-            Determines the visual aspects when drawing the vehicle, with the
-            same keys as :meth:`rocketpy.Rocket.draw`. If None, the defaults
-            of ``Rocket.draw`` are used.
+            Colors and line width of the drawing, as a dict with every one of
+            these keys. If None, these defaults are used:
+
+            .. code-block:: python
+
+                {
+                    "background": "#EEEEEE",
+                    "tail": "black",
+                    "nose": "black",
+                    "body": "black",
+                    "fins": "black",
+                    "motor": "black",
+                    "buttons": "black",
+                    "line_width": 1.0,
+                }
+
+            Any matplotlib color name can be used:
+            https://matplotlib.org/stable/gallery/color/named_colors
         plane : str, optional
             Plane of the vehicle's own axes in which it is drawn: ``"xz"``,
             also accepted as ``"yaw"``, or ``"yz"``, also accepted as
