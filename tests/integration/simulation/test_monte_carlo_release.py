@@ -1,6 +1,7 @@
 """Release regressions exercised through real Monte Carlo flights."""
 
 import json
+import warnings
 
 import matplotlib.pyplot as plt
 import pytest
@@ -274,6 +275,26 @@ def test_logs_written_out_of_order_are_read_back_by_index(release_study):
         release_study.estimate_confidence_interval("max_speed", random_state=1)
         == expected
     )
+
+
+def test_finished_convergence_study_rejects_a_different_seed(release_study):
+    """A study that needs no more batches still refuses a seed it was not run with."""
+    kwargs = {
+        "target_attribute": "max_speed",
+        "tolerance": 1e-12,
+        "max_simulations": 4,
+        "batch_size": 2,
+    }
+    release_study.simulate_convergence(random_seed=42, **kwargs)
+
+    with warnings.catch_warnings():
+        # A rejected call must not first announce that nothing was run.
+        warnings.filterwarnings("error", message="The logs already hold")
+        with pytest.raises(ValueError, match="different root seed"):
+            release_study.simulate_convergence(random_seed=7, **kwargs)
+    for seed in (42, None):
+        with pytest.warns(UserWarning, match="nothing was run"):
+            assert release_study.simulate_convergence(random_seed=seed, **kwargs) == []
 
 
 def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):

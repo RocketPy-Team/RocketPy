@@ -65,6 +65,28 @@ _SIMULATION_SEED_KEY = "seed"
 _ROW_METADATA = frozenset((_SIMULATION_INDEX_KEY, _SIMULATION_SEED_KEY))
 
 
+def _validate_convergence_inputs(
+    batch_size, max_simulations, tolerance, target_confidence
+):
+    # Validate inputs up-front. Without this, a non-positive batch_size makes
+    # the loop run zero new simulations every iteration and spin forever.
+    if not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
+        raise ValueError(
+            f"'batch_size' must be a positive integer, got {batch_size!r}."
+        )
+    if not isinstance(max_simulations, (int, np.integer)) or max_simulations <= 0:
+        raise ValueError(
+            f"'max_simulations' must be a positive integer, got {max_simulations!r}."
+        )
+    if not isinstance(tolerance, (int, float)) or tolerance <= 0:
+        raise ValueError(f"'tolerance' must be a positive number, got {tolerance!r}.")
+    if not 0 < target_confidence < 1:
+        raise ValueError(
+            "'target_confidence' must be between 0 and 1 (exclusive), got "
+            f"{target_confidence!r}."
+        )
+
+
 def _study_seed(random_seed):
     """Validate a study seed before opening or truncating any logs."""
     if random_seed is None:
@@ -1018,37 +1040,28 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             The last element corresponds to the width when the simulation stopped for
             either meeting the tolerance or reaching the maximum number of simulations.
             Empty, with a warning, when the logs already hold at least
-            ``max_simulations`` rows: nothing runs and ``random_seed`` is not
-            compared with the seed they record, so reproducing a study needs a
-            fresh ``filename``.
+            ``max_simulations`` rows: nothing runs. A ``random_seed`` different
+            from the seed they record raises ``ValueError``.
         """
 
-        # Validate inputs up-front. Without this, a non-positive batch_size makes
-        # the loop run zero new simulations every iteration and spin forever.
-        if not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
-            raise ValueError(
-                f"'batch_size' must be a positive integer, got {batch_size!r}."
-            )
-        if not isinstance(max_simulations, (int, np.integer)) or max_simulations <= 0:
-            raise ValueError(
-                f"'max_simulations' must be a positive integer, got "
-                f"{max_simulations!r}."
-            )
-        if not isinstance(tolerance, (int, float)) or tolerance <= 0:
-            raise ValueError(
-                f"'tolerance' must be a positive number, got {tolerance!r}."
-            )
-        if not 0 < target_confidence < 1:
-            raise ValueError(
-                "'target_confidence' must be between 0 and 1 (exclusive), got "
-                f"{target_confidence!r}."
-            )
+        _validate_convergence_inputs(
+            batch_size, max_simulations, tolerance, target_confidence
+        )
         # Here as well as in simulate, which a finished study never reaches.
         if random_seed is not None:
             _study_seed(random_seed)
 
         self.import_outputs(self.filename.with_suffix(".outputs.txt"))
         if self.num_of_loaded_sims >= max_simulations:
+            # A finished study runs no batch, so simulate() never compares the
+            # requested seed with the one recorded in the logs.
+            input_file = getattr(self, "_input_file", None)
+            if (
+                random_seed is not None
+                and input_file is not None
+                and os.path.exists(input_file)
+            ):
+                _checkpoint_seed(_checkpoint_rows(input_file), random_seed)
             warnings.warn(
                 f"The logs already hold {self.num_of_loaded_sims} simulations, at "
                 f"least max_simulations={max_simulations}, so nothing was run and "
