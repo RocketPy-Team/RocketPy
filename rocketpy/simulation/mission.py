@@ -98,7 +98,7 @@ class Mission:
 
         - ``"liftoff"`` and ``"rail_departure"``;
         - ``"ignition:<body>"`` and ``"burnout:<body>"``, for each stage,
-          and for each payload whose ``free_rocket`` has a motor (it
+          and for each payload whose ``rocket`` has a motor (it
           ignites when the payload is ejected);
         - ``"separation:<stage>"`` and ``"ejection:<payload>"``;
         - ``"apogee:<flight>"``, named after the Flight that reached it,
@@ -681,7 +681,7 @@ class Mission:
     ):
         """Release ``deployable`` at ``ending_state``, then recurse into the
         carrier (continuing without it, still ``unlit`` if it was) and fly
-        the deployable on its own free_rocket.
+        the deployable on its own Rocket.
         """
         ejection_time = ending_state[0]
         self.timeline.append((ejection_time, f"ejection:{deployable.name}"))
@@ -698,16 +698,16 @@ class Mission:
             if unlit
             else self.vehicle.flight_rocket(active_stages, remaining_deployables)
         )
-        free_rocket = deployable.free_rocket
-        powered = not isinstance(free_rocket.motor, EmptyMotor)
+        payload_rocket = deployable.rocket
+        powered = not isinstance(payload_rocket.motor, EmptyMotor)
         if powered:
             # Flight runs in mission time: the deployable's motor ignites
             # at the ejection, not at its own t=0 long before it.
-            free_rocket = self._rocket_igniting_at(free_rocket, ejection_time)
+            payload_rocket = self._rocket_igniting_at(payload_rocket, ejection_time)
         carrier_delta_v, deployable_delta_v = self._momentum_split(
             carrier_rocket.total_mass(ejection_time),
-            free_rocket.total_mass(ejection_time),
-            deployable.separation_delta_v,
+            payload_rocket.total_mass(ejection_time),
+            deployable.ejection_delta_v,
         )
 
         carrier_initial = self._handoff_state(
@@ -724,25 +724,23 @@ class Mission:
             deployed_parachutes=deployed_parachutes,
         )
 
-        # The mount gives the loaded payload CoM in stack coordinates.
-        # Convert both displacements to the Flight body axis before adding them.
-        mounted_com = deployable.position + self.vehicle._deployable_offset(deployable)
-        parent_to_mount = rocket._csys * (
-            mounted_com - rocket.center_of_dry_mass_position
-        )
-        mount_to_payload_dry_com = free_rocket._csys * (
-            free_rocket.center_of_dry_mass_position
-            - free_rocket.center_of_mass(ejection_time)
+        # The deployable's Flight follows its center of dry mass: where it
+        # sits in the vehicle's coordinate system, along the Flight's axis.
+        payload_dry_center = (
+            self.vehicle._deployable_offset(deployable)
+            + deployable.position
+            + payload_rocket.center_of_dry_mass_position
         )
         deployable_initial = self._handoff_state(
             ending_state,
             rocket,
-            free_rocket,
+            payload_rocket,
             deployable_delta_v,
-            axial_offset=parent_to_mount + mount_to_payload_dry_com,
+            axial_offset=rocket._csys
+            * (payload_dry_center - rocket.center_of_dry_mass_position),
         )
         deployable_flight = self._run_flight(
-            free_rocket,
+            payload_rocket,
             name=deployable.name,
             initial_solution=deployable_initial,
         )
@@ -750,7 +748,7 @@ class Mission:
         self._end_if_stopped_early((deployable,), deployable_flight)
         if powered:
             self._record_motor_event(deployable, "ignition", ejection_time)
-            burn_out_time = free_rocket.motor.burn_out_time
+            burn_out_time = payload_rocket.motor.burn_out_time
             if burn_out_time <= deployable_flight.t_final:
                 self._record_motor_event(deployable, "burnout", burn_out_time)
 

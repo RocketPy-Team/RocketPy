@@ -74,7 +74,7 @@ class _MultiStageRocketPrints:
                 else "never released"
             )
             print(
-                f"{deployable.name}: mass {deployable.mass:.3f} kg | "
+                f"{deployable.name}: mass {deployable.rocket.total_mass(0):.3f} kg | "
                 f"carried by {deployable.stage.name} | {ejection}"
             )
 

@@ -23,6 +23,7 @@ from rocketpy.rocket.multistage import (
     at_apogee,
     at_time,
 )
+from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import Mission
 
@@ -214,20 +215,20 @@ def _carrier_dropping_light_payloads(rocket, *ejections):
     """
     vehicle = MultiStageRocket([Stage("carrier", rocket)])
     for number, ejection in enumerate(ejections, start=1):
-        vehicle.add_deployable(
-            f"payload_{number}",
-            mass=1e-4,
-            inertia=(1e-6, 1e-6, 1e-7),
-            position=0.5,
-            free_rocket=Rocket(
-                radius=0.02,
-                mass=1e-4,
-                inertia=(1e-6, 1e-6, 1e-7),
-                power_off_drag=0.5,
-                power_on_drag=0.5,
-                center_of_mass_without_motor=0.0,
-            ),
-            ejection=ejection,
+        vehicle._add_deployable(
+            Deployable(
+                f"payload_{number}",
+                rocket=Rocket(
+                    radius=0.02,
+                    mass=1e-4,
+                    inertia=(1e-6, 1e-6, 1e-7),
+                    power_off_drag=0.5,
+                    power_on_drag=0.5,
+                    center_of_mass_without_motor=0.0,
+                ),
+                position=0.5,
+                ejection=ejection,
+            )
         )
     return vehicle
 
@@ -541,9 +542,10 @@ def _single_stage_with_deployable_vehicle(
     deployable_delta_v=0.0, ejection=None, *, payload_com=0.0, payload_motor=None
 ):
     """A carrier stage with a payload that ejects at apogee, flying
-    afterwards as its own free_rocket. ``payload_motor`` is
-    an optional ``(motor, position)`` for the payload; the deployable's mass
-    is the loaded payload's.
+    afterwards as its own Rocket. The payload's structure has its center of
+    mass at ``payload_com`` in the payload's own coordinate system, whose
+    origin is placed so that this center of mass sits 1.0 m up the carrier.
+    ``payload_motor`` is an optional ``(motor, position)`` for the payload.
     """
     stage_rocket = Rocket(
         radius=0.1,
@@ -576,14 +578,14 @@ def _single_stage_with_deployable_vehicle(
         payload_rocket.add_motor(*payload_motor)
 
     vehicle = MultiStageRocket(stages=[stage])
-    deployable = vehicle.add_deployable(
-        name="payload",
-        mass=payload_rocket.total_mass(0),
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.0,
-        free_rocket=payload_rocket,
-        ejection=ejection if ejection is not None else at_apogee(),
-        separation_delta_v=deployable_delta_v,
+    deployable = vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=payload_rocket,
+            position=1.0 - payload_com,
+            ejection=ejection if ejection is not None else at_apogee(),
+            ejection_delta_v=deployable_delta_v,
+        )
     )
 
     return vehicle, stage, deployable
@@ -624,17 +626,6 @@ def test_a_deployable_never_ejected_lands_aboard_with_a_warning(example_plain_en
     assert {"impact:carrier", "impact:payload"} <= set(names)
     assert mission.flights["payload"] == mission.flights["carrier"]
     assert not mission.fired_events
-
-
-def test_deployable_ejection_must_be_an_event():
-    with pytest.raises(TypeError, match="at_apogee"):
-        Deployable(
-            name="payload",
-            mass=1.0,
-            inertia=(0.001, 0.001, 0.0001),
-            position=1.0,
-            ejection="apogee",
-        )
 
 
 def test_deployable_ejects_at_apogee(example_plain_env):
@@ -688,8 +679,8 @@ def test_deployable_handoff_uses_mount_position(
 def test_deployable_handoff_starts_a_loaded_payload_at_its_dry_center_of_mass(
     example_plain_env,
 ):
-    """The mount places the payload's loaded CoM, but Flight tracks its dry
-    CoM, so a payload whose motor sets the two apart starts at the dry one.
+    """Flight tracks the payload's dry CoM, not its loaded one, so a payload
+    whose motor sets the two apart starts at the dry one.
 
     Only the geometry matters here: the payload's motor runs on mission time,
     so it has burnt out by the release.
@@ -708,11 +699,11 @@ def test_deployable_handoff_starts_a_loaded_payload_at_its_dry_center_of_mass(
         max_time=20,
     )
 
-    # The 2 kg loaded payload at z=1 m on 11 kg of carrier dry mass at z=0
-    # puts the stack dry CoM at z=2/13 m. The payload's dry CoM (1 kg at 0,
-    # 0.5 kg at -0.3 m) is at -0.1 m, 0.05 m above its loaded CoM at
-    # -0.15 m, which is the point on the mount.
-    _assert_payload_starts_at(mission, 1 - 2 / 13 + 0.05)
+    # The payload's origin is at z=1 m. Its dry CoM (1 kg at 0, 0.5 kg at
+    # -0.3 m) is at 0.9 m, its loaded CoM (another 0.5 kg at -0.3 m) at
+    # 0.85 m. Aboard, the 2 kg loaded payload on 11 kg of carrier dry mass
+    # at z=0 puts the stack dry CoM at z=2 * 0.85/13 m.
+    _assert_payload_starts_at(mission, 0.9 - 2 * 0.85 / 13)
 
 
 def _assert_payload_starts_at(mission, axial_offset):
@@ -779,7 +770,7 @@ def test_deployable_splits_separation_delta_v_by_momentum_conservation(
     # Hand-computed momentum-conserving split, independent of Mission's
     # own code path.
     stage_mass_after = stage.rocket.total_mass(carrier_flight.apogee_time)
-    payload_mass_after = deployable.free_rocket.total_mass(0)
+    payload_mass_after = deployable.rocket.total_mass(0)
     total_mass_after = stage_mass_after + payload_mass_after
     expected_stage_delta_v = -(payload_mass_after / total_mass_after) * delta_v
     expected_payload_delta_v = (stage_mass_after / total_mass_after) * delta_v
@@ -1173,21 +1164,21 @@ def test_deployable_riding_sustainer_ejects_after_booster_separation(
     # at the sustainer's own apogee.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        stage=sustainer,
-        free_rocket=Rocket(
-            radius=0.02,
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=Rocket(
+                radius=0.02,
+                mass=0.2,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            position=1.5,
+            ejection=at_apogee(),
+            stage=sustainer,
+        )
     )
 
     mission = Mission(
@@ -1240,21 +1231,21 @@ def test_deployable_ejection_handles_handoff_already_past_apogee(example_plain_e
         booster_separation_delta_v=1000.0,
     )
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=0.5,
-        stage=booster,
-        free_rocket=Rocket(
-            radius=0.02,
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=Rocket(
+                radius=0.02,
+                mass=0.2,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            position=0.5,
+            ejection=at_apogee(),
+            stage=booster,
+        )
     )
 
     mission = Mission(
@@ -1529,13 +1520,8 @@ def test_deployable_with_powered_free_rocket(example_plain_env):
     )
 
     vehicle = MultiStageRocket(stages=[carrier])
-    vehicle.add_deployable(
-        name="kick",
-        mass=1.5,
-        inertia=(0.01, 0.01, 0.001),
-        position=1.0,
-        free_rocket=kick_rocket,
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable("kick", rocket=kick_rocket, position=1.0, ejection=at_apogee())
     )
 
     mission = Mission(
@@ -1757,22 +1743,17 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
             center_of_mass_without_motor=0.0,
         )
 
-    vehicle.add_deployable(
-        "p",
-        1.0,
-        (0.01, 0.01, 0.002),
-        1.0,
-        free_rocket=free_rocket(),
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable("p", rocket=free_rocket(), position=1.0, ejection=at_apogee())
     )
-    vehicle.add_deployable(
-        "carrier+p",
-        1.0,
-        (0.01, 0.01, 0.002),
-        0.8,
-        free_rocket=free_rocket(),
-        ejection=at_altitude(5.0),
-        separation_delta_v=5.0,
+    vehicle._add_deployable(
+        Deployable(
+            "carrier+p",
+            rocket=free_rocket(),
+            position=0.8,
+            ejection=at_altitude(5.0),
+            ejection_delta_v=5.0,
+        )
     )
     mission = Mission(
         vehicle=vehicle,
@@ -1974,20 +1955,20 @@ def _carrier_with_two_deployables(ejection_a, ejection_b):
     vehicle, stage, _ = _single_stage_with_deployable_vehicle()
     vehicle.deployables.clear()
     for name, ejection in (("payload_a", ejection_a), ("payload_b", ejection_b)):
-        vehicle.add_deployable(
-            name=name,
-            mass=0.5,
-            inertia=(0.001, 0.001, 0.0001),
-            position=1.0,
-            free_rocket=Rocket(
-                radius=0.02,
-                mass=0.5,
-                inertia=(0.001, 0.001, 0.0001),
-                power_off_drag=0.5,
-                power_on_drag=0.5,
-                center_of_mass_without_motor=0.0,
-            ),
-            ejection=ejection,
+        vehicle._add_deployable(
+            Deployable(
+                name,
+                rocket=Rocket(
+                    radius=0.02,
+                    mass=0.5,
+                    inertia=(0.001, 0.001, 0.0001),
+                    power_off_drag=0.5,
+                    power_on_drag=0.5,
+                    center_of_mass_without_motor=0.0,
+                ),
+                position=1.0,
+                ejection=ejection,
+            )
         )
     return vehicle, stage
 
@@ -2011,21 +1992,21 @@ def test_an_ejection_that_fires_first_beats_a_pending_separation(
     # full stack there, not after the separation.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        stage=sustainer,
-        free_rocket=Rocket(
-            radius=0.02,
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-        ejection=at_altitude(5.0),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=Rocket(
+                radius=0.02,
+                mass=0.2,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            position=1.5,
+            ejection=at_altitude(5.0),
+            stage=sustainer,
+        )
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2129,21 +2110,21 @@ def test_an_unlit_stage_coasts_at_its_full_mass_without_thrust(example_plain_env
 def test_a_deployable_can_eject_while_its_stage_coasts_unlit(example_plain_env):
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        stage=sustainer,
-        free_rocket=Rocket(
-            radius=0.02,
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-        ejection=at_time(2.0),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=Rocket(
+                radius=0.02,
+                mass=0.2,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            position=1.5,
+            ejection=at_time(2.0),
+            stage=sustainer,
+        )
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2202,15 +2183,21 @@ def test_the_first_stage_cannot_take_an_ignition_delay(example_plain_env):
         _mission(vehicle, example_plain_env)
 
 
-def test_a_deployable_that_is_never_released_needs_no_free_rocket(
+def test_a_deployable_that_is_never_released_rides_to_the_ground(
     example_plain_env,
 ):
-    # A deployable with no ejection stays aboard as carried mass, so it
-    # never flies on its own and has no use for a free_rocket.
+    # A deployable with no ejection stays aboard as carried mass; a point
+    # mass is enough to describe it.
     carrier = _pointmass_stage("carrier", 0.1, 10.0, thrust=400)
-    vehicle = MultiStageRocket(stages=[carrier])
-    vehicle.add_deployable(
-        name="ballast", mass=1.5, inertia=(0.01, 0.01, 0.001), position=1.0
+    ballast = PointMassRocket(
+        radius=0.02,
+        mass=1.5,
+        center_of_mass_without_motor=0.0,
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+    )
+    vehicle = MultiStageRocket(
+        stages=[carrier], deployables=[Deployable("ballast", ballast, position=1.0)]
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2277,20 +2264,20 @@ def test_mission_warns_when_a_staging_event_cannot_be_located_exactly(
 def test_mission_does_not_warn_for_events_that_fire_exactly(example_plain_env):
     booster, sustainer = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        free_rocket=Rocket(
-            radius=0.02,
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=Rocket(
+                radius=0.02,
+                mass=0.2,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            position=1.5,
+            ejection=at_apogee(),
+        )
     )
 
     _, messages = _staging_warnings(vehicle, example_plain_env)
@@ -2301,20 +2288,20 @@ def test_mission_does_not_warn_for_events_that_fire_exactly(example_plain_env):
 def test_mission_records_which_event_fired_for_each_split(example_plain_env):
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(1.8))
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        free_rocket=Rocket(
-            radius=0.02,
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        ),
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=Rocket(
+                radius=0.02,
+                mass=0.2,
+                inertia=(0.001, 0.001, 0.0001),
+                power_off_drag=0.5,
+                power_on_drag=0.5,
+                center_of_mass_without_motor=0.0,
+            ),
+            position=1.5,
+            ejection=at_apogee(),
+        )
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2349,14 +2336,14 @@ def test_a_deployable_riding_the_middle_stage_departs_with_it(
 ):
     booster, sustainer, kick = _three_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer, kick])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        stage=sustainer if stage_given_as == "object" else "sustainer",
-        free_rocket=_small_payload_rocket(),
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=_small_payload_rocket(),
+            position=1.5,
+            ejection=at_apogee(),
+            stage=sustainer if stage_given_as == "object" else "sustainer",
+        )
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2369,33 +2356,25 @@ def test_a_deployable_riding_the_middle_stage_departs_with_it(
     ]
 
 
-def test_add_deployable_resolves_a_stage_given_by_name():
+def test_a_deployable_resolves_a_stage_given_by_name():
     booster, sustainer = _two_stage_vehicle()
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
-
-    deployable = vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=0.5,
-        stage="booster",
+    deployable = Deployable(
+        "payload", _small_payload_rocket(), position=0.5, stage="booster"
     )
+
+    MultiStageRocket(stages=[booster, sustainer], deployables=[deployable])
 
     assert deployable.stage is booster
 
 
-def test_add_deployable_refuses_a_stage_that_is_not_in_the_vehicle():
+def test_a_deployable_naming_a_stage_not_in_the_vehicle_is_refused():
     booster, sustainer = _two_stage_vehicle()
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    deployable = Deployable(
+        "payload", _small_payload_rocket(), position=0.5, stage="kick"
+    )
 
     with pytest.raises(ValueError, match="kick"):
-        vehicle.add_deployable(
-            name="payload",
-            mass=0.2,
-            inertia=(0.001, 0.001, 0.0001),
-            position=0.5,
-            stage="kick",
-        )
+        MultiStageRocket(stages=[booster, sustainer], deployables=[deployable])
 
 
 def test_an_apogee_ejection_already_due_at_handoff_runs_its_callback(
@@ -2408,14 +2387,14 @@ def test_an_apogee_ejection_already_due_at_handoff_runs_its_callback(
         booster_separation=0.5, booster_separation_delta_v=1000.0
     )
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=0.5,
-        stage=booster,
-        free_rocket=_small_payload_rocket(),
-        ejection=at_apogee(callback=lambda context: calls.append(context.time)),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=_small_payload_rocket(),
+            position=0.5,
+            ejection=at_apogee(callback=lambda context: calls.append(context.time)),
+            stage=booster,
+        )
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2479,14 +2458,14 @@ def test_after_burnout_during_an_unlit_coast_counts_from_the_last_burnout(
     )
     booster.separation = after_burnout(0.2)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.2,
-        inertia=(0.001, 0.001, 0.0001),
-        position=1.5,
-        stage=sustainer,
-        free_rocket=_small_payload_rocket(),
-        ejection=after_burnout(0.9),
+    vehicle._add_deployable(
+        Deployable(
+            "payload",
+            rocket=_small_payload_rocket(),
+            position=1.5,
+            ejection=after_burnout(0.9),
+            stage=sustainer,
+        )
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -2779,13 +2758,10 @@ def test_every_event_firing_at_max_time_is_recorded(example_plain_env):
         power_on_drag=0.5,
         center_of_mass_without_motor=0.0,
     )
-    vehicle.add_deployable(
-        "payload",
-        mass=0.5,
-        inertia=(0.01, 0.01, 0.001),
-        position=2.0,
-        free_rocket=payload_rocket,
-        ejection=at_time(2.0),
+    vehicle._add_deployable(
+        Deployable(
+            "payload", rocket=payload_rocket, position=2.0, ejection=at_time(2.0)
+        )
     )
 
     mission = Mission(

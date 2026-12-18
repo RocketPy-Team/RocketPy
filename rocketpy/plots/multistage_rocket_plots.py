@@ -133,7 +133,7 @@ class _MultiStageRocketPlots:
             ax.set_xlim(xmin - margin, xmax + margin)
 
     def _stage_and_deployable_positions(self, stages, deployables):
-        """(name, bottom, top) per stage and (name, position) per
+        """(name, bottom, top) per stage and (name, center of mass) per
         deployable, in the vehicle's coordinate system. Used to annotate
         :meth:`draw`.
 
@@ -150,10 +150,7 @@ class _MultiStageRocketPlots:
                     (stage.name, bottom + stage.position, top + stage.position)
                 )
         deployable_positions = [
-            (
-                deployable.name,
-                deployable.position + vehicle._deployable_offset(deployable),
-            )
+            (deployable.name, vehicle._deployable_center_of_mass(deployable))
             for deployable in deployables
         ]
         return stage_spans, deployable_positions

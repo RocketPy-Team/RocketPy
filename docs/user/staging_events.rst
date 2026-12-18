@@ -43,6 +43,7 @@ event fires, and ``name``.
 .. code-block:: python
 
     from rocketpy.rocket.multistage import (
+        Deployable,
         MultiStageRocket,
         Stage,
         after_burnout,
@@ -57,15 +58,10 @@ event fires, and ``name``.
     sustainer = Stage(
         name="sustainer", rocket=sustainer_rocket, ignition=at_time(12.0)
     )
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
-    vehicle.add_deployable(
-        name="payload",
-        mass=0.5,
-        inertia=(0.01, 0.01, 0.001),
-        position=1.8,
-        free_rocket=payload_rocket,
-        ejection=at_apogee(),
+    payload = Deployable(
+        name="payload", rocket=payload_rocket, position=1.8, ejection=at_apogee()
     )
+    vehicle = MultiStageRocket(stages=[booster, sustainer], deployables=[payload])
 
 Any other Event works too. Give it an ``exact_time_function`` so it fires at the
 moment its condition is met. Otherwise it fires at the end of the solver step in

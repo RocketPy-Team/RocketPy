@@ -2,7 +2,13 @@ import numpy as np
 import pytest
 
 from rocketpy import GenericMotor, Rocket
-from rocketpy.rocket.multistage import MultiStageRocket, Stage, at_apogee, at_time
+from rocketpy.rocket.multistage import (
+    Deployable,
+    MultiStageRocket,
+    Stage,
+    at_apogee,
+    at_time,
+)
 from rocketpy.simulation.mission import Mission
 
 _PAYLOAD_INERTIA = (0.01, 0.01, 0.002)
@@ -63,13 +69,8 @@ def test_deployable_mission_recovers_both_bodies_downwind(
         type="custom_atmosphere", wind_u=wind_east, wind_v=0
     )
     vehicle = MultiStageRocket([Stage("carrier", carrier)])
-    vehicle.add_deployable(
-        name="payload",
-        mass=payload.mass,
-        inertia=_PAYLOAD_INERTIA,
-        position=0.6,
-        free_rocket=payload,
-        ejection=at_apogee(),
+    vehicle._add_deployable(
+        Deployable("payload", rocket=payload, position=0.6, ejection=at_apogee())
     )
 
     mission = Mission(
@@ -118,13 +119,8 @@ def test_a_release_under_a_parachute_hands_on_no_rotation(
         type="custom_atmosphere", wind_u=6, wind_v=0
     )
     vehicle = MultiStageRocket([Stage("carrier", carrier)])
-    vehicle.add_deployable(
-        name="payload",
-        mass=payload.mass,
-        inertia=_PAYLOAD_INERTIA,
-        position=0.6,
-        free_rocket=payload,
-        ejection=at_time(8),
+    vehicle._add_deployable(
+        Deployable("payload", rocket=payload, position=0.6, ejection=at_time(8))
     )
 
     mission = Mission(

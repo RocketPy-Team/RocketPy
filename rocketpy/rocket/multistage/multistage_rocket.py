@@ -8,6 +8,7 @@ from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
 from rocketpy.rocket.multistage.deployable import Deployable
 from rocketpy.rocket.multistage.stage import Stage
+from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.tools import parallel_axis_theorem_from_com
 
@@ -64,8 +65,7 @@ class MultiStageRocket:
             ``coordinate_system_orientation``.
         deployables : list of Deployable, optional
             The payloads the vehicle carries, each aboard the stage it
-            names. More can be added later with :meth:`add_deployable`.
-            Default None: no payloads.
+            names. Default None: no payloads.
         stack_power_off_drag : int, float, callable, string, array, Function, optional
             Drag coefficient of the full stack, every stage attached, with
             the motor off. Takes the same inputs as a Rocket's
@@ -101,61 +101,6 @@ class MultiStageRocket:
         for deployable in deployables or []:
             self._add_deployable(deployable)
 
-    def add_deployable(
-        self,
-        name,
-        mass,
-        inertia,
-        position,
-        stage=None,
-        free_rocket=None,
-        ejection=None,
-        separation_delta_v=0.0,
-    ):
-        """Build a Deployable and put it aboard the vehicle, the same as
-        passing it in ``deployables``. The arguments are those of
-        :class:`Deployable`.
-
-        Parameters
-        ----------
-        name : str
-            Name of the deployable, e.g. "payload".
-        mass : float
-            Mass carried aboard, in kg.
-        inertia : tuple of float
-            Inertia (I11, I22, I33) about its own center of mass, in kg*m^2.
-        position : float
-            Position of its center of mass in the coordinate system of the
-            stage that carries it, in meters.
-        stage : str or Stage, optional
-            The stage that carries it, by name or as the Stage itself.
-            Default None: the top stage.
-        free_rocket : Rocket, PointMassRocket, optional
-            How it flies once ejected. Default None.
-        ejection : Event, optional
-            When it is ejected. Default None: it is never released.
-        separation_delta_v : float, optional
-            Speed, in m/s, at which it and the vehicle push apart at the
-            ejection. Default 0.
-
-        Returns
-        -------
-        Deployable
-            The deployable that was added.
-        """
-        return self._add_deployable(
-            Deployable(
-                name=name,
-                mass=mass,
-                inertia=inertia,
-                position=position,
-                free_rocket=free_rocket,
-                ejection=ejection,
-                separation_delta_v=separation_delta_v,
-                stage=stage,
-            )
-        )
-
     def _add_deployable(self, deployable):
         """Put ``deployable`` aboard the stage it names and return it."""
         if not isinstance(deployable, Deployable):
@@ -169,7 +114,18 @@ class MultiStageRocket:
                 "this MultiStageRocket. Body names key Mission's results, so "
                 "each stage and deployable needs its own."
             )
-        deployable.stage = self._carrying_stage(deployable.stage)
+        stage = self._carrying_stage(deployable.stage)
+        if (
+            deployable.rocket.coordinate_system_orientation
+            != stage.rocket.coordinate_system_orientation
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r}: its rocket's "
+                "coordinate_system_orientation must be that of the stage "
+                f"carrying it, {stage.name!r}: "
+                f"{stage.rocket.coordinate_system_orientation!r}."
+            )
+        deployable.stage = stage
         self.deployables.append(deployable)
         return deployable
 
@@ -218,6 +174,15 @@ class MultiStageRocket:
         stage's, or the vehicle's when it is not aboard a vehicle yet."""
         stage = getattr(deployable, "stage", None)
         return 0.0 if stage is None else stage.position
+
+    def _deployable_center_of_mass(self, deployable):
+        """Center of mass of ``deployable`` aboard, at its own t=0, in the
+        vehicle's coordinate system."""
+        return (
+            self._deployable_offset(deployable)
+            + deployable.position
+            + deployable.rocket.center_of_mass(0)
+        )
 
     def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
         """Return the single-body Rocket for one part of the mission.
@@ -397,9 +362,10 @@ class MultiStageRocket:
             total_mass += stage_mass
             weighted_com += stage_mass * (stage.rocket.center_of_mass(0) + offset)
         for deployable in deployables:
-            offset = self._deployable_offset(deployable)
-            total_mass += deployable.mass
-            weighted_com += deployable.mass * (deployable.position + offset)
+            payload = deployable.rocket
+            payload_mass = payload.total_mass(0)
+            total_mass += payload_mass
+            weighted_com += payload_mass * self._deployable_center_of_mass(deployable)
         return total_mass, weighted_com / total_mass
 
     def _compose_inertia(self, active_stages, deployables, center_of_mass, unlit=False):
@@ -430,15 +396,12 @@ class MultiStageRocket:
             inertia_22 += parallel_axis_theorem_from_com(own_22, stage_mass, distance)
             inertia_33 += own_33
         for deployable in deployables:
-            offset = self._deployable_offset(deployable)
-            distance = center_of_mass - (deployable.position + offset)
-            inertia_11 += parallel_axis_theorem_from_com(
-                deployable.inertia[0], deployable.mass, distance
-            )
-            inertia_22 += parallel_axis_theorem_from_com(
-                deployable.inertia[1], deployable.mass, distance
-            )
-            inertia_33 += deployable.inertia[2]
+            payload_mass = deployable.rocket.total_mass(0)
+            distance = center_of_mass - self._deployable_center_of_mass(deployable)
+            own_11, own_22, own_33 = _inertia_about_center_of_mass(deployable.rocket)
+            inertia_11 += parallel_axis_theorem_from_com(own_11, payload_mass, distance)
+            inertia_22 += parallel_axis_theorem_from_com(own_22, payload_mass, distance)
+            inertia_33 += own_33
         return inertia_11, inertia_22, inertia_33
 
     def _derive_stack_drag(self, active_stages, attr_name, stack_radius):
@@ -505,7 +468,10 @@ class MultiStageRocket:
 def _inertia_about_center_of_mass(rocket):
     """(I_11, I_22, I_33) of ``rocket`` at its own t=0, about its center of
     mass. ``Rocket.I_11`` and ``I_22`` are about its center of dry mass,
-    which differs from its center of mass while it carries propellant."""
+    which differs from its center of mass while it carries propellant. A
+    PointMassRocket has none."""
+    if isinstance(rocket, PointMassRocket):
+        return 0.0, 0.0, 0.0
     mass = rocket.total_mass(0)
     shift = mass * (rocket.center_of_mass(0) - rocket.center_of_dry_mass_position) ** 2
     return rocket.I_11(0) - shift, rocket.I_22(0) - shift, rocket.I_33(0)
