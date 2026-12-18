@@ -847,13 +847,15 @@ class Mission:
 
         A body handed off on the parent's root-found apogee row starts with
         a vertical speed zero only to within a residual. When that residual
-        is above zero, the body's own Flight finds the same apogee again a
-        tiny step after its start.
+        is above zero, the body's own Flight finds the same apogee again
+        shortly after its start. The test is by height, not time: a tiny
+        residual can still take a noticeable time to cancel late in a
+        flight, but it barely lifts the body.
         """
-        start = flight.solution[0][0]
-        return flight.apogee_time - start < _HANDED_ON_APOGEE_TOLERANCE and any(
+        start_time, start_height = flight.solution[0][0], flight.solution[0][3]
+        return flight.apogee - start_height < _HANDED_ON_APOGEE_RISE and any(
             name.startswith("apogee:")
-            and abs(time - start) < _HANDED_ON_APOGEE_TOLERANCE
+            and abs(time - start_time) < _HANDOFF_TIME_TOLERANCE
             for time, name in self.timeline
         )
 
@@ -1295,10 +1297,16 @@ def _is_apogee_event(event):
 # 1e-6 s before apogee.
 _APOGEE_VZ_TOLERANCE = 1e-5
 
-# A body handed off with vz below _APOGEE_VZ_TOLERANCE reaches its apogee
-# within vz / g, about 1e-6 s: an apogee that close to a handoff at the
-# parent's apogee is that same apogee.
-_HANDED_ON_APOGEE_TOLERANCE = 1e-5
+# A body handed off at its parent's apogee with a vertical speed vz climbs
+# about vz**2 / (2 g) more. Root-finding residuals reach about 4e-4 m/s, a rise
+# near 1e-8 m. A 1 mm rise needs about 0.14 m/s upward: a push that adds less,
+# such as one along a nearly level axis, leaves the body at the same apogee,
+# so an apogee less than 1 mm above such a handoff is listed only once.
+_HANDED_ON_APOGEE_RISE = 1e-3
+
+# How close the time of the parent's apogee entry must be to the start of a
+# Flight handed off there. Both come from the same root-found row.
+_HANDOFF_TIME_TOLERANCE = 1e-5
 
 
 def _at_root_found_apogee(context):

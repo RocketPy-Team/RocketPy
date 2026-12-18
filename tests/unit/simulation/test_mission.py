@@ -2910,17 +2910,20 @@ def test_a_separation_during_tip_off_raises(calisto_robust, example_plain_env):
         Mission(vehicle, example_plain_env, rail_length=5.2, max_time=20)
 
 
+@pytest.mark.parametrize("residual_vz", [3e-7, 4.2e-4])
 def test_an_apogee_handed_on_at_an_ejection_is_listed_once(
-    example_plain_env, monkeypatch
+    example_plain_env, monkeypatch, residual_vz
 ):
     # At an ejection at apogee, the root-found apogee row's vz is zero only to
     # within a residual of either sign. With a residual above zero, the
-    # carrier's own Flight finds the same apogee again one tiny step later.
+    # carrier's own Flight finds the same apogee again a moment later. 4.2e-4
+    # m/s is the residual seen on a three-stage vehicle at t = 38 s, where it
+    # moved that apogee about 4e-5 s after the ejection.
     original = Mission._handoff_state
 
     def handoff_still_climbing(*args, **kwargs):
         state = original(*args, **kwargs)
-        state[6] = abs(state[6]) + 3e-7
+        state[6] = abs(state[6]) + residual_vz
         return state
 
     monkeypatch.setattr(Mission, "_handoff_state", staticmethod(handoff_still_climbing))
@@ -2930,6 +2933,17 @@ def test_an_apogee_handed_on_at_an_ejection_is_listed_once(
 
     apogees = [name for _, name in mission.timeline if name.startswith("apogee:")]
     assert apogees == ["apogee:carrier+payload"]
+
+
+def test_an_apogee_after_an_ejection_push_at_apogee_is_listed(example_plain_env):
+    # A 0.5 m/s push sends the payload about 9 mm higher than the apogee it
+    # was ejected at: that later apogee is its own.
+    vehicle, _, _ = _single_stage_with_deployable_vehicle(deployable_delta_v=0.5)
+
+    mission = _mission(vehicle, example_plain_env)
+
+    apogees = [name for _, name in mission.timeline if name.startswith("apogee:")]
+    assert apogees == ["apogee:carrier+payload", "apogee:payload"]
 
 
 def test_a_first_stage_without_a_motor_has_no_ignition(example_plain_env):
