@@ -108,8 +108,9 @@ class _RocketPrints:
             # area; the yaw one is signed like the pitch one (see
             # Rocket.evaluate_center_of_pressure).
             ref_factor = surface.reference_area / self.rocket.area
-            pitch = ref_factor * surface.cN_alpha(0, 0, 0, 0, 0, 0, 0)
-            yaw = -ref_factor * surface.cY_beta(0, 0, 0, 0, 0, 0, 0)
+            args = surface._reference_arguments()
+            pitch = ref_factor * surface.cN_alpha(*args)
+            yaw = -ref_factor * surface.cY_beta(*args)
             if pitch == 0 and yaw == 0:
                 continue
             line = f"{surface.name} Lift Coefficient Derivative: {pitch:.3f}/rad"

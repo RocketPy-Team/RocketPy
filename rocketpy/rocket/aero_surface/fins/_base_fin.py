@@ -92,6 +92,12 @@ class _BaseFin(_BarrowmanSurface):
         self._evaluate_geometry()
         self._geometry_changed()
 
+    def _bind_coefficients(self):
+        """Rebuild the coefficients of a deep copy, the roll ones included."""
+        self.evaluate_lift_coefficient()
+        self.evaluate_roll_parameters()
+        self._geometry_changed()
+
     def _cant_changed(self):
         """Update the fin after its cant angle changes.
 

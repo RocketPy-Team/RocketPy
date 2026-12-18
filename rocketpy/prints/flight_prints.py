@@ -302,7 +302,7 @@ class _FlightPrints:
             name = event._position_name
             readings = history[name] if name in history else {}
             for channel in readings:
-                series[f"{name}.{channel}"] = getattr(readings, channel).y_array
+                series[f"{name}.{channel}"] = readings[channel].y_array
             first = series.get(f"{name}.{sensor.channels[0][0]}")
             print(f"Sensor: {name} ({key})")
             print(f"\tType: {sensor.__class__.__name__}")
@@ -428,7 +428,10 @@ class _FlightPrints:
         keys = dict(zip(map(id, events), unique_names([e.name for e in events])))
         for controller in self.flight.controllers:
             print(f"Controller: {keys.get(id(controller), controller.name)}")
-            print(f"\tSampling Rate: {controller.sampling_rate:.3f} Hz")
+            if controller.is_continuous:
+                print("\tSampling Rate: every solver step")
+            else:
+                print(f"\tSampling Rate: {controller.sampling_rate:.3f} Hz")
             print(f"\tEnabled at end of simulation: {controller.enabled}")
             print(f"\tRun Count: {len(controller.triggered_times)}")
             if controller.triggered_times:
@@ -742,7 +745,7 @@ class _FlightPrints:
             print("This flight has no controls.")
             return
         series = {
-            f"{name}.{control}": getattr(controls[name], control).y_array
+            f"{name}.{control}": controls[name][control].y_array
             for name in controls
             for control in controls[name]
         }

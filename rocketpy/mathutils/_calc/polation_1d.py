@@ -230,7 +230,7 @@ class Previous1DPolation(PolationBase):
     sampled signal does. Outside the data it gives the value at the nearest
     edge."""
 
-    __slots__ = ("_x", "_y", "_last")
+    __slots__ = ("_x", "_y", "_last", "_areas")
 
     def __init__(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> None:
         """Initialize the Previous1DPolation.
@@ -245,6 +245,18 @@ class Previous1DPolation(PolationBase):
         self._x = np.asarray(x, dtype=float)
         self._y = np.asarray(y, dtype=float)
         self._last = self._x.size - 1
+        # Area under the steps from the first point up to each point
+        steps = self._y[:-1] * np.diff(self._x)
+        self._areas = np.concatenate(([0.0], np.cumsum(steps)))
+
+    def _index(self, x, _is_iterable):
+        """Index of the point whose value is held at ``x``."""
+        if _is_iterable is None:
+            _is_iterable = hasattr(x, "__iter__") and np.ndim(x) > 0
+        if not _is_iterable:
+            return min(max(bisect_right(self._x, x.real) - 1, 0), self._last)
+        i = np.searchsorted(self._x, np.real(x), side="right") - 1
+        return np.clip(i, 0, self._last)
 
     def evaluate(
         self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
@@ -264,13 +276,7 @@ class Previous1DPolation(PolationBase):
         float or np.ndarray
             The held values.
         """
-        if _is_iterable is None:
-            _is_iterable = hasattr(x, "__iter__") and np.ndim(x) > 0
-        if not _is_iterable:
-            i = bisect_right(self._x, x.real) - 1
-            return self._y[min(max(i, 0), self._last)]
-        i = np.searchsorted(self._x, np.real(x), side="right") - 1
-        return self._y[np.clip(i, 0, self._last)]
+        return self._y[self._index(x, _is_iterable)]
 
     def derivative(
         self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
@@ -279,6 +285,19 @@ class Previous1DPolation(PolationBase):
         if _is_iterable is None:
             _is_iterable = hasattr(x, "__iter__") and np.ndim(x) > 0
         return np.zeros(np.shape(x)) if _is_iterable else 0.0
+
+    def second_derivative(
+        self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
+    ) -> float | NDArray[np.float64]:
+        """Evaluate the second derivative, zero between the points."""
+        return self.derivative(x, _is_iterable)
+
+    def integral(
+        self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
+    ) -> float | NDArray[np.float64]:
+        """Evaluate the antiderivative: the area under the held values."""
+        i = self._index(x, _is_iterable)
+        return self._areas[i] + self._y[i] * (x - self._x[i])
 
 
 class Polynomial1DPolation(PolationBase):

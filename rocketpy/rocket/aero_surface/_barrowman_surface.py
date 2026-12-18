@@ -41,6 +41,12 @@ class _BarrowmanSurface(GenericSurface):
         self._evaluate_stability_derivatives()
         self._version += 1
 
+    def _bind_coefficients(self):
+        """Rebuild the coefficients, which read the geometry of the surface
+        they were built for, so that a deep copy reads its own."""
+        self.evaluate_lift_coefficient()
+        self._geometry_changed()
+
     def _evaluate_stability_derivatives(self):
         """The slopes are set from the geometry (see
         :meth:`evaluate_coefficients`), so there is nothing to differentiate:

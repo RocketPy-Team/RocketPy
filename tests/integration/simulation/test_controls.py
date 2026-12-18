@@ -232,3 +232,46 @@ def test_records_stay_with_the_flight_that_made_them(damped_flight, example_plai
     # the same event flies again in a second flight
     _fly(flight.rocket, example_plain_env, custom_events=[damper_event])
     assert flight.records.roll_damper.roll_rate == first
+
+
+def test_a_row_where_the_solver_stops_carries_what_its_events_wrote(
+    calisto_robust, example_plain_env
+):
+    """With ``time_overshootable=False`` the controller runs on the row the
+    solver stopped at, and its value acts from that row on."""
+    _canards(calisto_robust)
+    written = {}
+
+    def count(context):
+        level = 0.001 * (len(written) + 1)
+        context.controls.canards.deflection = written[context.time] = level
+
+    calisto_robust.add_controller(
+        Controller(count, sampling_rate=10, time_overshootable=False)
+    )
+    flight = _fly(calisto_robust, example_plain_env, max_time=1)
+
+    stored = dict(flight.solution.controls.canards.deflection.tolist())
+    assert len(written) > 5
+    assert {time: stored[time] for time in written} == written
+
+
+def test_the_first_row_carries_the_controls_the_flight_starts_with(
+    calisto_robust, example_plain_env
+):
+    """Also when an event adds a row of its own inside the first step."""
+    _canards(calisto_robust)
+    early = Event(
+        lambda context: None,
+        trigger=lambda context: context.time > 0,
+        exact_time_function=lambda context: context.time - 1e-5,
+        trigger_only_once=True,
+    )
+    flight = _fly(
+        calisto_robust, example_plain_env, max_time=0.5, custom_events=[early]
+    )
+
+    assert flight.solution.raw_row(1)[0] == pytest.approx(1e-5)
+    stored = flight.solution.controls.canards.deflection
+    assert stored[0].tolist() == [0.0, 0.0]
+    assert not np.isnan(stored).any()

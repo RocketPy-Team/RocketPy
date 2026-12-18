@@ -1191,7 +1191,14 @@ def test_csv_header_may_have_spaces_after_the_commas(tmp_path):
         ),
         ({"coefficients": {"cN": (0.4, ["mach"])}}, ValueError, "constant"),
         (
-            {"coefficients": {"cN": ([[0, 0.4], [0, 0.5], [1, 0.6]], ["mach"])}},
+            {
+                "coefficients": {
+                    "cN": (
+                        [[0, 0, 0.4], [0, 0, 0.5], [1, 0, 0.6], [1, 1, 0.7]],
+                        ["mach", "alpha"],
+                    )
+                }
+            },
             ValueError,
             "same input",
         ),

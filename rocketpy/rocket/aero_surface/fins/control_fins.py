@@ -134,11 +134,7 @@ class ControlFins(GenericSurface):
         """
         given = self.__check_fins(fin, n)
         n = len(given)
-        if not 0 <= hinge_position <= 1:
-            raise ValueError(
-                "The hinge position is a fraction of the root chord from the "
-                f"leading edge, between 0 and 1, got {hinge_position!r}."
-            )
+        self.__check_hinge_position(hinge_position)
 
         self.fin = deepcopy(fin) if isinstance(fin, Fin) else None
         self.n = n
@@ -198,12 +194,22 @@ class ControlFins(GenericSurface):
 
     @hinge_position.setter
     def hinge_position(self, value):
+        self.__check_hinge_position(value)
         self._hinge_position = value
         # The frames kept were turned about the old hinge line, and so were
         # the forces the coefficients kept for the point they were last read at
         self._frames = [None] * self.n
         self._bind_coefficients()
         self._version += 1
+
+    @staticmethod
+    def __check_hinge_position(value):
+        """Raise if the hinge line does not cross the root chord."""
+        if not 0 <= value <= 1:
+            raise ValueError(
+                "The hinge position is a fraction of the root chord from the "
+                f"leading edge, between 0 and 1, got {value!r}."
+            )
 
     @staticmethod
     def __check_fins(fin, n):
@@ -801,4 +807,6 @@ class ControlFins(GenericSurface):
             fins._set_controls(
                 fins.controls, data["control_defaults"], data["control_limits"]
             )
+            # The slopes are taken with the controls at their defaults
+            fins._evaluate_stability_derivatives()
         return fins

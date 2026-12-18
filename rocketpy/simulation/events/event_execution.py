@@ -583,9 +583,21 @@ def apply_new_phase_or_dynamics(flight, event_results, phase, phase_index, time)
             )
         flight.parachute_events.append([when_time, parachute])
 
+    # The last phase on the list only marks where the flight ends: at its
+    # maximum time, or where an event of this same moment ended it
+    start, flight_end = when_time + lag, flight.flight_phases[-1].t
+    if round(start, 7) >= round(flight_end, 7):
+        warnings.warn(
+            f"The flight phase {event_results.new_flight_phase_name!r} would begin "
+            f"at t={start:.6g} s, but the flight ends at t={flight_end:.6g} s, so "
+            "it is not flown.",
+            UserWarning,
+        )
+        return
+
     # Inserting the phase also moves the current phase's end to its start.
     flight.flight_phases.add_phase(
-        when_time + lag,
+        start,
         dynamics=dynamics,
         index=phase_index + 1,
         name=event_results.new_flight_phase_name,

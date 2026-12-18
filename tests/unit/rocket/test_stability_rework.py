@@ -1644,3 +1644,54 @@ def test_disturbance_response_of_a_point_mass_rocket_is_refused():
     )
     with pytest.raises(ValueError, match="point mass"):
         rocket.disturbance_response(speed=30)
+
+
+def test_a_surface_linear_in_the_wind_frame_is_read_at_the_angle():
+    """Lift and drag turned into the body frame are not linear in the angle of
+    attack, so the margin and the damping are those at the angle."""
+    rocket = _oscillator_rocket()
+    rocket.add_surfaces(
+        LinearGenericSurface(
+            rocket.area,
+            2 * rocket.radius,
+            {"cL_alpha": 6.0, "cQ_beta": -6.0, "cD_0": 0.5},
+        ),
+        0.3,
+    )
+    assert not rocket.is_incidence_linear
+    at_zero, at_angle = (
+        stability_margin_and_slope(rocket, alpha, 0.0, 0.3, 0.0)
+        for alpha in (0.0, math.radians(15))
+    )
+    neutral_point, slope = neutral_point_and_slope(
+        rocket, math.radians(15), 0.0, 0.3, "pitch"
+    )
+    assert at_angle[1] == pytest.approx(slope)
+    assert at_angle[1] < 0.99 * at_zero[1]
+    assert at_angle[0] - at_zero[0] == pytest.approx(
+        rocket._csys
+        * (rocket.aerodynamic_center(0.3) - neutral_point)
+        / (2 * rocket.radius)
+    )
+
+
+def test_table_model_keeps_the_coupling_of_canted_individual_fins():
+    """Four canted fins are axisymmetric, but wind in one plane also pushes
+    them sideways: the table keeps both planes."""
+    rocket = _oscillator_rocket()
+    for position in (0, 90, 180, 270):
+        rocket.add_surfaces(
+            TrapezoidalFin(position, 0.12, 0.04, 0.1, 0.0635, cant_angle=5.0), -1.0
+        )
+    assert rocket.is_axisymmetric
+    angles = np.radians([-10, -5, 0, 5, 10])
+    tables = rocket.to_coefficients(
+        model="table", machs=[0.2, 0.3, 0.4], angles=angles, rates=False
+    )["power_off"]
+    assert tables["cn"].__inputs__ == ["alpha", "beta", "mach"]
+
+    alpha = math.radians(5)
+    yaw = summed_force_and_moment(rocket, alpha, 0.0, 0.3, (0, 0, 0))[4]
+    expected = yaw / (0.5 * rocket.area * 2 * rocket.radius)
+    assert abs(expected) > 1e-3
+    assert tables["cn"](alpha, 0.0, 0.3) == pytest.approx(expected)

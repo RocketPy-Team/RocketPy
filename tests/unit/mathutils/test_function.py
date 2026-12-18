@@ -2299,6 +2299,17 @@ def test_previous_interpolation_extrapolates_at_the_edge_values():
     assert held(4.0) == 3.0
 
 
+def test_previous_interpolation_is_integrated_and_differentiated_exactly():
+    """The area is that of the steps, and the slope between points is zero."""
+    held = Function([[0.0, 1.0], [1.0, 3.0], [3.0, 5.0]], interpolation="previous")
+    assert held.integral(0, 3) == pytest.approx(1.0 + 2 * 3.0)
+    assert held.integral(0.5, 2.0) == pytest.approx(0.5 * 1.0 + 1.0 * 3.0)
+    assert held.integral(2.0, 0.5) == pytest.approx(-3.5)
+    assert held.integral_function()(3.0) == pytest.approx(7.0)
+    assert held.average_function()(3.0) == pytest.approx(7.0 / 3)
+    assert held.derivative_function(order=2)(0.5) == 0.0
+
+
 def test_2d_linear_interpolation_no_nan_outside_convex_hull():
     """Test that querying a point inside the bounding box but outside the
     convex hull does not silently return NaN.

@@ -217,6 +217,7 @@ class AirBrakes(GenericSurface):
         air brakes it was built for, so that a deep copy reads its own."""
         coefficient = self._as_coefficient(self._axial_coefficient(), "cA")
         self._input_coefficients["cA"] = self.cA = coefficient
+        super()._bind_coefficients()
 
     @property
     def initial_deployment_level(self):

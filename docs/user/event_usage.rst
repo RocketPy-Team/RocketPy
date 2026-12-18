@@ -823,7 +823,8 @@ practical examples and demonstrate proper activation.
 
 **trigger_only_once** (optional)
   When ``True``, the event disables itself after the first successful trigger.
-  This is useful for one-shot actions such as deployment or separation.
+  This is useful for one-shot actions such as deployment or separation. Its
+  ``enable_on``, if any, does not turn it on again in that flight.
 
 **time_overshootable** (optional)
   Enables overshoot-path evaluation for sampled events. This will is only 

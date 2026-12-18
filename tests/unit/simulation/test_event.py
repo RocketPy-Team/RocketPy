@@ -459,6 +459,36 @@ def test_enable_on_and_disable_on_bound_the_time_an_event_runs(sampling_rate):
     assert event.enabled is False
 
 
+@pytest.mark.parametrize("sampling_rate", [None, 1])
+def test_an_event_that_fires_once_is_not_turned_on_again(sampling_rate):
+    """``enable_on=10`` holds from 10 s on, but the event fired already. A
+    command can still turn it on, and it is ready again for the next flight."""
+    ran = []
+    event = Event(
+        lambda context: ran.append(context.time),
+        sampling_rate=sampling_rate,
+        enabled=False,
+        enable_on=10.0,
+        trigger_only_once=True,
+        name="Once",
+    )
+    flight, phase, _ = _flight_in_a_step()
+    flight.events = flight._events_by_priority = [event]
+
+    for time in (9.0, 10.0, 11.0, 12.0):
+        flight.t = time
+        call_events(flight, [event], phase, 0, time, flight.y_sol)
+    assert ran == event.disabled_times == [10.0]
+
+    event._enabled = True
+    call_events(flight, [event], phase, 0, 13.0, flight.y_sol)
+    assert ran == [10.0, 13.0]
+
+    event.reset()
+    call_events(flight, [event], phase, 0, 10.0, flight.y_sol)
+    assert ran == [10.0, 13.0, 10.0]
+
+
 def test_call_returns_false_when_enable_gate_is_absent_or_raises():
     """A disabled event should stay disabled when no enable gate exists, and
     gate exceptions should be handled without crashing."""
@@ -1875,6 +1905,40 @@ def test_what_an_event_asks_for_changes_the_schedule(change):
     assert _schedule(flight, phase) != before
 
 
+@pytest.mark.parametrize("lag", [0, 1.5])
+def test_a_phase_that_would_begin_after_the_flight_ended_is_not_flown(lag):
+    """The events of the moment the flight ends still run, but a phase one of
+    them asks for has no flight left."""
+    flight, phase, _ = _flight_in_a_step()
+    _apply(flight, phase, 2.0, _end_the_flight)
+    ended = _schedule(flight, phase)
+
+    with pytest.warns(UserWarning, match="'late' would begin at .* it is not flown"):
+        _apply(
+            flight,
+            phase,
+            2.0,
+            lambda commands, _: commands.start_flight_phase("late", lag=lag),
+        )
+
+    assert _schedule(flight, phase) == ended
+
+
+def test_a_phase_that_would_begin_past_the_maximum_time_is_not_flown():
+    flight, phase, _ = _flight_in_a_step()
+    before = _schedule(flight, phase)
+
+    with pytest.warns(UserWarning, match="it is not flown"):
+        _apply(
+            flight,
+            phase,
+            2.0,
+            lambda commands, _: commands.start_flight_phase("late", lag=98),
+        )
+
+    assert _schedule(flight, phase) == before
+
+
 def test_an_event_inside_the_step_cuts_it_and_ends_the_phase():
     """An event at a sampling time the step went past cuts the step there and
     then starts its phase, which ends the one being flown."""
@@ -2020,6 +2084,7 @@ def test_the_events_of_a_node_run_once_when_one_of_them_starts_a_phase():
     )
     flight.events = flight._events_by_priority = [starter, other]
     flight._last_node_run = None
+    flight._Flight__save_controls_to_last_row = lambda: None
 
     phase.node = 2.0
     run_node_events(flight, phase, 0)
