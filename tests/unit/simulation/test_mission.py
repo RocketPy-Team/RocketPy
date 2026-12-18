@@ -98,9 +98,9 @@ def test_mission_degenerates_to_a_single_flight_for_a_plain_rocket(
         heading=0,
     )
 
-    assert list(mission.flights.keys()) == ["stage_1"]
-    assert len(mission.flights["stage_1"]) == 1
-    assert isinstance(mission.flights["stage_1"][0], Flight)
+    assert list(mission.flights_by_body.keys()) == ["stage_1"]
+    assert len(mission.flights_by_body["stage_1"]) == 1
+    assert isinstance(mission.flights_by_body["stage_1"][0], Flight)
 
 
 def test_plain_rocket_mission_preserves_recovery(example_plain_env):
@@ -119,8 +119,8 @@ def test_plain_rocket_mission_preserves_recovery(example_plain_env):
     direct = Flight(rocket=direct_rocket, **options)
     mission = Mission(vehicle=mission_rocket, **options)
 
-    assert len(mission.all_flights) == 1
-    phase = mission.all_flights[0]
+    assert len(mission.flights) == 1
+    phase = mission.flights[0]
     assert phase.rocket is mission_rocket
     assert len(direct.parachute_events) == len(phase.parachute_events) == 1
     np.testing.assert_allclose(
@@ -166,7 +166,7 @@ def test_mission_uses_the_stage_name_as_the_flights_key(calisto, example_plain_e
         heading=0,
     )
 
-    assert list(mission.flights.keys()) == ["first_stage"]
+    assert list(mission.flights_by_body.keys()) == ["first_stage"]
 
 
 def test_two_stage_mission_separates_at_burnout_plus_delay(example_plain_env):
@@ -182,12 +182,14 @@ def test_two_stage_mission_separates_at_burnout_plus_delay(example_plain_env):
         max_time=5,
     )
 
-    assert "booster" in mission.flights
-    assert "sustainer" in mission.flights
+    assert "booster" in mission.flights_by_body
+    assert "sustainer" in mission.flights_by_body
     # The full stack's flight appears under every body aboard it.
-    assert mission.flights["sustainer"][0] is mission.flights["booster"][0]
-    assert len(mission.flights["booster"]) == 2  # stack, then booster alone
-    assert len(mission.flights["sustainer"]) == 2  # stack, then sustainer alone
+    assert (
+        mission.flights_by_body["sustainer"][0] is mission.flights_by_body["booster"][0]
+    )
+    assert len(mission.flights_by_body["booster"]) == 2  # stack, then booster alone
+    assert len(mission.flights_by_body["sustainer"]) == 2  # stack, then sustainer alone
 
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["separation:booster"] == pytest.approx(1.5)
@@ -202,7 +204,7 @@ def test_shifted_stage_uses_its_own_parachute_event(example_plain_env):
 
     mission = Mission(vehicle, example_plain_env, rail_length=1, inclination=90)
 
-    descent = mission.flights["sustainer"][-1]
+    descent = mission.flights_by_body["sustainer"][-1]
     ((time, parachute),) = descent.parachute_events
     np.testing.assert_allclose(time, 4.0, rtol=0, atol=1e-6)
     assert parachute is descent.rocket.parachutes[0]
@@ -259,7 +261,7 @@ def test_carrier_parachute_stays_deployed_after_ejection(
 
     mission = Mission(vehicle, **options)
 
-    ascent, descent = mission.flights["carrier"]
+    ascent, descent = mission.flights_by_body["carrier"]
     ((deployed_at, _),) = ascent.parachute_events
     ((redeployed_at, drogue),) = descent.parachute_events
     # Deploys again at the split and opens when it would have
@@ -299,7 +301,7 @@ def test_a_replaced_parachute_is_not_deployed_again(example_plain_env, caplog):
     with caplog.at_level(logging.WARNING, logger="rocketpy"):
         mission = Mission(vehicle, **options)
 
-    ascent, main_opening, main_open = mission.flights["carrier"]
+    ascent, main_opening, main_open = mission.flights_by_body["carrier"]
     names = [
         sorted(parachute.name for _, parachute in flight.parachute_events)
         for flight in (ascent, main_opening, main_open)
@@ -333,7 +335,7 @@ def test_a_stage_opens_its_parachute_only_once_it_flies_alone(example_plain_env)
         max_time=60,
     )
 
-    stack, descent = mission.flights["booster"]
+    stack, descent = mission.flights_by_body["booster"]
     assert stack.apogee_time < stack.t_final
     assert stack.parachute_events == []
     ((deployed_at, drogue),) = descent.parachute_events
@@ -354,7 +356,7 @@ def test_igniting_stage_keeps_its_opening_parachute(example_plain_env):
         max_time=60,
     )
 
-    _, coast, ignited = mission.flights["sustainer"]
+    _, coast, ignited = mission.flights_by_body["sustainer"]
     ((deployed_at, _),) = coast.parachute_events
     ((redeployed_at, drogue),) = ignited.parachute_events
     assert deployed_at < coast.t_final < deployed_at + 1.0
@@ -436,7 +438,7 @@ def test_mission_timeline_includes_apogee_for_every_flight_that_reaches_one(
     )
 
     event_times = dict((name, t) for t, name in mission.timeline)
-    for flight in mission.all_flights:
+    for flight in mission.flights:
         start_time = flight.solution[0][0]
         end_time = flight.solution[-1][0]
         if start_time < flight.apogee_time < end_time:
@@ -464,8 +466,8 @@ def test_two_stage_mission_handoff_matches_hand_computed_kinematics(
         max_time=5,
     )
 
-    stack_flight = mission.flights["booster"][0]
-    sustainer_flight = mission.flights["sustainer"][-1]
+    stack_flight = mission.flights_by_body["booster"][0]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
     ending_t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3 = stack_flight.solution[
         -1
     ]
@@ -522,11 +524,11 @@ def test_two_stage_mission_splits_separation_delta_v_by_momentum_conservation(
     expected_booster_delta_v = -(sustainer_mass_after / total_mass_after) * delta_v
     expected_sustainer_delta_v = (booster_mass_after / total_mass_after) * delta_v
 
-    stack_flight = mission.flights["booster"][0]
+    stack_flight = mission.flights_by_body["booster"][0]
     ending_vz = stack_flight.solution[-1][6]
 
-    booster_flight = mission.flights["booster"][-1]
-    sustainer_flight = mission.flights["sustainer"][-1]
+    booster_flight = mission.flights_by_body["booster"][-1]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
 
     # inclination=90, heading=0 -> identity rotation, so the body-frame
     # axial delta_v maps directly onto the inertial vz component.
@@ -605,7 +607,7 @@ def test_deployable_ejects_when_its_event_fires(example_plain_env):
         max_time=20,
     )
 
-    carrier_flight = mission.flights["carrier"][0]
+    carrier_flight = mission.flights_by_body["carrier"][0]
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["ejection:payload"] == pytest.approx(carrier_flight.t_final)
     final_height = carrier_flight.solution[-1][3] - example_plain_env.elevation
@@ -624,7 +626,7 @@ def test_a_deployable_never_ejected_lands_aboard_with_a_warning(example_plain_en
     names = [name for _, name in mission.timeline]
     assert "ejection:payload" not in names
     assert {"impact:carrier", "impact:payload"} <= set(names)
-    assert mission.flights["payload"] == mission.flights["carrier"]
+    assert mission.flights_by_body["payload"] == mission.flights_by_body["carrier"]
     assert not mission.fired_events
 
 
@@ -640,14 +642,20 @@ def test_deployable_ejects_at_apogee(example_plain_env):
         max_time=20,
     )
 
-    assert "carrier" in mission.flights
-    assert "payload" in mission.flights
+    assert "carrier" in mission.flights_by_body
+    assert "payload" in mission.flights_by_body
     # The carrier's flight while the payload is aboard appears under both.
-    assert mission.flights["payload"][0] is mission.flights["carrier"][0]
-    assert len(mission.flights["carrier"]) == 2  # carrier+payload, then carrier alone
-    assert len(mission.flights["payload"]) == 2  # carrier+payload, then payload alone
+    assert (
+        mission.flights_by_body["payload"][0] is mission.flights_by_body["carrier"][0]
+    )
+    assert (
+        len(mission.flights_by_body["carrier"]) == 2
+    )  # carrier+payload, then carrier alone
+    assert (
+        len(mission.flights_by_body["payload"]) == 2
+    )  # carrier+payload, then payload alone
 
-    carrier_flight = mission.flights["carrier"][0]
+    carrier_flight = mission.flights_by_body["carrier"][0]
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["ejection:payload"] == pytest.approx(carrier_flight.apogee_time)
     assert not any("separation" in name for _, name in mission.timeline)
@@ -710,8 +718,8 @@ def _assert_payload_starts_at(mission, axial_offset):
     """The payload's first state is the carrier's last one moved
     ``axial_offset`` along the body axis, with the velocity of that point.
     """
-    parent_state = mission.flights["carrier"][0].solution[-1]
-    child_state = mission.flights["payload"][-1].solution[0]
+    parent_state = mission.flights_by_body["carrier"][0].solution[-1]
+    child_state = mission.flights_by_body["payload"][-1].solution[0]
     offset = Vector([0, 0, axial_offset])
     rotation = Matrix.transformation(parent_state[7:11])
     angular_velocity = Vector(parent_state[11:14])
@@ -738,8 +746,8 @@ def test_mission_cutoff_does_not_record_an_impact(example_plain_env, ejects):
         max_time=cutoff,
     )
 
-    assert len(mission.all_flights) == (3 if ejects else 1)
-    terminal_flights = mission.all_flights[1:] if ejects else mission.all_flights
+    assert len(mission.flights) == (3 if ejects else 1)
+    terminal_flights = mission.flights[1:] if ejects else mission.flights
     np.testing.assert_allclose(
         [flight.t_final for flight in terminal_flights], cutoff, rtol=0, atol=1e-6
     )
@@ -764,7 +772,7 @@ def test_deployable_splits_separation_delta_v_by_momentum_conservation(
         max_time=20,
     )
 
-    carrier_flight = mission.flights["carrier"][0]
+    carrier_flight = mission.flights_by_body["carrier"][0]
     ending_vz = carrier_flight.solution[-1][6]
 
     # Hand-computed momentum-conserving split, independent of Mission's
@@ -775,8 +783,8 @@ def test_deployable_splits_separation_delta_v_by_momentum_conservation(
     expected_stage_delta_v = -(payload_mass_after / total_mass_after) * delta_v
     expected_payload_delta_v = (stage_mass_after / total_mass_after) * delta_v
 
-    stage_flight = mission.flights["carrier"][-1]
-    payload_flight = mission.flights["payload"][-1]
+    stage_flight = mission.flights_by_body["carrier"][-1]
+    payload_flight = mission.flights_by_body["payload"][-1]
 
     # inclination=90, heading=0 -> identity rotation, so the body-frame
     # axial delta_v maps directly onto the inertial vz component.
@@ -788,7 +796,7 @@ def test_deployable_splits_separation_delta_v_by_momentum_conservation(
     )
 
 
-def test_all_flights_is_the_single_flight_for_the_degenerate_case(
+def test_flights_is_the_single_flight_for_the_degenerate_case(
     calisto, example_plain_env
 ):
     mission = Mission(
@@ -799,10 +807,10 @@ def test_all_flights_is_the_single_flight_for_the_degenerate_case(
         heading=0,
     )
 
-    assert mission.all_flights == [mission.flights["stage_1"][0]]
+    assert mission.flights == [mission.flights_by_body["stage_1"][0]]
 
 
-def test_all_flights_has_no_duplicate_for_the_shared_stack_flight(example_plain_env):
+def test_flights_has_no_duplicate_for_the_shared_stack_flight(example_plain_env):
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
@@ -815,16 +823,16 @@ def test_all_flights_has_no_duplicate_for_the_shared_stack_flight(example_plain_
         max_time=5,
     )
 
-    assert len(mission.all_flights) == 3
-    assert len(set(id(flight) for flight in mission.all_flights)) == 3
-    assert mission.all_flights == [
-        mission.flights["booster"][0],
-        mission.flights["booster"][1],
-        mission.flights["sustainer"][1],
+    assert len(mission.flights) == 3
+    assert len(set(id(flight) for flight in mission.flights)) == 3
+    assert mission.flights == [
+        mission.flights_by_body["booster"][0],
+        mission.flights_by_body["booster"][1],
+        mission.flights_by_body["sustainer"][1],
     ]
 
 
-def test_all_flights_feeds_compare_flights(example_plain_env):
+def test_flights_work_with_compare_flights(example_plain_env):
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
@@ -837,7 +845,7 @@ def test_all_flights_feeds_compare_flights(example_plain_env):
         max_time=5,
     )
 
-    assert CompareFlights(mission.all_flights).trajectories_3d(filename=None) is None
+    assert CompareFlights(mission.flights).trajectories_3d(filename=None) is None
 
 
 def test_trajectories_3d_plots_every_flight_of_the_mission(example_plain_env):
@@ -877,7 +885,7 @@ def test_both_trajectory_plots_share_a_view_and_name_every_flight(
 
     assert views[0] == views[1]
     flights = labels[0]
-    assert len(flights) == len(mission.all_flights)
+    assert len(flights) == len(mission.flights)
     assert len(set(flights)) == len(flights)
     assert "sustainer (coasting)" in flights
     assert labels[1][: len(flights)] == flights
@@ -890,7 +898,7 @@ def test_both_trajectory_plots_measure_height_above_the_launch_site():
     environment = Environment(elevation=1400)
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), environment)
-    apogee = max(flight.apogee for flight in mission.all_flights) - 1400
+    apogee = max(flight.apogee for flight in mission.flights) - 1400
 
     for plot in (mission.plots.trajectories_3d, mission.plots.trajectory_events):
         plot(filename=None)
@@ -945,7 +953,7 @@ def test_flights_sharing_a_name_get_distinct_numbered_labels(names, labels):
     assert _distinct_labels(names) == labels
 
 
-def test_positions_wraps_all_flights_through_compare_flights(example_plain_env):
+def test_positions_wraps_the_flights_through_compare_flights(example_plain_env):
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
@@ -976,8 +984,8 @@ def test_mission_prints_every_timeline_event_and_one_line_per_flight(
     for time, name in mission.timeline:
         assert f"{time:9.3f} s | {name}" in output
     flight_lines = [line for line in output.splitlines() if " s to " in line]
-    assert len(flight_lines) == len(mission.all_flights)
-    for line, flight in zip(flight_lines, mission.all_flights):
+    assert len(flight_lines) == len(mission.flights)
+    for line, flight in zip(flight_lines, mission.flights):
         start = flight.solution[0][0]
         assert line.startswith(
             f"{flight.name}: {start:.3f} s to {flight.t_final:.3f} s | "
@@ -1040,7 +1048,7 @@ def test_flight_names_distinguish_each_body_and_phase(example_plain_env):
         max_time=5,
     )
 
-    names = [flight.name for flight in mission.all_flights]
+    names = [flight.name for flight in mission.flights]
     assert len(names) == len(set(names))
     assert all(name != "Flight" for name in names)
 
@@ -1128,9 +1136,9 @@ def test_three_stage_mission_separates_in_order(example_plain_env):
         max_time=8,
     )
 
-    assert "booster" in mission.flights
-    assert "sustainer" in mission.flights
-    assert "kick" in mission.flights
+    assert "booster" in mission.flights_by_body
+    assert "sustainer" in mission.flights_by_body
+    assert "kick" in mission.flights_by_body
 
     event_times = dict((name, t) for t, name in mission.timeline)
     booster_separation = event_times["separation:booster"]
@@ -1144,15 +1152,21 @@ def test_three_stage_mission_separates_in_order(example_plain_env):
     # Full stack flight appears under all three; booster falls away alone
     # after the first separation; sustainer+kick continue together until
     # the second separation, then each finishes alone.
-    assert mission.flights["sustainer"][0] is mission.flights["booster"][0]
-    assert mission.flights["kick"][0] is mission.flights["booster"][0]
-    assert mission.flights["sustainer"][1] is mission.flights["kick"][1]
-    assert len(mission.flights["booster"]) == 2  # stack, then booster alone
-    assert len(mission.flights["sustainer"]) == 3  # stack, stack-minus-booster, alone
-    assert len(mission.flights["kick"]) == 3  # stack, stack-minus-booster, alone
+    assert (
+        mission.flights_by_body["sustainer"][0] is mission.flights_by_body["booster"][0]
+    )
+    assert mission.flights_by_body["kick"][0] is mission.flights_by_body["booster"][0]
+    assert mission.flights_by_body["sustainer"][1] is mission.flights_by_body["kick"][1]
+    assert len(mission.flights_by_body["booster"]) == 2  # stack, then booster alone
+    assert (
+        len(mission.flights_by_body["sustainer"]) == 3
+    )  # stack, stack-minus-booster, alone
+    assert (
+        len(mission.flights_by_body["kick"]) == 3
+    )  # stack, stack-minus-booster, alone
 
-    assert len(mission.all_flights) == 5
-    assert len(set(id(flight) for flight in mission.all_flights)) == 5
+    assert len(mission.flights) == 5
+    assert len(set(id(flight) for flight in mission.flights)) == 5
 
 
 def test_deployable_riding_sustainer_ejects_after_booster_separation(
@@ -1190,9 +1204,9 @@ def test_deployable_riding_sustainer_ejects_after_booster_separation(
         max_time=20,
     )
 
-    assert "booster" in mission.flights
-    assert "sustainer" in mission.flights
-    assert "payload" in mission.flights
+    assert "booster" in mission.flights_by_body
+    assert "sustainer" in mission.flights_by_body
+    assert "payload" in mission.flights_by_body
 
     event_times = dict((name, t) for t, name in mission.timeline)
     booster_separation = event_times["separation:booster"]
@@ -1206,15 +1220,25 @@ def test_deployable_riding_sustainer_ejects_after_booster_separation(
     # Full stack (with payload aboard) appears under all three bodies;
     # booster falls away alone; sustainer+payload continue together
     # until apogee, then each finishes alone.
-    assert mission.flights["sustainer"][0] is mission.flights["booster"][0]
-    assert mission.flights["payload"][0] is mission.flights["booster"][0]
-    assert mission.flights["sustainer"][1] is mission.flights["payload"][1]
-    assert len(mission.flights["booster"]) == 2  # stack, then booster alone
-    assert len(mission.flights["sustainer"]) == 3  # stack, stack-minus-booster, alone
-    assert len(mission.flights["payload"]) == 3  # stack, stack-minus-booster, alone
+    assert (
+        mission.flights_by_body["sustainer"][0] is mission.flights_by_body["booster"][0]
+    )
+    assert (
+        mission.flights_by_body["payload"][0] is mission.flights_by_body["booster"][0]
+    )
+    assert (
+        mission.flights_by_body["sustainer"][1] is mission.flights_by_body["payload"][1]
+    )
+    assert len(mission.flights_by_body["booster"]) == 2  # stack, then booster alone
+    assert (
+        len(mission.flights_by_body["sustainer"]) == 3
+    )  # stack, stack-minus-booster, alone
+    assert (
+        len(mission.flights_by_body["payload"]) == 3
+    )  # stack, stack-minus-booster, alone
 
-    assert len(mission.all_flights) == 5
-    assert len(set(id(flight) for flight in mission.all_flights)) == 5
+    assert len(mission.flights) == 5
+    assert len(set(id(flight) for flight in mission.flights)) == 5
 
 
 def test_deployable_ejection_handles_handoff_already_past_apogee(example_plain_env):
@@ -1257,7 +1281,7 @@ def test_deployable_ejection_handles_handoff_already_past_apogee(example_plain_e
         max_time=10,
     )
 
-    assert "payload" in mission.flights
+    assert "payload" in mission.flights_by_body
     event_times = dict((name, t) for t, name in mission.timeline)
     assert "ejection:payload" in event_times
 
@@ -1286,8 +1310,8 @@ def test_two_stage_mission_handoff_matches_hand_computed_kinematics_off_vertical
         max_time=5,
     )
 
-    stack_flight = mission.flights["booster"][0]
-    sustainer_flight = mission.flights["sustainer"][-1]
+    stack_flight = mission.flights_by_body["booster"][0]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
     ending_t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3 = stack_flight.solution[
         -1
     ]
@@ -1379,7 +1403,7 @@ def test_two_stage_mission_with_hybrid_motor_bottom_stage(
     )
     assert "impact:booster" in event_times
     assert "impact:sustainer" in event_times
-    for flight in mission.all_flights:
+    for flight in mission.flights:
         for state in flight.solution:
             assert all(math.isfinite(v) for v in state)
 
@@ -1425,7 +1449,7 @@ def test_two_stage_mission_with_liquid_motor_sustainer(liquid_motor, example_pla
     ignition_time = event_times["ignition:sustainer"]
     assert ignition_time == pytest.approx(separation_time)
 
-    sustainer_flight = mission.flights["sustainer"][-1]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
     shifted_burn_out = ignition_time + liquid_motor.burn_out_time
     assert sustainer_flight.rocket.motor.burn_out_time == pytest.approx(
         shifted_burn_out
@@ -1468,7 +1492,7 @@ def test_two_stage_mission_with_generic_motor_sustainer(
 
     event_times = dict((name, t) for t, name in mission.timeline)
     ignition_time = event_times["ignition:sustainer"]
-    sustainer_flight = mission.flights["sustainer"][-1]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
     expected_burn_out = ignition_time + generic_motor.burn_out_time
     assert sustainer_flight.rocket.motor.burn_out_time == pytest.approx(
         expected_burn_out
@@ -1534,7 +1558,7 @@ def test_deployable_with_a_powered_rocket(example_plain_env):
 
     # The kick motor ignites at the ejection and burns for its own 1 s, so
     # the kick stage climbs well above the point where it was released.
-    kick_flight = mission.flights["kick"][-1]
+    kick_flight = mission.flights_by_body["kick"][-1]
     ejection_time, ejection_height = (
         kick_flight.solution[0][0],
         kick_flight.z(kick_flight.solution[0][0]),
@@ -1585,7 +1609,7 @@ def test_timeline_plot_marks_every_event_and_plots_every_flight(example_plain_en
 
     # One trajectory curve (many points) per flight.
     trajectory_lines = [line for line in ax.lines if len(line.get_xdata()) > 2]
-    assert len(trajectory_lines) == len(mission.all_flights)
+    assert len(trajectory_lines) == len(mission.flights)
 
 
 def test_timeline_plot_runs_for_the_degenerate_single_flight_case(
@@ -1623,15 +1647,15 @@ def test_mission_timeline_omits_apogee_for_a_flight_truncated_before_reaching_it
         max_time=10,
     )
 
-    stack_flight = mission.flights["booster"][0]
+    stack_flight = mission.flights_by_body["booster"][0]
     assert stack_flight.solution[-1][6] > 0  # still ascending when it ends
     event_names = [name for _, name in mission.timeline]
     assert f"apogee:{stack_flight.name}" not in event_names
 
     # The two post-separation flights DO reach a genuine apogee within
     # their own duration - those must still be recorded correctly.
-    booster_flight = mission.flights["booster"][-1]
-    sustainer_flight = mission.flights["sustainer"][-1]
+    booster_flight = mission.flights_by_body["booster"][-1]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times[f"apogee:{booster_flight.name}"] == pytest.approx(
         booster_flight.apogee_time
@@ -1654,12 +1678,12 @@ def test_flight_covering_time_finds_the_right_flight(example_plain_env):
         max_time=10,
     )
 
-    all_flights = mission.all_flights
-    assert len(all_flights) == 3
+    flights = mission.flights
+    assert len(flights) == 3
     stack_flight, booster_flight, sustainer_flight = (
-        all_flights[0],
-        all_flights[1],
-        all_flights[2],
+        flights[0],
+        flights[1],
+        flights[2],
     )
 
     assert mission.plots._flight_covering_time(0.0) is stack_flight
@@ -1709,8 +1733,8 @@ def test_trajectory_events_plot_marks_each_event_on_the_body_it_names(
     ]
     plt.close("all")
 
-    sustainer_alone = mission.flights["sustainer"][-1]
-    booster_alone = mission.flights["booster"][-1]
+    sustainer_alone = mission.flights_by_body["sustainer"][-1]
+    booster_alone = mission.flights_by_body["booster"][-1]
     checked = 0
     for time, name in mission.timeline:
         if time <= sustainer_alone.t_initial:
@@ -1763,7 +1787,7 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
         max_time=12,
     )
 
-    same_name = [f for f in mission.all_flights if f.name == "carrier+p"]
+    same_name = [f for f in mission.flights if f.name == "carrier+p"]
     assert len(same_name) == 2
     apogees = [(t, n) for t, n in mission.timeline if n == "apogee:carrier+p"]
     assert len(apogees) == 2
@@ -1841,7 +1865,7 @@ def test_stage_separates_when_its_event_fires(example_plain_env):
         max_time=20,
     )
 
-    stack_flight = mission.flights["booster"][0]
+    stack_flight = mission.flights_by_body["booster"][0]
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["separation:booster"] == pytest.approx(stack_flight.t_final)
     final_height = stack_flight.solution[-1][3] - example_plain_env.elevation
@@ -1862,7 +1886,7 @@ def test_stage_separates_at_the_exact_apogee(example_plain_env):
         max_time=20,
     )
 
-    stack_flight = mission.flights["booster"][0]
+    stack_flight = mission.flights_by_body["booster"][0]
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["separation:booster"] == pytest.approx(stack_flight.apogee_time)
     assert stack_flight.t_final == pytest.approx(stack_flight.apogee_time)
@@ -1881,7 +1905,7 @@ def test_a_stage_never_separated_lands_with_the_stack_and_a_warning(
     names = [name for _, name in mission.timeline]
     assert {"impact:booster", "impact:sustainer"} <= set(names)
     assert not any(name.startswith("separation:") for name in names)
-    assert mission.flights["booster"] == mission.flights["sustainer"]
+    assert mission.flights_by_body["booster"] == mission.flights_by_body["sustainer"]
 
 
 def test_stage_separation_must_be_an_event():
@@ -1909,7 +1933,7 @@ def test_mission_timeline_places_each_apogee_inside_its_own_flight(
         max_time=20,
     )
 
-    flights_by_name = {flight.name: flight for flight in mission.all_flights}
+    flights_by_name = {flight.name: flight for flight in mission.flights}
     apogees = [
         (time, name.removeprefix("apogee:"))
         for time, name in mission.timeline
@@ -1941,7 +1965,7 @@ def test_mission_timeline_includes_apogee_for_an_apogee_terminated_flight(
         max_time=20,
     )
 
-    carrier_flight = mission.flights["carrier"][0]
+    carrier_flight = mission.flights_by_body["carrier"][0]
     assert carrier_flight.solution[-1][6] <= 0  # already at/past apogee by the end
     event_names = [name for _, name in mission.timeline]
     assert f"apogee:{carrier_flight.name}" in event_names
@@ -2012,13 +2036,13 @@ def test_an_ejection_that_fires_first_beats_a_pending_separation(
 
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["ejection:payload"] < event_times["separation:booster"]
-    stack_flight = mission.flights["payload"][0]
-    assert stack_flight is mission.flights["booster"][0]
+    stack_flight = mission.flights_by_body["payload"][0]
+    assert stack_flight is mission.flights_by_body["booster"][0]
     assert stack_flight.t_final == pytest.approx(event_times["ejection:payload"])
     final_height = stack_flight.solution[-1][3] - example_plain_env.elevation
     assert final_height == pytest.approx(5.0, abs=1e-6)
     # The stack, the stack without the payload, then the booster alone.
-    assert len(mission.flights["booster"]) == 3
+    assert len(mission.flights_by_body["booster"]) == 3
 
 
 def test_two_deployables_eject_on_their_own_events_in_order(example_plain_env):
@@ -2028,10 +2052,10 @@ def test_two_deployables_eject_on_their_own_events_in_order(example_plain_env):
 
     event_times = dict((name, t) for t, name in mission.timeline)
     assert event_times["ejection:payload_a"] < event_times["ejection:payload_b"]
-    carrier_flights = mission.flights["carrier"]
+    carrier_flights = mission.flights_by_body["carrier"]
     # carrier+payload_a+payload_b, carrier+payload_b, carrier alone.
     assert len(carrier_flights) == 3
-    assert carrier_flights[1] is mission.flights["payload_b"][1]
+    assert carrier_flights[1] is mission.flights_by_body["payload_b"][1]
     assert event_times["ejection:payload_b"] == pytest.approx(
         carrier_flights[1].apogee_time
     )
@@ -2048,11 +2072,11 @@ def test_deployables_whose_events_fire_together_eject_at_the_same_instant(
     assert event_times["ejection:payload_a"] == pytest.approx(2.0, abs=1e-9)
     assert event_times["ejection:payload_b"] == pytest.approx(2.0, abs=1e-9)
     # No zero-length flight of the carrier with payload_b alone aboard.
-    assert len(mission.flights["carrier"]) == 2
-    assert len(mission.all_flights) == 4
+    assert len(mission.flights_by_body["carrier"]) == 2
+    assert len(mission.flights) == 4
     # Both payloads leave from the same state.
-    payload_a_start = mission.flights["payload_a"][1].solution[0]
-    payload_b_start = mission.flights["payload_b"][1].solution[0]
+    payload_a_start = mission.flights_by_body["payload_a"][1].solution[0]
+    payload_b_start = mission.flights_by_body["payload_b"][1].solution[0]
     assert payload_a_start[0] == payload_b_start[0]
     assert payload_a_start[3] == pytest.approx(payload_b_start[3])
 
@@ -2083,11 +2107,11 @@ def test_stage_ignites_when_its_ignition_event_fires(example_plain_env):
     assert event_times["ignition:sustainer"] == pytest.approx(2.5, abs=1e-9)
     assert event_times["burnout:sustainer"] == pytest.approx(3.5, abs=1e-9)
     # The stack, the unlit coast, then the burning sustainer.
-    stack, coast, burning = mission.flights["sustainer"]
+    stack, coast, burning = mission.flights_by_body["sustainer"]
     assert coast.solution[0][0] == pytest.approx(1.5)
     assert coast.t_final == pytest.approx(2.5, abs=1e-9)
     assert burning.solution[0][0] == pytest.approx(2.5, abs=1e-9)
-    assert stack is mission.flights["booster"][0]
+    assert stack is mission.flights_by_body["booster"][0]
 
 
 def test_an_unlit_stage_coasts_at_its_full_mass_without_thrust(example_plain_env):
@@ -2096,7 +2120,7 @@ def test_an_unlit_stage_coasts_at_its_full_mass_without_thrust(example_plain_env
 
     mission = _mission(vehicle, example_plain_env)
 
-    _, coast, burning = mission.flights["sustainer"]
+    _, coast, burning = mission.flights_by_body["sustainer"]
     full_mass = sustainer.rocket.total_mass(0)
     assert coast.rocket.total_mass(1.6) == pytest.approx(full_mass)
     assert coast.rocket.total_mass(2.4) == pytest.approx(full_mass)
@@ -2132,8 +2156,8 @@ def test_a_deployable_can_eject_while_its_stage_coasts_unlit(example_plain_env):
     assert event_times["ejection:payload"] == pytest.approx(2.0, abs=1e-9)
     assert event_times["ignition:sustainer"] == pytest.approx(2.5, abs=1e-9)
     # The stack, the coast with the payload, the coast without, burning.
-    assert len(mission.flights["sustainer"]) == 4
-    coast_alone = mission.flights["sustainer"][2]
+    assert len(mission.flights_by_body["sustainer"]) == 4
+    coast_alone = mission.flights_by_body["sustainer"][2]
     assert coast_alone.rocket.total_mass(2.2) == pytest.approx(
         sustainer.rocket.total_mass(0)
     )
@@ -2199,7 +2223,7 @@ def test_a_deployable_that_is_never_released_rides_to_the_ground(
 
     mission = _mission(vehicle, example_plain_env)
 
-    assert mission.flights["ballast"] == mission.flights["carrier"]
+    assert mission.flights_by_body["ballast"] == mission.flights_by_body["carrier"]
     assert any(name == "impact:carrier" for _, name in mission.timeline)
 
 
@@ -2213,7 +2237,7 @@ def test_timeline_plot_names_every_flight_apart(example_plain_env):
 
     labels = [text.get_text() for text in plt.gca().get_legend().get_texts()]
     plt.close("all")
-    flights = labels[: len(mission.all_flights)]
+    flights = labels[: len(mission.flights)]
     assert flights == mission.plots._flight_labels()
     assert "sustainer (coasting)" in flights
 
@@ -2345,7 +2369,7 @@ def test_a_deployable_riding_the_middle_stage_departs_with_it(
 
     mission = _mission(vehicle, example_plain_env)
 
-    flown_with = [flight.name for flight in mission.flights["payload"]]
+    flown_with = [flight.name for flight in mission.flights_by_body["payload"]]
     assert flown_with[:3] == [
         "booster+sustainer+kick+payload",
         "sustainer+kick+payload",
@@ -2428,11 +2452,11 @@ def test_a_stage_separating_mid_burn_splits_momentum_with_its_unburnt_propellant
     assert booster_mass > booster.rocket.dry_mass
     sustainer_mass = sustainer.rocket.total_mass(0)
     total_mass = booster_mass + sustainer_mass
-    ending_vz = mission.flights["booster"][0].solution[-1][6]
-    assert mission.flights["booster"][-1].solution[0][6] == pytest.approx(
+    ending_vz = mission.flights_by_body["booster"][0].solution[-1][6]
+    assert mission.flights_by_body["booster"][-1].solution[0][6] == pytest.approx(
         ending_vz - (sustainer_mass / total_mass) * delta_v
     )
-    assert mission.flights["sustainer"][-1].solution[0][6] == pytest.approx(
+    assert mission.flights_by_body["sustainer"][-1].solution[0][6] == pytest.approx(
         ending_vz + (booster_mass / total_mass) * delta_v
     )
 
@@ -2590,7 +2614,7 @@ def test_a_body_whose_flight_stops_early_still_gets_an_end(
             vehicle, example_plain_env, rail_length=1, inclination=85, max_time=6
         )
 
-    stopped = mission.flights["booster"][-1].t_final
+    stopped = mission.flights_by_body["booster"][-1].t_final
     booster_ends = [
         (time, name)
         for time, name in mission.timeline
@@ -2650,7 +2674,7 @@ def test_a_payload_whose_flight_stops_early_still_gets_an_end(
             vehicle, example_plain_env, rail_length=1, inclination=85, max_time=60
         )
 
-    stopped = mission.flights["payload"][-1].t_final
+    stopped = mission.flights_by_body["payload"][-1].t_final
     payload_ends = [
         (time, name)
         for time, name in mission.timeline
@@ -2682,7 +2706,7 @@ def test_a_flight_ending_on_a_repeated_row_still_plots(example_plain_env, monkey
         vehicle, example_plain_env, rail_length=1, inclination=85, max_time=6
     )
 
-    times = np.asarray(mission.flights["booster"][-1].solution)[:, 0]
+    times = np.asarray(mission.flights_by_body["booster"][-1].solution)[:, 0]
     assert np.all(np.diff(times) > 0)
     assert mission.plots.positions(filename=None) is None
     assert mission.plots.trajectories_3d(filename=None) is None
@@ -2735,10 +2759,10 @@ def test_an_apogee_event_checked_only_at_times_still_fires(
     with pytest.warns(UserWarning, match="booster.*separation.*exact_time_function"):
         mission = Mission(vehicle, example_plain_env, rail_length=1, max_time=60)
 
-    stack_flight = mission.flights["booster"][0]
+    stack_flight = mission.flights_by_body["booster"][0]
     (separation_time,) = [t for t, name, _ in mission.fired_events]
     assert separation_time >= stack_flight.apogee_time
-    assert "sustainer" in {flight.name for flight in mission.all_flights}
+    assert "sustainer" in {flight.name for flight in mission.flights}
 
 
 def test_every_event_firing_at_max_time_is_recorded(example_plain_env):
@@ -2855,8 +2879,8 @@ def test_each_group_flies_with_the_aerodynamics_set_for_it(example_plain_env):
 
     mission = _mission(vehicle, example_plain_env)
 
-    stack, falling_booster = mission.flights["booster"]
-    sustainer_flight = mission.flights["sustainer"][-1]
+    stack, falling_booster = mission.flights_by_body["booster"]
+    sustainer_flight = mission.flights_by_body["sustainer"][-1]
     assert stack.rocket.power_off_drag(0.3) == pytest.approx(0.7)
     assert falling_booster.rocket.power_off_drag(0.3) == pytest.approx(2.0)
     assert sustainer_flight.rocket.power_off_drag(0.3) == pytest.approx(1.5)
@@ -2874,7 +2898,7 @@ def test_a_late_igniting_stage_burns_with_the_aerodynamics_set_for_it(
 
     mission = _mission(vehicle, example_plain_env)
 
-    _, coast, burning = mission.flights["sustainer"]
+    _, coast, burning = mission.flights_by_body["sustainer"]
     assert coast.rocket.power_off_drag(0.3) == pytest.approx(1.5)
     assert burning.rocket.power_off_drag(0.3) == pytest.approx(1.5)
     assert burning.rocket.motor.burn_start_time == pytest.approx(2.5)

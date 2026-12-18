@@ -57,7 +57,7 @@ class _MissionPrints:
         """
         print("\nFlights\n")
         elevation = self.mission.environment.elevation
-        for flight in self.mission.all_flights:
+        for flight in self.mission.flights:
             start_time = flight.solution[0][0]
             if flight.apogee_time > start_time:
                 apogee = f"apogee {flight.apogee - elevation:.3f} m (AGL)"

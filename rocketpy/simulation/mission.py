@@ -84,14 +84,17 @@ class Mission:
         Name of the mission, used in plot titles.
     Mission.max_time : float
         Time, in seconds after liftoff, at which every Flight stops.
-    Mission.flights : dict
+    Mission.flights : list of Flight
+        Every Flight of the mission, each once, in the order they were
+        simulated: at each split, the departing body is flown to the end
+        before the rest flies on. The list works with
+        :class:`~rocketpy.plots.compare.compare_flights.CompareFlights`,
+        e.g. ``CompareFlights(mission.flights).velocities()``.
+    Mission.flights_by_body : dict
         Maps each body's name (a stage or a payload) to the list of
         Flights it took part in, in time order. A Flight that carried
         several bodies appears under each of them; for example the first
         Flight of a two-stage rocket appears under both stages.
-    Mission.all_flights : list of Flight
-        Every Flight of the mission once, in the order they were
-        simulated.
     Mission.timeline : list of (float, str)
         Every event of the mission as ``(time, name)``, sorted by time.
         The names are:
@@ -197,27 +200,15 @@ class Mission:
         self.ode_solver = ode_solver
         self.verbose = verbose
 
-        self.flights = {}
+        self.flights = []
+        self.flights_by_body = {}
         self.timeline = []
         self.fired_events = []
-        self._all_flights = []
         self._recorded_motor_events = set()
         self._simulate()
 
         self.plots = _MissionPlots(self)
         self.prints = _MissionPrints(self)
-
-    @property
-    def all_flights(self):
-        """Every Flight object, in execution order, each appearing once
-        (a Flight shared by several bodies, e.g. the full stack, is not
-        repeated). Feeds this mission's plots, and is also usable
-        directly with any
-        :class:`~rocketpy.plots.compare.compare_flights.CompareFlights`
-        plot ``mission.plots.positions()`` doesn't wrap, e.g.
-        ``CompareFlights(mission.all_flights).velocities()``.
-        """
-        return list(self._all_flights)
 
     def info(self):
         """Prints out a summary of the data available about the Mission."""
@@ -806,7 +797,7 @@ class Mission:
 
     def _register_flight(self, bodies, flight):
         for body in bodies:
-            self.flights.setdefault(body.name, []).append(flight)
+            self.flights_by_body.setdefault(body.name, []).append(flight)
         # Flight's built-in apogee event sets apogee_time only when vz
         # crosses from positive to non-positive within this flight, which
         # needs at least one step after its first instant. Otherwise
@@ -870,7 +861,7 @@ class Mission:
         """Run one Flight in absolute mission time.
 
         The single choke point through which every Flight Mission creates
-        is constructed, so this is also where all_flights collects them,
+        is constructed, so this is also where ``flights`` collects them,
         in execution order, each exactly once. ``name`` distinguishes
         each Flight in plots such as CompareFlights, which otherwise
         labels every line "Flight" (Flight's own default).
@@ -893,7 +884,7 @@ class Mission:
             custom_events=custom_events,
         )
         _drop_repeated_last_row(flight)
-        self._all_flights.append(flight)
+        self.flights.append(flight)
         return flight
 
     @staticmethod

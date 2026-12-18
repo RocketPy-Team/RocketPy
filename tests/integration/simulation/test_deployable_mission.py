@@ -77,10 +77,10 @@ def test_deployable_mission_recovers_both_bodies_downwind(
         vehicle, example_plain_env, rail_length=1.5, inclination=90, max_time=40
     )
 
-    ascent, carrier_descent = mission.flights["carrier"]
-    payload_ascent, payload_descent = mission.flights["payload"]
+    ascent, carrier_descent = mission.flights_by_body["carrier"]
+    payload_ascent, payload_descent = mission.flights_by_body["payload"]
     assert payload_ascent is ascent
-    assert len(mission.all_flights) == 3
+    assert len(mission.flights) == 3
     events = {event: time for time, event in mission.timeline}
     np.testing.assert_allclose(
         [events["ejection:payload"], ascent.t_final],
@@ -127,11 +127,11 @@ def test_a_release_under_a_parachute_hands_on_no_rotation(
         vehicle, example_plain_env, rail_length=1.5, inclination=85, max_time=40
     )
 
-    ascent = mission.flights["carrier"][0]
+    ascent = mission.flights_by_body["carrier"][0]
     # The main comes out at apogee, near 5 s, so the release at 8 s is under it
     assert ascent.parachute_events[0][0] < 8
     parent_state = ascent.solution[-1]
-    payload_start = mission.flights["payload"][-1].solution[0]
+    payload_start = mission.flights_by_body["payload"][-1].solution[0]
     assert np.linalg.norm(parent_state[11:14]) > 0.1
     np.testing.assert_allclose(payload_start[4:7], parent_state[4:7], rtol=0, atol=1e-9)
     np.testing.assert_array_equal(payload_start[11:14], 0)

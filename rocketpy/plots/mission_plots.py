@@ -110,7 +110,7 @@ class _MissionPlots:
         fig.subplots_adjust(left=0.0, right=0.75, bottom=0.05, top=0.93)
         ax = fig.add_subplot(111, projection="3d")
         points = []
-        for flight, label in zip(self.mission.all_flights, self._flight_labels()):
+        for flight, label in zip(self.mission.flights, self._flight_labels()):
             xyz = np.array([state[1:4] for state in flight.solution], dtype=float)
             xyz[:, 2] -= self.mission.environment.elevation
             points.append(xyz)
@@ -133,10 +133,10 @@ class _MissionPlots:
         return fig, ax
 
     def _flight_labels(self):
-        """A legend label for each flight in ``all_flights``: its name, and
+        """A legend label for each flight in ``mission.flights``: its name, and
         when two flights share a name, " (coasting)" on the one a stage
         flies unlit before its ignition, then a number if still needed."""
-        flights = self.mission.all_flights
+        flights = self.mission.flights
         names = [flight.name for flight in flights]
         stage_names = {stage.name for stage in self.mission.vehicle.stages}
         labels = []
@@ -155,7 +155,7 @@ class _MissionPlots:
         self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """x/y/z vs time, side by side, for every flight in the mission -
-        sugar for ``CompareFlights(mission.all_flights).positions()``.
+        sugar for ``CompareFlights(mission.flights).positions()``.
 
         Parameters
         ----------
@@ -171,7 +171,7 @@ class _MissionPlots:
             Path to save the plot to. Default None, which shows it
             instead.
         """
-        CompareFlights(self.mission.all_flights).positions(
+        CompareFlights(self.mission.flights).positions(
             figsize=figsize, x_lim=x_lim, y_lim=y_lim, legend=legend, filename=filename
         )
 
@@ -233,7 +233,7 @@ class _MissionPlots:
         mission = self.mission
         _, ax = plt.subplots(figsize=(12, 6))
 
-        for flight, label in zip(mission.all_flights, self._flight_labels()):
+        for flight, label in zip(mission.flights, self._flight_labels()):
             times = [state[0] for state in flight.solution]
             altitudes = [
                 state[3] - mission.environment.elevation for state in flight.solution
@@ -267,7 +267,7 @@ class _MissionPlots:
         show_or_save_plot(filename)
 
     def _flight_covering_time(self, time, tolerance=1e-6):
-        """The flight (from ``all_flights``, in execution order) whose own
+        """The flight (from ``mission.flights``, in execution order) whose own
         solution spans ``time``, or ``None`` if none does.
 
         Position is continuous across every split, so at an exact boundary
@@ -275,7 +275,7 @@ class _MissionPlots:
         and the start of a child's) either flight is an equally correct
         answer; this returns whichever comes first in execution order.
         """
-        return _first_covering(self.mission.all_flights, time, tolerance)
+        return _first_covering(self.mission.flights, time, tolerance)
 
     def _flight_of_event(self, time, name):
         """The flight to draw timeline event ``name`` on at ``time``.
@@ -293,11 +293,11 @@ class _MissionPlots:
         if kind == "apogee":
             candidates = [
                 f
-                for f in self.mission.all_flights
+                for f in self.mission.flights
                 if f.name == subject and abs(f.apogee_time - time) <= 1e-6
             ]
         else:
-            candidates = self.mission.flights.get(subject, [])
+            candidates = self.mission.flights_by_body.get(subject, [])
         return _first_covering(candidates, time) or self._flight_covering_time(time)
 
     def trajectory_events(self, filename=None):

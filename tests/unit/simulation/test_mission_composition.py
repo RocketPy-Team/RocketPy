@@ -110,8 +110,8 @@ def test_a_vehicle_flies_the_same_whatever_coordinate_system_its_stages_use(
     )
     for body in ("booster", "sustainer", "payload"):
         np.testing.assert_allclose(
-            np.asarray(own.flights[body][-1].solution)[:, :7],
-            np.asarray(shared.flights[body][-1].solution)[:, :7],
+            np.asarray(own.flights_by_body[body][-1].solution)[:, :7],
+            np.asarray(shared.flights_by_body[body][-1].solution)[:, :7],
             rtol=1e-9,
             atol=1e-9,
         )
@@ -161,8 +161,8 @@ def test_a_stack_flies_with_the_full_body_model_set_for_it(example_plain_env):
         modeled = _mission(vehicle(full_body=model), example_plain_env)
     no_drag = _mission(vehicle(power_off_drag=0, power_on_drag=0), example_plain_env)
 
-    stack = modeled.flights["booster"][0]
+    stack = modeled.flights_by_body["booster"][0]
     assert [surface for surface, *_ in stack.rocket.aerodynamic_surfaces] == [model]
     assert stack.rocket.power_on_drag(0.3) == 0
     # About 1.4 N of drag on 19 kg, over the 1 s burn at about 12 m/s
-    assert stack.speed(1.0) < no_drag.flights["booster"][0].speed(1.0) - 0.015
+    assert stack.speed(1.0) < no_drag.flights_by_body["booster"][0].speed(1.0) - 0.015
