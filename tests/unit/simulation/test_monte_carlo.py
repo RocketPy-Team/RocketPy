@@ -651,7 +651,7 @@ def test_simulate_convergence_refuses_a_bad_seed_with_nothing_to_run(
 
 @pytest.mark.parametrize("loaded", [50, 60])
 def test_simulate_convergence_runs_nothing_when_the_study_is_complete(loaded):
-    """A finished study warns and returns no widths, whatever valid seed it is given."""
+    """A finished study with no recorded seed warns and returns no widths."""
     mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
     mc.num_of_loaded_sims = loaded
 
