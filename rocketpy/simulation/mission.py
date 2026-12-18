@@ -13,7 +13,6 @@ from rocketpy.plots.mission_plots import _MissionPlots
 from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.rocket.multistage.composition import Part, compose
-from rocketpy.rocket.multistage.stage import _check_free_rocket
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
@@ -244,10 +243,6 @@ class Mission:
                 "liftoff, so it cannot take an ignition Event or an "
                 "ignition_delay."
             )
-        for stage in self.vehicle.stages:
-            # Either rocket may have changed since the stage was built
-            _check_free_rocket(stage.name, stage.rocket, stage.free_rocket)
-
         self._warn_about_inexact_events()
 
         if not isinstance(first_stage.rocket.motor, EmptyMotor):
@@ -329,7 +324,7 @@ class Mission:
         if initial_solution is not None and self._reached_max_time(initial_solution[0]):
             return
         if rocket is None:
-            rocket = self.vehicle.flight_rocket(
+            rocket = self.vehicle._flight_rocket(
                 active_stages, carried_deployables, unlit=unlit
             )
         if deployed_parachutes:
@@ -579,7 +574,7 @@ class Mission:
 
         ignition_time = separation_time + remaining_stages[0].ignition_delay
         shifted_stages = self._shift_motor_ignition(remaining_stages, ignition_time)
-        ignited_rocket = self.vehicle.flight_rocket(
+        ignited_rocket = self.vehicle._flight_rocket(
             shifted_stages, remaining_deployables
         )
         remaining_initial = self._handoff_state(
@@ -615,7 +610,9 @@ class Mission:
         ignition_time = ending_state[0]
         self._record_motor_event(bottom, "ignition", ignition_time)
         shifted_stages = self._shift_motor_ignition(active_stages, ignition_time)
-        ignited_rocket = self.vehicle.flight_rocket(shifted_stages, carried_deployables)
+        ignited_rocket = self.vehicle._flight_rocket(
+            shifted_stages, carried_deployables
+        )
         ignited_initial = self._handoff_state(ending_state, rocket, ignited_rocket, 0.0)
         self._walk(
             shifted_stages,
@@ -635,7 +632,7 @@ class Mission:
         ``after_burnout``. During the coast that is the burnout of the stage
         that last fired, not the EmptyMotor's own placeholder.
         """
-        rocket = self.vehicle.flight_rocket(
+        rocket = self.vehicle._flight_rocket(
             active_stages, carried_deployables, unlit=True
         )
         rocket.motor.burn_out_time = last_burn_out_time
@@ -662,8 +659,8 @@ class Mission:
         )
         remaining_stages = active_stages[1:]
 
-        departing_rocket = self.vehicle.flight_rocket((bottom,), departing_deployables)
-        remaining_rocket = self.vehicle.flight_rocket(
+        departing_rocket = self.vehicle._flight_rocket((bottom,), departing_deployables)
+        remaining_rocket = self.vehicle._flight_rocket(
             remaining_stages, remaining_deployables
         )
         departing_delta_v, remaining_delta_v = self._momentum_split(
@@ -708,7 +705,7 @@ class Mission:
                 active_stages, remaining_deployables, rocket.motor.burn_out_time
             )
             if unlit
-            else self.vehicle.flight_rocket(active_stages, remaining_deployables)
+            else self.vehicle._flight_rocket(active_stages, remaining_deployables)
         )
         payload_rocket = deployable.rocket
         powered = not isinstance(payload_rocket.motor, EmptyMotor)

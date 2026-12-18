@@ -3,9 +3,12 @@ parts. These tests check what a stage brings to that Rocket in a flight: its
 place, whatever coordinate system it is built in, and its sensors.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
+from rocketpy import GenericSurface
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.rocket.multistage import (
     Deployable,
@@ -141,3 +144,25 @@ def test_a_stacked_stage_keeps_the_sensor_its_events_read(
     assert pressures
     assert barometer.measured_data
     assert any(name == "impact:sustainer" for _, name in mission.timeline)
+
+
+def test_a_stack_flies_with_the_full_body_model_set_for_it(example_plain_env):
+    # The model's axial force is the stack's only drag: it is slower at
+    # burnout than the same stack with no drag at all.
+    def vehicle(**aerodynamics):
+        stages = [_booster(), Stage("sustainer", _sustainer_rocket(0.0))]
+        vehicle = MultiStageRocket(stages)
+        vehicle.set_aerodynamics(["booster", "sustainer"], **aerodynamics)
+        return vehicle
+
+    model = GenericSurface(np.pi * 0.1**2, 0.2, {"cA": 0.5}, name="stack model")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the model has no yaw coefficients
+        modeled = _mission(vehicle(full_body=model), example_plain_env)
+    no_drag = _mission(vehicle(power_off_drag=0, power_on_drag=0), example_plain_env)
+
+    stack = modeled.flights["booster"][0]
+    assert [surface for surface, *_ in stack.rocket.aerodynamic_surfaces] == [model]
+    assert stack.rocket.power_on_drag(0.3) == 0
+    # About 1.4 N of drag on 19 kg, over the 1 s burn at about 12 m/s
+    assert stack.speed(1.0) < no_drag.flights["booster"][0].speed(1.0) - 0.015

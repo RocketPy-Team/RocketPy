@@ -159,8 +159,8 @@ class _MultiStageRocketPlots:
         """Draw every stage past the bottom (currently-firing) one's own
         motor onto ``ax``, at its own stacking-offset-adjusted position.
 
-        flight_rocket() can only attach ONE motor to the composed stack
-        Rocket - a Rocket carries a single active motor, so
+        The composed stack can only carry ONE motor: a
+        Rocket carries a single active motor, so
         ``stack.plots.draw()`` only ever renders the bottom stage's own
         motor, even though every other stage is carrying its own real,
         physical motor as inert cargo. Reuses

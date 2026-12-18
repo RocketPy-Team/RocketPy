@@ -15,6 +15,7 @@ from rocketpy.control.controllable import ThrustEffector
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
+from rocketpy.rocket.aero_surface.air_brakes import AirBrakes
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.tools import parallel_axis_theorem_from_com
@@ -36,12 +37,12 @@ PART_RULES = {
     "radius": "given: the largest stage's",
     "coordinate_system_orientation": "given: the stages', all the same",
     "_length": "given: a lone stage's own, otherwise None",
-    "_power_off_drag_7d": "given: a lone stage's own; a stack's sum, see stack_drag",
+    "_power_off_drag_7d": "given: as set, else a lone stage's own, else stack_drag",
     "_power_on_drag_7d": "given: as _power_off_drag_7d",
     # Carried: the stages' own parts
     "motor": "carried: the firing stage's, an EmptyMotor while none fires",
     "motor_position": "carried: the firing stage's",
-    "aerodynamic_surfaces": "carried: every stage's, at its place",
+    "aerodynamic_surfaces": "carried: every stage's at its place, or a full_body",
     "rail_buttons": "carried: the lowest stage that has any",
     "parachutes": "carried: a lone stage's only",
     "sensors": "carried: every stage's, at its place",
@@ -140,7 +141,15 @@ class Part:
         self.motor = motor
 
 
-def compose(parts, payloads=(), *, lone=False, power_off_drag=None, power_on_drag=None):
+def compose(
+    parts,
+    payloads=(),
+    *,
+    lone=False,
+    power_off_drag=None,
+    power_on_drag=None,
+    full_body=None,
+):
     """The Rocket a group flies as.
 
     Parameters
@@ -157,6 +166,10 @@ def compose(parts, payloads=(), *, lone=False, power_off_drag=None, power_on_dra
     power_off_drag, power_on_drag : optional
         Drag of the group, in any form a Rocket takes, in place of the one
         worked out from its stages.
+    full_body : GenericSurface or list of GenericSurface, optional
+        A model of the whole group, in place of every surface of its
+        stages but their air brakes, and of its drag: with it, a drag not
+        given is zero.
 
     Returns
     -------
@@ -178,6 +191,8 @@ def compose(parts, payloads=(), *, lone=False, power_off_drag=None, power_on_dra
     for which, given in (("power_off", power_off_drag), ("power_on", power_on_drag)):
         if given is not None:
             setattr(rocket, f"{which}_drag", given)
+        elif full_body is not None:
+            setattr(rocket, f"{which}_drag", 0)
         elif lone:
             setattr(
                 rocket, f"{which}_drag_7d", getattr(bottom.rocket, f"{which}_drag_7d")
@@ -197,9 +212,13 @@ def compose(parts, payloads=(), *, lone=False, power_off_drag=None, power_on_dra
 
     for part in parts:
         for surface, position, *_ in part.rocket.aerodynamic_surfaces:
+            if full_body is not None and not isinstance(surface, AirBrakes):
+                continue  # the model replaces it
             # add_surfaces gives the group every check a Rocket makes, such as
             # controllables whose names clash across stages
             rocket.add_surfaces(surface, _shifted(position, part.offset))
+    if full_body is not None:
+        rocket.add_full_body_aerodynamics(full_body)
     _add_rail_buttons(rocket, parts)
     if lone:
         rocket.parachutes = [

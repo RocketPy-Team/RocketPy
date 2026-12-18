@@ -1,11 +1,9 @@
 """One stage of a multistage rocket."""
 
 import math
-from copy import copy
 from numbers import Real
 
 from rocketpy.rocket.multistage.separable_body import SeparableBody
-from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events import Event
 
 
@@ -24,9 +22,6 @@ class Stage(SeparableBody):
     Stage.position : float
         Position of the origin of the stage's own coordinate system in the
         vehicle's, in meters.
-    Stage.free_rocket : Rocket or None
-        The stage flying alone, if it flies differently from ``rocket``
-        then.
     Stage.separation : Event or None
         When this stage separates from the stages above it. None for a
         stage that never separates, such as the top stage.
@@ -49,7 +44,6 @@ class Stage(SeparableBody):
         separation_delta_v=0.0,
         ignition=None,
         ignition_delay=0.0,
-        free_rocket=None,
     ):
         """Initialize a stage from the Rocket that describes it.
 
@@ -61,11 +55,12 @@ class Stage(SeparableBody):
             are grouped by it.
         rocket : Rocket
             The stage as a complete Rocket: its structure, its motor, its
-            aerodynamic surfaces and its parachutes. While stacked with
-            other stages, the vehicle's aerodynamics are the sum of every
-            stage's surfaces and drag. Its parachutes can only open once
-            the stage flies alone. Without a ``free_rocket``, the stage also
-            flies alone as this Rocket.
+            aerodynamic surfaces and its parachutes. The stage flies alone
+            as this Rocket. While stacked with other stages, the vehicle's
+            aerodynamics are the sum of every stage's surfaces and drag;
+            ``MultiStageRocket.set_aerodynamics`` sets others for any group
+            of stages, this one alone included. Its parachutes can only open
+            once the stage flies alone.
         position : int, float, optional
             Where the origin of the stage's own coordinate system sits along
             the vehicle, in meters, in the coordinate system of the vehicle:
@@ -104,21 +99,6 @@ class Stage(SeparableBody):
             Seconds between the separation of the stage below and this
             stage's ignition. Used only when ``ignition`` is None; must not
             be negative. Default 0, ignition at the separation.
-        free_rocket : Rocket, optional
-            The stage when it is the only stage flying: after the stage
-            below separates, when the stages above have separated from it,
-            or from the pad for a single-stage vehicle. Use it when the
-            stage's aerodynamics differ between stacked and alone, for
-            example a booster whose ``rocket`` has only its fins and body,
-            since the stage above covers its top, while its ``free_rocket``
-            also has the drag of its open top, or a full-body model of the
-            stage alone. It is the same stage, so it must be the same class
-            as ``rocket``, with the same mass, center of mass, inertia,
-            motor and ``coordinate_system_orientation``; its aerodynamic
-            surfaces, drag, parachutes and rail buttons may differ. For a
-            single-stage vehicle, the vehicle's ``stack_power_off_drag`` and
-            ``stack_power_on_drag``, if given, still replace its drag.
-            Default None: the stage flies alone as ``rocket``.
 
         Returns
         -------
@@ -157,8 +137,6 @@ class Stage(SeparableBody):
                 f"Stage '{name}': position must be a finite number, got {position!r}."
             )
         self.position = position
-        _check_free_rocket(name, rocket, free_rocket)
-        self.free_rocket = free_rocket
         # Set by Mission on its own copy of a stage that ignites later than
         # its motor's own t=0: the motor, time-shifted to mission time, and
         # the mission time of its ignition.
@@ -173,70 +151,4 @@ class Stage(SeparableBody):
             self._shifted_motor
             if self._shifted_motor is not None
             else (self.rocket.motor)
-        )
-
-    def _flying_alone(self):
-        """This stage as it flies when it is the only stage flying: its
-        free_rocket in place of its rocket, if it has one."""
-        if self.free_rocket is None:
-            return self
-        alone = copy(self)
-        alone.rocket = self.free_rocket
-        alone.free_rocket = None
-        return alone
-
-
-def _check_free_rocket(name, rocket, free_rocket):
-    """Raise unless ``free_rocket`` describes the same stage as ``rocket``:
-    the same class, mass, center of mass, inertia, motor and
-    orientation."""
-    if free_rocket is None:
-        return
-    if not isinstance(free_rocket, Rocket):
-        raise TypeError(
-            f"Stage '{name}': free_rocket must be a Rocket or None, got "
-            f"{free_rocket!r}."
-        )
-
-    def differ(first, second):
-        return not math.isclose(first, second, rel_tol=1e-6, abs_tol=1e-9)
-
-    def differ_all(pairs):
-        return any(differ(first, second) for first, second in pairs)
-
-    rocket_motor, free_motor = rocket.motor, free_rocket.motor
-    mismatch = None
-    if type(free_rocket) is not type(rocket):
-        mismatch = "class"
-    elif free_rocket.coordinate_system_orientation != (
-        rocket.coordinate_system_orientation
-    ):
-        mismatch = "coordinate_system_orientation"
-    elif differ(free_rocket.total_mass(0), rocket.total_mass(0)):
-        mismatch = "mass"
-    elif differ_all(
-        [
-            (
-                free_rocket.center_of_dry_mass_position,
-                rocket.center_of_dry_mass_position,
-            ),
-            (free_rocket.center_of_mass(0), rocket.center_of_mass(0)),
-        ]
-    ):
-        mismatch = "center of mass"
-    elif differ_all(
-        (getattr(free_rocket, axis), getattr(rocket, axis))
-        for axis in ("dry_I_11", "dry_I_22", "dry_I_33")
-    ):
-        mismatch = "inertia"
-    elif differ_all(
-        (getattr(free_motor, attribute), getattr(rocket_motor, attribute))
-        for attribute in ("burn_start_time", "burn_out_time", "total_impulse")
-    ):
-        mismatch = "motor"
-    if mismatch is not None:
-        raise ValueError(
-            f"Stage '{name}': its free_rocket has a different {mismatch} from "
-            "its rocket. The free_rocket is the same stage flying alone, so "
-            "only its aerodynamics, parachutes and rail buttons may differ."
         )

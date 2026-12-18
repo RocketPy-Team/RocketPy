@@ -9,6 +9,7 @@ from rocketpy import (
     ContinuousController,
     Controller,
     ForceEffector,
+    GenericSurface,
     NoseCone,
     SolidMotor,
     ThrustEffector,
@@ -23,7 +24,6 @@ from rocketpy.rocket.multistage import (
     Stage,
     at_time,
 )
-from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
 
 
@@ -89,7 +89,7 @@ def _two_stage_vehicle():
     time-invariant and exactly equal to the structure-only values given
     at construction - so expected values can be hand-computed directly
     from the constructor arguments below, without depending on
-    flight_rocket's own code path.
+    the vehicle's own composition.
     """
     booster_rocket = Rocket(
         radius=0.1,
@@ -137,25 +137,9 @@ def test_flight_rocket_returns_the_original_for_a_single_stage(calisto):
     stage = Stage(name="stage_1", rocket=calisto)
     vehicle = MultiStageRocket(stages=[stage])
 
-    flight_rocket = vehicle.flight_rocket(active_stages=(stage,))
+    flight_rocket = vehicle._flight_rocket(active_stages=(stage,))
 
     assert flight_rocket is calisto
-
-
-@pytest.mark.parametrize("drag_attribute", ["power_on_drag", "power_off_drag"])
-def test_flight_rocket_applies_drag_overrides_to_a_single_stage(
-    calisto, drag_attribute
-):
-    """A stack drag override calls for a new configuration."""
-    stage = Stage(name="stage_1", rocket=calisto)
-    overrides = {"stack_power_on_drag": None, "stack_power_off_drag": None}
-    overrides[f"stack_{drag_attribute}"] = 0.0
-    vehicle = MultiStageRocket(stages=[stage], **overrides)
-
-    composed = vehicle.flight_rocket(active_stages=(stage,))
-
-    assert composed is not calisto
-    np.testing.assert_allclose(getattr(composed, drag_attribute)(0.5), 0.0)
 
 
 def test_flight_rocket_uses_the_rail_buttons_of_an_upper_stage():
@@ -173,7 +157,7 @@ def test_flight_rocket_uses_the_rail_buttons_of_an_upper_stage():
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        composed = vehicle.flight_rocket((booster, sustainer))
+        composed = vehicle._flight_rocket((booster, sustainer))
 
     (rail,) = composed.rail_buttons
     assert rail.component is buttons
@@ -195,7 +179,7 @@ def test_flight_rocket_rides_on_the_lowest_rail_buttons():
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        composed = vehicle.flight_rocket((booster, sustainer))
+        composed = vehicle._flight_rocket((booster, sustainer))
 
     assert [rail.component for rail in composed.rail_buttons] == [lowest]
 
@@ -204,7 +188,7 @@ def test_two_stage_flight_rocket_composes_bottom_stage_plus_inert_upper_stage():
     booster, sustainer = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    flight_rocket = vehicle.flight_rocket(active_stages=(booster, sustainer))
+    flight_rocket = vehicle._flight_rocket(active_stages=(booster, sustainer))
 
     # Hand-computed: booster contributes its structure-only mass/CoM (its
     # motor becomes flight_rocket's own motor); the inert sustainer
@@ -235,54 +219,193 @@ def test_flight_rocket_after_separation_uses_only_the_remaining_stage():
     booster, sustainer = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    flight_rocket = vehicle.flight_rocket(active_stages=(sustainer,))
+    flight_rocket = vehicle._flight_rocket(active_stages=(sustainer,))
 
     assert flight_rocket is sustainer.rocket
 
 
-def test_stack_drag_override_applies_while_stages_are_stacked():
-    booster, sustainer = _two_stage_vehicle()
-    vehicle = MultiStageRocket(
-        stages=[booster, sustainer],
-        stack_power_off_drag=0.9,
-        stack_power_on_drag=0.95,
-    )
-
-    stack = vehicle.flight_rocket(active_stages=(booster, sustainer))
-
-    assert stack.power_off_drag(0.3) == pytest.approx(0.9)
-    assert stack.power_on_drag(0.3) == pytest.approx(0.95)
-
-
-def test_stack_drag_override_does_not_apply_to_what_is_left_of_the_stack():
+def _three_stage_vehicle():
+    """_two_stage_vehicle with a copy of the sustainer on top, all three in
+    one coordinate system."""
     booster, sustainer = _two_stage_vehicle()
     kick = Stage(name="kick", rocket=deepcopy(sustainer.rocket))
-    vehicle = MultiStageRocket(
-        stages=[booster, sustainer, kick], stack_power_off_drag=0.9
+    return booster, sustainer, kick
+
+
+def _body_model(radius, name="body model"):
+    """A full-body model of a body of ``radius``: a GenericSurface with a
+    normal force only."""
+    return GenericSurface(
+        np.pi * radius**2, 2 * radius, {"cN": lambda alpha: alpha}, name=name
     )
-    derived = MultiStageRocket(stages=[booster, sustainer, kick])
-
-    upper = vehicle.flight_rocket(active_stages=(sustainer, kick))
-
-    expected = derived.flight_rocket(active_stages=(sustainer, kick))
-    assert upper.power_off_drag(0.3) == pytest.approx(expected.power_off_drag(0.3))
-    assert upper.power_off_drag(0.3) != pytest.approx(0.9)
 
 
-@pytest.mark.parametrize("stage_index", [0, 1])
-def test_stack_drag_override_does_not_apply_to_a_stage_flying_alone(stage_index):
-    # After separation each stage flies on its own drag curve; the override
-    # describes the full stack, not its parts.
-    stages = _two_stage_vehicle()
-    vehicle = MultiStageRocket(
-        stages=list(stages), stack_power_off_drag=0.9, stack_power_on_drag=0.95
+def test_set_aerodynamics_replaces_the_drag_of_the_full_stack():
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    vehicle.set_aerodynamics(
+        ["booster", "sustainer"], power_off_drag=0.9, power_on_drag=0.95
     )
-    stage = stages[stage_index]
 
-    alone = vehicle.flight_rocket(active_stages=(stage,))
+    stack = vehicle.configuration("booster", "sustainer")
+    assert stack.power_off_drag(0.3) == pytest.approx(0.9)
+    assert stack.power_on_drag(0.3) == pytest.approx(0.95)
+    assert vehicle.aerodynamics == {
+        ("booster", "sustainer"): {
+            "power_off_drag": 0.9,
+            "power_on_drag": 0.95,
+            "full_body": None,
+        }
+    }
 
-    assert alone.power_off_drag(0.3) == pytest.approx(stage.rocket.power_off_drag(0.3))
-    assert alone.power_on_drag(0.3) == pytest.approx(stage.rocket.power_on_drag(0.3))
+
+def test_set_aerodynamics_of_a_group_leaves_every_other_group_as_it_was():
+    stages = _three_stage_vehicle()
+    vehicle = MultiStageRocket(stages=list(stages))
+    unset = MultiStageRocket(stages=list(stages))
+
+    vehicle.set_aerodynamics(["sustainer", "kick"], power_off_drag=0.9)
+
+    upper = vehicle.configuration("sustainer", "kick")
+    assert upper.power_off_drag(0.3) == pytest.approx(0.9)
+    # The curve not given stays the sum of the stages' own
+    assert upper.power_on_drag(0.3) == pytest.approx(
+        unset.configuration("sustainer", "kick").power_on_drag(0.3)
+    )
+    full_stack = vehicle.configuration("booster", "sustainer", "kick")
+    assert full_stack.power_off_drag(0.3) == pytest.approx(
+        unset.configuration("booster", "sustainer", "kick").power_off_drag(0.3)
+    )
+    assert vehicle.configuration("sustainer") is stages[1].rocket
+
+
+def test_set_aerodynamics_of_a_lone_stage_keeps_the_rest_of_its_rocket():
+    booster, sustainer = _two_stage_vehicle()
+    sustainer.rocket.add_parachute("main", cd_s=1.0, trigger="apogee")
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    vehicle.set_aerodynamics("sustainer", power_off_drag=1.5)
+
+    alone = vehicle.configuration("sustainer")
+    assert alone is not sustainer.rocket
+    assert alone.power_off_drag(0.3) == pytest.approx(1.5)
+    assert alone.power_on_drag(0.3) == pytest.approx(0.4)
+    assert alone.total_mass(0) == pytest.approx(sustainer.rocket.total_mass(0))
+    assert [parachute.name for parachute in alone.parachutes] == ["main"]
+    # The stage's own Rocket is left as it was
+    assert sustainer.rocket.power_off_drag(0.3) == pytest.approx(0.3)
+
+
+def test_set_aerodynamics_again_replaces_what_was_set_for_the_group():
+    booster, sustainer = _two_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    vehicle.set_aerodynamics("sustainer", power_off_drag=1.5)
+    vehicle.set_aerodynamics("sustainer", power_on_drag=1.2)
+
+    alone = vehicle.configuration("sustainer")
+    assert alone.power_off_drag(0.3) == pytest.approx(0.3)
+    assert alone.power_on_drag(0.3) == pytest.approx(1.2)
+
+
+def test_set_aerodynamics_full_body_replaces_every_surface_but_the_air_brakes():
+    booster = Stage("booster", _stage_rocket(0.08, 1.5, fins=True))
+    sustainer_rocket = _stage_rocket(0.06, 1.2, nose=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sustainer_rocket.add_air_brakes(
+            lambda deployment_level, mach: 0.5 * deployment_level,
+            lambda *args: None,
+            sampling_rate=10,
+        )
+    sustainer = Stage("sustainer", sustainer_rocket, position=1.6)
+    vehicle = MultiStageRocket([booster, sustainer])
+    model = _body_model(0.08)
+
+    vehicle.set_aerodynamics(
+        ["booster", "sustainer"], power_off_drag=0.2, full_body=model
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the model has no yaw coefficients
+        stack = vehicle.configuration("booster", "sustainer")
+
+    surfaces = {surface for surface, *_ in stack.aerodynamic_surfaces}
+    assert surfaces == {model, *sustainer_rocket.air_brakes}
+    assert stack._controllers == sustainer_rocket._controllers
+    assert stack.power_off_drag(0.3) == pytest.approx(0.2)
+    assert stack.power_on_drag(0.3) == pytest.approx(0.0)
+
+
+def test_draw_shows_each_stage_as_its_rocket_whatever_aerodynamics_are_set(
+    calisto_robust,
+):
+    # The full-body model replaces the stage's surfaces in flight, but the
+    # drawing is of the stage as built.
+    vehicle = MultiStageRocket(stages=[Stage(name="only", rocket=calisto_robust)])
+    vehicle.set_aerodynamics("only", full_body=_body_model(calisto_robust.radius))
+
+    assert vehicle.draw(filename=None) is None
+
+
+@pytest.mark.parametrize(
+    ("names", "message"),
+    [
+        (["upper"], "No stage named 'upper'"),
+        (["sustainer", "sustainer"], "more than once"),
+        (["booster", "sustainer"], "never fly together"),
+        (["booster", "kick"], "never fly together"),
+        ([], "at least one stage"),
+    ],
+)
+def test_aerodynamics_are_set_and_read_only_for_a_group_that_flies(names, message):
+    vehicle = MultiStageRocket(stages=list(_three_stage_vehicle()))
+
+    with pytest.raises(ValueError, match=message):
+        vehicle.set_aerodynamics(names, power_off_drag=0.5)
+    with pytest.raises(ValueError, match=message):
+        vehicle.configuration(*names)
+
+
+def test_set_aerodynamics_needs_something_to_set():
+    vehicle = MultiStageRocket(stages=list(_two_stage_vehicle()))
+
+    with pytest.raises(ValueError, match="power_off_drag, power_on_drag or full_body"):
+        vehicle.set_aerodynamics("booster")
+
+
+def test_set_aerodynamics_full_body_must_be_generic_surfaces():
+    vehicle = MultiStageRocket(stages=list(_two_stage_vehicle()))
+
+    with pytest.raises(TypeError, match="booster.*GenericSurface"):
+        vehicle.set_aerodynamics("booster", full_body="cfd_model.csv")
+    with pytest.raises(TypeError, match="booster.*GenericSurface"):
+        vehicle.set_aerodynamics("booster", full_body=[])
+
+
+def test_set_aerodynamics_checks_a_drag_when_it_is_given():
+    vehicle = MultiStageRocket(stages=list(_two_stage_vehicle()))
+
+    with pytest.raises(TypeError, match="power_off_drag.*booster"):
+        vehicle.set_aerodynamics("booster", power_off_drag=[1, 2, 3])
+    assert not vehicle.aerodynamics
+
+
+def test_configuration_is_the_rocket_of_a_group_with_its_payloads_aboard():
+    booster, sustainer = _two_stage_vehicle()
+    payload = _payload("payload", mass=2.0, position=1.5, stage="sustainer")
+    vehicle = MultiStageRocket(stages=[booster, sustainer], deployables=[payload])
+
+    stack = vehicle.configuration("booster", "sustainer")
+
+    assert stack.motor is booster.rocket.motor
+    assert stack.total_mass(0) == pytest.approx(
+        booster.rocket.total_mass(0) + sustainer.rocket.total_mass(0) + 2.0
+    )
+    assert vehicle.configuration(["booster"]) is booster.rocket
+    assert vehicle.configuration("sustainer").total_mass(0) == pytest.approx(
+        sustainer.rocket.total_mass(0) + 2.0
+    )
 
 
 def test_flight_rocket_combines_surfaces_of_every_active_stage(calisto_nose_cone):
@@ -290,8 +413,8 @@ def test_flight_rocket_combines_surfaces_of_every_active_stage(calisto_nose_cone
     sustainer.rocket.add_surfaces(calisto_nose_cone, 0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    two_stage_rocket = vehicle.flight_rocket(active_stages=(booster, sustainer))
-    sustainer_alone_rocket = vehicle.flight_rocket(active_stages=(sustainer,))
+    two_stage_rocket = vehicle._flight_rocket(active_stages=(booster, sustainer))
+    sustainer_alone_rocket = vehicle._flight_rocket(active_stages=(sustainer,))
 
     assert len(two_stage_rocket.aerodynamic_surfaces) == 1
     assert len(sustainer_alone_rocket.aerodynamic_surfaces) == 1
@@ -301,9 +424,10 @@ def test_flight_rocket_populates_surfaces_cp_to_cdm(calisto, calisto_nose_cone):
     """Composition builds the surface moment arms read by Flight."""
     stage = Stage(name="stage_1", rocket=calisto)
     stage.rocket.add_surfaces(calisto_nose_cone, 1.0)
-    vehicle = MultiStageRocket(stages=[stage], stack_power_off_drag=0.25)
+    vehicle = MultiStageRocket(stages=[stage])
+    vehicle.set_aerodynamics(["stage_1"], power_off_drag=0.25)
 
-    composed_rocket = vehicle.flight_rocket(active_stages=(stage,))
+    composed_rocket = vehicle._flight_rocket(active_stages=(stage,))
 
     assert calisto_nose_cone in composed_rocket.surfaces_cp_to_cdm
 
@@ -324,7 +448,7 @@ def test_draw_combines_surfaces_of_every_stage(calisto_nose_cone):
 
 
 def test_flight_rocket_refuses_controllables_whose_names_clash_across_stages():
-    # flight_rocket() adds every stage's surfaces through Rocket.add_surfaces,
+    # The stack gets every stage's surfaces through Rocket.add_surfaces,
     # so the stack gets the same checks as any Rocket: two air brakes with
     # the same name would both read the controls "air_brakes.<control>".
     booster, sustainer = _two_stage_vehicle()
@@ -338,7 +462,7 @@ def test_flight_rocket_refuses_controllables_whose_names_clash_across_stages():
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     with pytest.raises(ValueError, match="different names"):
-        vehicle.flight_rocket(active_stages=(booster, sustainer))
+        vehicle._flight_rocket(active_stages=(booster, sustainer))
 
 
 def test_draw_raises_when_no_stage_has_aerodynamic_surfaces():
@@ -468,7 +592,7 @@ def test_stacking_is_the_same_in_either_orientation():
     nose_to_tail = _mirrorable_vehicle("nose_to_tail")
 
     stacks = [
-        vehicle.flight_rocket(tuple(vehicle.stages))
+        vehicle._flight_rocket(tuple(vehicle.stages))
         for vehicle in (tail_to_nose, nose_to_tail)
     ]
     assert stacks[1].center_of_mass(0) == pytest.approx(-stacks[0].center_of_mass(0))
@@ -486,7 +610,7 @@ def test_flight_rocket_applies_stack_offset_to_upper_stage_mass_and_com():
     sustainer.position = 0.9
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    composed = vehicle.flight_rocket(active_stages=(booster, sustainer))
+    composed = vehicle._flight_rocket(active_stages=(booster, sustainer))
 
     # Hand-computed from the constructor arguments and the position.
     sustainer_offset = 0.9
@@ -514,7 +638,7 @@ def test_flight_rocket_applies_stack_offset_to_copied_surface_positions():
     sustainer.position = 0.9
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    composed = vehicle.flight_rocket(active_stages=(booster, sustainer))
+    composed = vehicle._flight_rocket(active_stages=(booster, sustainer))
 
     offset = 0.9
     positions_by_surface = {
@@ -530,7 +654,7 @@ def test_a_stage_flying_alone_at_its_position_is_its_own_rocket():
     sustainer.position = 0.9
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
-    assert vehicle.flight_rocket(active_stages=(sustainer,)) is sustainer.rocket
+    assert vehicle._flight_rocket(active_stages=(sustainer,)) is sustainer.rocket
 
 
 def test_draw_motor_adds_motor_patches_to_an_existing_axes(calisto_robust):
@@ -632,124 +756,6 @@ def test_cross_stage_tube_removal_finds_the_boundary_in_either_orientation(sign)
 def test_vehicle_rejects_a_deployable_that_is_not_one():
     with pytest.raises(TypeError, match="Deployable"):
         MultiStageRocket(stages=list(_two_stage_vehicle()), deployables=["payload"])
-
-
-def _copy_of(rocket, motor=None, **changes):
-    """A Rocket like ``rocket``, with the given constructor arguments
-    changed, and its motor or ``motor``."""
-    arguments = {
-        "radius": rocket.radius,
-        "mass": rocket.mass,
-        "inertia": (
-            rocket.I_11_without_motor,
-            rocket.I_22_without_motor,
-            rocket.I_33_without_motor,
-        ),
-        "power_off_drag": 0.9,
-        "power_on_drag": 0.9,
-        "center_of_mass_without_motor": rocket.center_of_mass_without_motor,
-        "coordinate_system_orientation": rocket.coordinate_system_orientation,
-    }
-    arguments.update(changes)
-    copy_ = Rocket(**arguments)
-    copy_.add_motor(motor or rocket.motor, rocket.motor_position)
-    return copy_
-
-
-def test_a_stage_alone_is_its_free_rocket_and_stacked_is_its_rocket():
-    booster, sustainer = _two_stage_vehicle()
-    alone = _copy_of(sustainer.rocket)
-    sustainer = Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=alone)
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
-
-    assert vehicle.flight_rocket((sustainer,)) is alone
-    stack = vehicle.flight_rocket((booster, sustainer))
-    assert stack.power_off_drag(0.3) != pytest.approx(alone.power_off_drag(0.3))
-
-
-@pytest.mark.parametrize(
-    "changes, message",
-    [
-        ({"mass": 6.0}, "mass"),
-        ({"center_of_mass_without_motor": 2.5}, "center of"),
-        ({"coordinate_system_orientation": "nose_to_tail"}, "orientation"),
-        ({"inertia": (5.0, 5.0, 0.05)}, "inertia"),
-    ],
-)
-def test_a_stage_free_rocket_must_be_the_same_stage(changes, message):
-    _, sustainer = _two_stage_vehicle()
-
-    with pytest.raises(ValueError, match=f"sustainer.*{message}"):
-        Stage(
-            name="sustainer",
-            rocket=sustainer.rocket,
-            free_rocket=_copy_of(sustainer.rocket, **changes),
-        )
-
-
-def test_a_stage_free_rocket_must_have_the_same_motor():
-    _, sustainer = _two_stage_vehicle()
-    other_motor = _copy_of(
-        sustainer.rocket,
-        motor=PointMassMotor(
-            thrust_source=50, dry_mass=0.5, propellant_initial_mass=1.0, burn_time=2.0
-        ),
-    )
-
-    with pytest.raises(ValueError, match="sustainer.*motor"):
-        Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=other_motor)
-
-
-def test_a_stage_free_rocket_must_start_its_burn_when_the_rocket_does():
-    # 100 N from 0.5 s to 1 s gives the same impulse and burnout as the
-    # sustainer's 50 N from 0 to 1 s, but a different burn.
-    _, sustainer = _two_stage_vehicle()
-    late_burn = _copy_of(
-        sustainer.rocket,
-        motor=PointMassMotor(
-            thrust_source=100,
-            dry_mass=0.5,
-            propellant_initial_mass=1.0,
-            burn_time=(0.5, 1.0),
-        ),
-    )
-
-    with pytest.raises(ValueError, match="sustainer.*motor"):
-        Stage(name="sustainer", rocket=sustainer.rocket, free_rocket=late_burn)
-
-
-def test_a_stage_free_rocket_must_be_the_same_class_as_its_rocket():
-    _, sustainer = _two_stage_vehicle()
-    rocket = sustainer.rocket
-    point_mass = PointMassRocket(
-        radius=rocket.radius,
-        mass=rocket.mass,
-        center_of_mass_without_motor=rocket.center_of_mass_without_motor,
-        power_off_drag=0.9,
-        power_on_drag=0.9,
-    )
-    point_mass.add_motor(rocket.motor, rocket.motor_position)
-
-    with pytest.raises(ValueError, match="sustainer.*class"):
-        Stage(name="sustainer", rocket=rocket, free_rocket=point_mass)
-
-
-def test_draw_shows_a_lone_stage_as_its_rocket(calisto_robust):
-    # The free_rocket has no surfaces, so the drawing must come from the
-    # rocket, the stage as it sits on the pad.
-    alone = _copy_of(calisto_robust)
-    vehicle = MultiStageRocket(
-        stages=[Stage(name="only", rocket=calisto_robust, free_rocket=alone)]
-    )
-
-    assert vehicle.draw(filename=None) is None
-
-
-def test_a_stage_free_rocket_must_be_a_rocket():
-    _, sustainer = _two_stage_vehicle()
-
-    with pytest.raises(TypeError, match="sustainer.*free_rocket"):
-        Stage(name="sustainer", rocket=sustainer.rocket, free_rocket="sustainer")
 
 
 def _stage_rocket(radius, length, *, nose=False, fins=False, motor=None):
@@ -912,7 +918,7 @@ def test_an_inert_stage_adds_its_inertia_about_its_own_center_of_mass():
     )
     vehicle = MultiStageRocket(stages=[booster, Stage("sustainer", sustainer_rocket)])
 
-    stack = vehicle.flight_rocket(tuple(vehicle.stages))
+    stack = vehicle._flight_rocket(tuple(vehicle.stages))
 
     # Point masses but the structure: sustainer about its own center of mass
     sustainer_com = (5.0 * 2.0 + 3.5 * 2.5) / 8.5
@@ -971,9 +977,9 @@ def test_flight_rocket_gives_a_stacked_configuration_no_parachutes():
     payload = _payload("payload")
     vehicle = MultiStageRocket(stages=[booster, sustainer], deployables=[payload])
 
-    stack = vehicle.flight_rocket((booster, sustainer), (payload,))
-    booster_alone = vehicle.flight_rocket((booster,))
-    sustainer_with_payload = vehicle.flight_rocket((sustainer,), (payload,))
+    stack = vehicle._flight_rocket((booster, sustainer), (payload,))
+    booster_alone = vehicle._flight_rocket((booster,))
+    sustainer_with_payload = vehicle._flight_rocket((sustainer,), (payload,))
 
     assert stack.parachutes == []
     assert [p.name for p in booster_alone.parachutes] == ["drogue"]
@@ -989,7 +995,7 @@ def test_flight_rocket_preserves_carrier_rail_and_recovery(calisto):
     payload = _payload("payload", mass=4.5, position=1.1)
     vehicle = MultiStageRocket([stage], deployables=[payload])
 
-    composed = vehicle.flight_rocket((stage,), (payload,))
+    composed = vehicle._flight_rocket((stage,), (payload,))
 
     rail = composed.rail_buttons[0]
     np.testing.assert_allclose(
@@ -1014,7 +1020,7 @@ def test_flight_rocket_composes_mass_and_center_of_mass_with_a_deployable(calist
     payload = _payload("payload", mass=4.5, position=1.10)
     vehicle = MultiStageRocket(stages=[stage], deployables=[payload])
 
-    flight_rocket = vehicle.flight_rocket((stage,), (payload,))
+    flight_rocket = vehicle._flight_rocket((stage,), (payload,))
 
     # The payload's center of mass is its rocket's origin, at 1.10
     expected_mass = calisto.mass + 4.5
@@ -1057,7 +1063,7 @@ def test_a_deployable_aboard_weighs_its_rocket_about_its_center_of_mass():
     payload = Deployable("kick", kick, position=1.5)
     vehicle = MultiStageRocket([stage], deployables=[payload])
 
-    composed = vehicle.flight_rocket((stage,), (payload,))
+    composed = vehicle._flight_rocket((stage,), (payload,))
 
     # Point masses but the kick stage's structure, around its own origin
     kick_com = (1.0 * 0.2 + 1.0 * 0.0) / 2.0
@@ -1217,7 +1223,7 @@ def test_a_stage_with_a_payload_aboard_keeps_every_part_of_its_rocket():
         payload = _payload("payload", position=1.2)
         vehicle = MultiStageRocket([stage], deployables=[payload])
 
-        composed = vehicle.flight_rocket((stage,), (payload,))
+        composed = vehicle._flight_rocket((stage,), (payload,))
 
     assert composed is not rocket
     assert [s.component for s in composed.sensors] == [
@@ -1265,7 +1271,7 @@ def test_a_stacked_stage_brings_its_sensors_and_controllers_to_its_place():
     sustainer = Stage("sustainer", sustainer_rocket, position=1.6)
     vehicle = MultiStageRocket([booster, sustainer])
 
-    stack = vehicle.flight_rocket((booster, sustainer))
+    stack = vehicle._flight_rocket((booster, sustainer))
 
     ((sensor, position),) = list(stack.sensors)
     assert sensor is barometer
@@ -1283,7 +1289,7 @@ def test_stacked_stages_with_different_cp_eccentricities_are_refused():
     )
 
     with pytest.raises(NotImplementedError, match="center of pressure"):
-        vehicle.flight_rocket(tuple(vehicle.stages))
+        vehicle._flight_rocket(tuple(vehicle.stages))
 
 
 def test_a_thrust_effector_on_a_stage_riding_a_firing_stage_is_refused():
@@ -1296,10 +1302,10 @@ def test_a_thrust_effector_on_a_stage_riding_a_firing_stage_is_refused():
     vehicle = MultiStageRocket([booster, sustainer])
 
     with pytest.raises(NotImplementedError, match="TVC"):
-        vehicle.flight_rocket((booster, sustainer))
+        vehicle._flight_rocket((booster, sustainer))
     # Alone, or riding an unlit stage, its motor is the only one: fine
-    assert vehicle.flight_rocket((sustainer,)) is sustainer_rocket
-    assert vehicle.flight_rocket((booster, sustainer), unlit=True).effectors
+    assert vehicle._flight_rocket((sustainer,)) is sustainer_rocket
+    assert vehicle._flight_rocket((booster, sustainer), unlit=True).effectors
 
 
 def test_a_stage_with_a_payload_aboard_keeps_its_full_drag_coefficient():
@@ -1317,7 +1323,7 @@ def test_a_stage_with_a_payload_aboard_keeps_its_full_drag_coefficient():
     payload = _payload("payload")
     vehicle = MultiStageRocket([stage], deployables=[payload])
 
-    composed = vehicle.flight_rocket((stage,), (payload,))
+    composed = vehicle._flight_rocket((stage,), (payload,))
 
     assert composed.power_off_drag_7d(0.1, 0, 0.3, 1e6, 0, 0, 0) == pytest.approx(1.5)
 
@@ -1341,7 +1347,7 @@ def test_a_stack_adds_each_stage_drag_on_its_own_diameter():
     sustainer = Stage("sustainer", drag_rig(0.05, 2.0), position=1.0)
     vehicle = MultiStageRocket([booster, sustainer])
 
-    stack = vehicle.flight_rocket((booster, sustainer))
+    stack = vehicle._flight_rocket((booster, sustainer))
 
     alpha, mach, reynolds, pitch_rate = 0.1, 0.3, 2e6, 0.02
     expected = 1.0 * (alpha + mach + reynolds * 1e-6 + pitch_rate)

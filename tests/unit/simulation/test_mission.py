@@ -474,7 +474,7 @@ def test_two_stage_mission_handoff_matches_hand_computed_kinematics(
     # mission_multistage_design.md's _handoff_state, using the actual
     # ending state and the actual Rocket objects Mission built - not a
     # call into Mission's own code path.
-    stack_rocket = vehicle.flight_rocket(active_stages=(booster, sustainer))
+    stack_rocket = vehicle._flight_rocket(active_stages=(booster, sustainer))
     offset = (
         sustainer_flight.rocket.center_of_dry_mass_position
         - stack_rocket.center_of_dry_mass_position
@@ -1301,7 +1301,7 @@ def test_two_stage_mission_handoff_matches_hand_computed_kinematics_off_vertical
 
     # Independent re-derivation of the handoff formula, same as the
     # vertical-launch test above.
-    stack_rocket = vehicle.flight_rocket(active_stages=(booster, sustainer))
+    stack_rocket = vehicle._flight_rocket(active_stages=(booster, sustainer))
     offset = (
         sustainer_flight.rocket.center_of_dry_mass_position
         - stack_rocket.center_of_dry_mass_position
@@ -1346,7 +1346,7 @@ def test_two_stage_mission_with_hybrid_motor_bottom_stage(
 ):
     # hybrid_motor: thrust 2000-100t, burn_time (0, 10), tank-based mass
     # (not a plain PointMassMotor) - the bottom (never-shifted) stage,
-    # so this exercises flight_rocket()'s mass/inertia composition with
+    # so this exercises the vehicle's mass/inertia composition with
     # a real HybridMotor, not _shift_motor_ignition.
     booster_rocket = Rocket(
         radius=0.15,
@@ -1497,10 +1497,9 @@ def test_stages_must_share_one_coordinate_system_orientation():
         MultiStageRocket(stages=[booster, sustainer])
 
 
-def test_deployable_with_powered_free_rocket(example_plain_env):
-    # A deployable's free_rocket is "a fully built Rocket or
-    # PointMassRocket" per Deployable's own docstring - nothing
-    # restricts it to being unpowered. A kick-stage payload that
+def test_deployable_with_a_powered_rocket(example_plain_env):
+    # A deployable's rocket is "a complete Rocket" per Deployable's own
+    # docstring - nothing restricts it to being unpowered. A kick-stage payload that
     # ignites its own motor after ejecting is a real use case.
     carrier = _pointmass_stage("carrier", 0.1, 10.0, thrust=400)
 
@@ -1733,7 +1732,7 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
     booster, _ = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[Stage("carrier", booster.rocket)])
 
-    def free_rocket():
+    def payload_rocket():
         return Rocket(
             radius=0.05,
             mass=1.0,
@@ -1744,12 +1743,12 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
         )
 
     vehicle._add_deployable(
-        Deployable("p", rocket=free_rocket(), position=1.0, ejection=at_apogee())
+        Deployable("p", rocket=payload_rocket(), position=1.0, ejection=at_apogee())
     )
     vehicle._add_deployable(
         Deployable(
             "carrier+p",
-            rocket=free_rocket(),
+            rocket=payload_rocket(),
             position=0.8,
             ejection=at_altitude(5.0),
             ejection_delta_v=5.0,
@@ -2844,97 +2843,44 @@ def test_events_that_flight_also_marks_look_the_same_in_mission_plots(
         assert np.allclose(drawn / abs(drawn).max(), expected / abs(expected).max())
 
 
-def _flying_alone(stage, drag, radius):
-    """A free_rocket for ``stage``: the same mass, motor and center of mass
-    as its own Rocket, but its own drag, as a stage flying alone has."""
-    rocket = stage.rocket
-    free_rocket = Rocket(
-        radius=radius,
-        mass=rocket.mass,
-        inertia=(
-            rocket.I_11_without_motor,
-            rocket.I_22_without_motor,
-            rocket.I_33_without_motor,
-        ),
-        power_off_drag=drag,
-        power_on_drag=drag,
-        center_of_mass_without_motor=rocket.center_of_mass_without_motor,
-    )
-    free_rocket.add_motor(rocket.motor, rocket.motor_position)
-    return free_rocket
-
-
-def test_stages_fly_alone_as_their_free_rocket(example_plain_env):
-    # While stacked, each stage counts with its own rocket. Once a stage is
-    # the only stage flying, it flies as its free_rocket: the falling booster
-    # with its own drag, the sustainer with its own drag and parachute.
+def test_each_group_flies_with_the_aerodynamics_set_for_it(example_plain_env):
+    # The stack, the falling booster and the sustainer alone each fly with
+    # the drag set for them; the sustainer keeps its own parachute.
     booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
-    booster_alone = _flying_alone(booster, drag=2.0, radius=0.1)
-    sustainer_alone = _flying_alone(sustainer, drag=1.5, radius=0.08)
-    sustainer_alone.add_parachute("main", cd_s=1.0, trigger="apogee")
-    booster = Stage(
-        name="booster",
-        rocket=booster.rocket,
-        separation=booster.separation,
-        free_rocket=booster_alone,
+    sustainer.rocket.add_parachute("main", cd_s=1.0, trigger="apogee")
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.set_aerodynamics(
+        ["booster", "sustainer"], power_off_drag=0.7, power_on_drag=0.7
     )
-    sustainer = Stage(
-        name="sustainer", rocket=sustainer.rocket, free_rocket=sustainer_alone
-    )
+    vehicle.set_aerodynamics("booster", power_off_drag=2.0, power_on_drag=2.0)
+    vehicle.set_aerodynamics("sustainer", power_off_drag=1.5, power_on_drag=1.5)
 
-    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    mission = _mission(vehicle, example_plain_env)
 
     stack, falling_booster = mission.flights["booster"]
     sustainer_flight = mission.flights["sustainer"][-1]
-    assert stack.rocket.power_off_drag(0.3) < 1.0
+    assert stack.rocket.power_off_drag(0.3) == pytest.approx(0.7)
     assert falling_booster.rocket.power_off_drag(0.3) == pytest.approx(2.0)
     assert sustainer_flight.rocket.power_off_drag(0.3) == pytest.approx(1.5)
     assert [p.name for p in sustainer_flight.rocket.parachutes] == ["main"]
 
 
-def test_a_late_igniting_stage_burns_as_its_free_rocket(example_plain_env):
-    # The sustainer coasts until 2.5 s, then burns. Flying alone, it is its
-    # free_rocket, with the motor moved to ignite at 2.5 s like its rocket's.
+def test_a_late_igniting_stage_burns_with_the_aerodynamics_set_for_it(
+    example_plain_env,
+):
+    # The sustainer coasts until 2.5 s, then burns, alone, with the drag set
+    # for it and its motor moved to ignite at 2.5 s.
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
-    sustainer_alone = _flying_alone(sustainer, drag=1.5, radius=0.08)
-    sustainer = Stage(
-        name="sustainer",
-        rocket=sustainer.rocket,
-        ignition=sustainer.ignition,
-        free_rocket=sustainer_alone,
-    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.set_aerodynamics("sustainer", power_off_drag=1.5, power_on_drag=1.5)
 
-    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    mission = _mission(vehicle, example_plain_env)
 
     _, coast, burning = mission.flights["sustainer"]
     assert coast.rocket.power_off_drag(0.3) == pytest.approx(1.5)
     assert burning.rocket.power_off_drag(0.3) == pytest.approx(1.5)
     assert burning.rocket.motor.burn_start_time == pytest.approx(2.5)
-    assert sustainer_alone.motor.burn_start_time == pytest.approx(0.0)
-
-
-def test_mission_rejects_a_free_rocket_changed_after_its_stage_was_built(
-    example_plain_env,
-):
-    # The stage checks its free_rocket when it is built, and the mission
-    # checks it again: here the booster's free_rocket got another motor since.
-    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
-    booster_alone = _flying_alone(booster, drag=2.0, radius=0.1)
-    booster = Stage(
-        name="booster",
-        rocket=booster.rocket,
-        separation=booster.separation,
-        free_rocket=booster_alone,
-    )
-    booster_alone.add_motor(
-        PointMassMotor(
-            thrust_source=10, dry_mass=1.0, propellant_initial_mass=2.0, burn_time=5
-        ),
-        booster.rocket.motor_position,
-    )
-
-    with pytest.raises(ValueError, match="booster.*motor"):
-        _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    assert sustainer.rocket.motor.burn_start_time == pytest.approx(0.0)
 
 
 def test_a_separation_during_tip_off_raises(calisto_robust, example_plain_env):

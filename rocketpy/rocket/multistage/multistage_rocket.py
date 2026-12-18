@@ -2,6 +2,8 @@
 
 from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
+from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
+from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 from rocketpy.rocket.multistage.composition import Part, compose
 from rocketpy.rocket.multistage.deployable import Deployable
 from rocketpy.rocket.multistage.stage import Stage
@@ -16,8 +18,10 @@ class MultiStageRocket:
     one Rocket that Flight can fly: it adds up their masses, centers of
     mass and inertias, keeps the motor of the bottom stage, and places
     every stage's aerodynamic surfaces at their position in the stack. A
-    stage that is the only stage flying flies as its ``free_rocket``, if
-    it has one. Mission uses it to fly each part of the mission.
+    stage flying alone flies as its own Rocket. The aerodynamics of any
+    group can be set with :meth:`set_aerodynamics`, and the Rocket of a
+    group is given by :meth:`configuration`. Mission uses it to fly each
+    part of the mission.
 
     Attributes
     ----------
@@ -25,10 +29,10 @@ class MultiStageRocket:
         The stages, from the bottom of the stack to the top.
     MultiStageRocket.deployables : list of Deployable
         The payloads the vehicle carries, in the order they were added.
-    MultiStageRocket.stack_power_off_drag : optional
-        Drag coefficient of the full stack with the motor off, if given.
-    MultiStageRocket.stack_power_on_drag : optional
-        Drag coefficient of the full stack with the motor on, if given.
+    MultiStageRocket.aerodynamics : dict
+        What :meth:`set_aerodynamics` was given for each group of stages:
+        the group's stage names, bottom first, as a tuple, mapped to a dict
+        of its ``power_off_drag``, ``power_on_drag`` and ``full_body``.
     MultiStageRocket.name : str
         Name of the vehicle.
     MultiStageRocket.plots : _MultiStageRocketPlots
@@ -41,8 +45,6 @@ class MultiStageRocket:
         self,
         stages=None,
         deployables=None,
-        stack_power_off_drag=None,
-        stack_power_on_drag=None,
         name="MultiStageRocket",
     ):
         """Initialize the vehicle from its stages and payloads.
@@ -60,18 +62,6 @@ class MultiStageRocket:
         deployables : list of Deployable, optional
             The payloads the vehicle carries, each aboard the stage it
             names. Default None: no payloads.
-        stack_power_off_drag : int, float, callable, string, array, Function, optional
-            Drag coefficient of the full stack, every stage attached, with
-            the motor off. Takes the same inputs as a Rocket's
-            ``power_off_drag``. Default None: each stage's own drag curve,
-            scaled by its cross-section area relative to the stack's, is
-            added up. Whatever flies on after a separation always uses that
-            sum over its own stages, and a stage flying alone uses the
-            curve of its ``free_rocket``, or of its ``rocket`` if it has
-            none. On a single-stage vehicle, the one stage is the full
-            stack, so this curve replaces its ``free_rocket``'s.
-        stack_power_on_drag : int, float, callable, string, array, Function, optional
-            The same as ``stack_power_off_drag``, with the motor on.
         name : str, optional
             Name of the vehicle. Default "MultiStageRocket".
 
@@ -87,8 +77,7 @@ class MultiStageRocket:
         ]
         self.deployables = []
         _check_stages(self.stages)
-        self.stack_power_off_drag = stack_power_off_drag
-        self.stack_power_on_drag = stack_power_on_drag
+        self.aerodynamics = {}
         self.name = name
         self.plots = _MultiStageRocketPlots(self)
         self.prints = _MultiStageRocketPrints(self)
@@ -178,36 +167,162 @@ class MultiStageRocket:
             + deployable.rocket.center_of_mass(0)
         )
 
-    def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
-        """Return the single-body Rocket for one part of the mission.
+    def set_aerodynamics(
+        self, stage_names, power_off_drag=None, power_on_drag=None, full_body=None
+    ):
+        """Set the aerodynamics of one group of stages that flies together,
+        in place of the ones worked out from its stages.
 
-        A single active stage flies as its ``free_rocket``, if it has one.
-        With no deployables and no axial offset it uses that Rocket (or its
-        own ``rocket``) directly, unless ``unlit`` is set or the stage is
-        the whole vehicle and a stack drag override replaces its drag.
+        A vehicle of N stages flies as 2N-1 groups: each stage with every
+        stage above it, and each stage that separates, alone. A group
+        whose aerodynamics are not set keeps its default: a stage alone
+        flies with the aerodynamics of its own Rocket, and a stack with the
+        surfaces of its stages, each at its place, and the sum of their
+        drag, each stage's weighted by its cross-section area relative to
+        the stack's. That sum leaves out the interference between the
+        stages, such as a booster's open top once the stage above it has
+        separated, which this method can make up for.
 
-        Composes mass, inertia and CoM of the listed stages and
-        deployables (parallel axis theorem), attaches the bottom
-        (first) active stage's motor, and its parachutes when it is the
-        only stage, takes the rail buttons of the lowest active stage that
-        has any, and combines the aerodynamic surfaces and drag curves of
-        every active stage.
+        Parameters
+        ----------
+        stage_names : str or list of str
+            The names of the stages of the group, e.g.
+            ``["booster", "sustainer"]`` for the full stack of a two-stage
+            vehicle, or ``"booster"`` for the booster falling alone.
+        power_off_drag : int, float, callable, string, array, Function, optional
+            Drag coefficient of the group with its motor off, in place of
+            its default. Takes the same inputs as a Rocket's
+            ``power_off_drag``. Default None: the default drag, or none
+            with a ``full_body``.
+        power_on_drag : int, float, callable, string, array, Function, optional
+            The same as ``power_off_drag``, with the motor on.
+        full_body : GenericSurface or list of GenericSurface, optional
+            A model of the whole group, in place of every aerodynamic
+            surface of its stages but their air brakes, and of its drag, as
+            ``Rocket.add_full_body_aerodynamics(..., overwrite=True)`` does
+            for a Rocket: a power-on and power-off pair, each with its own
+            ``active_during``, is given as a list. It acts at the group's
+            center of dry mass. Build it with the cross-section area and
+            diameter of the group's widest stage as its reference area and
+            length. A ``power_off_drag`` or ``power_on_drag`` given with it
+            is added as the group's drag. Default None: the surfaces of the
+            group's stages.
 
-        The bottom stage contributes its structure-only mass/inertia
-        (its motor becomes the composed Rocket's own motor). Every
-        other active stage is riding along inert - not yet ignited -
-        so it contributes its *full* current mass/inertia/CoM (structure
-        + motor + full propellant, evaluated at that stage's own t=0)
-        as fixed cargo.
+        Returns
+        -------
+        None
 
-        Every position of a stage is shifted by the stage's ``position``,
-        so the composed Rocket is in the vehicle's coordinate system.
+        Notes
+        -----
+        Setting the aerodynamics of a group again replaces what was set
+        for it before. The stages' own Rockets are left as they are.
+        """
+        group = self._group(stage_names)
+        names = [stage.name for stage in group]
+        if power_off_drag is None and power_on_drag is None and full_body is None:
+            raise ValueError(
+                f"set_aerodynamics for stages {names}: give a power_off_drag, "
+                "power_on_drag or full_body to set."
+            )
+        for argument, drag in (
+            ("power_off_drag", power_off_drag),
+            ("power_on_drag", power_on_drag),
+        ):
+            if drag is not None:
+                # Read it now, so that a bad input is reported here
+                AeroCoefficient(
+                    drag,
+                    name=f"{argument} of stages {names}",
+                    extrapolation="constant",
+                    single_var="mach",
+                )
+        if full_body is not None:
+            surfaces = (
+                list(full_body) if isinstance(full_body, (list, tuple)) else [full_body]
+            )
+            if not surfaces or not all(
+                isinstance(surface, GenericSurface) for surface in surfaces
+            ):
+                raise TypeError(
+                    f"set_aerodynamics for stages {names}: full_body must be a "
+                    "GenericSurface or a list of GenericSurface, got "
+                    f"{full_body!r}."
+                )
+        self.aerodynamics[tuple(names)] = {
+            "power_off_drag": power_off_drag,
+            "power_on_drag": power_on_drag,
+            "full_body": full_body,
+        }
+
+    def configuration(self, *stage_names):
+        """The Rocket that a group of stages flies as, e.g. to draw it or to
+        plot its stability.
+
+        It is the Rocket that Mission flies for the group from the moment
+        it starts flying: with the motor of its bottom stage, the payloads
+        its stages carry aboard and the aerodynamics set for it with
+        :meth:`set_aerodynamics`. A stage alone, with nothing aboard and
+        nothing set, is its own Rocket. A group of several stages is a new
+        Rocket, in the coordinate system of its bottom stage.
+
+        Parameters
+        ----------
+        *stage_names : str
+            The names of the stages of the group, e.g.
+            ``vehicle.configuration("booster", "sustainer")``. A list of
+            names is also accepted.
+
+        Returns
+        -------
+        Rocket
+        """
+        if len(stage_names) == 1 and isinstance(stage_names[0], (list, tuple)):
+            stage_names = stage_names[0]
+        group = self._group(stage_names)
+        aboard = tuple(
+            deployable for deployable in self.deployables if deployable.stage in group
+        )
+        return self._flight_rocket(group, aboard)
+
+    def _group(self, stage_names):
+        """The stages ``stage_names`` names, bottom first, if they are a
+        group that flies: one stage, or a stage with every stage above it.
+        """
+        if isinstance(stage_names, str):
+            stage_names = [stage_names]
+        stage_names = list(stage_names)
+        if not stage_names:
+            raise ValueError("A group of stages needs at least one stage.")
+        known = [stage.name for stage in self.stages]
+        for name in stage_names:
+            if name not in known:
+                raise ValueError(
+                    f"No stage named {name!r} in this MultiStageRocket; its "
+                    f"stages are {known}."
+                )
+        repeated = sorted({name for name in stage_names if stage_names.count(name) > 1})
+        if repeated:
+            raise ValueError(
+                f"Stages {repeated} appear more than once in the group {stage_names}."
+            )
+        indices = sorted(known.index(name) for name in stage_names)
+        if len(indices) > 1 and indices != list(range(indices[0], len(known))):
+            raise ValueError(
+                f"Stages {stage_names} never fly together: a group that flies is "
+                "one stage alone, or a stage with every stage above it."
+            )
+        return tuple(self.stages[index] for index in indices)
+
+    def _flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
+        """The Rocket Mission flies for one part of the mission: the group
+        ``active_stages``, bottom first, with ``carried_deployables`` aboard
+        and the aerodynamics set for the group.
 
         Parameters
         ----------
         active_stages : tuple of Stage
-            Stages still attached, bottom to top. active_stages[0] is
-            the currently firing stage.
+            Stages still attached, bottom to top. ``active_stages[0]`` is
+            the one that fires.
         carried_deployables : tuple of Deployable
             Deployables still aboard.
         unlit : bool, optional
@@ -220,30 +335,31 @@ class MultiStageRocket:
         -------
         Rocket
         """
-        if len(active_stages) == 1:
-            # The only stage flying flies as its free_rocket, if it has one
-            active_stages = (active_stages[0]._flying_alone(),)
-        return self._compose(active_stages, carried_deployables, unlit)
+        aerodynamics = self.aerodynamics.get(
+            tuple(stage.name for stage in active_stages)
+        )
+        return self._compose(active_stages, carried_deployables, unlit, aerodynamics)
 
-    def _compose(self, active_stages, carried_deployables=(), unlit=False):
-        """The Rocket of :meth:`flight_rocket`, built from each stage's
-        ``rocket`` as given, with no stage swapped for its ``free_rocket``,
-        in the coordinate system of the bottom stage.
+    def _compose(
+        self, active_stages, carried_deployables=(), unlit=False, aerodynamics=None
+    ):
+        """The Rocket of a group, built from its stages' own Rockets, in the
+        coordinate system of its bottom stage, with ``aerodynamics``, as
+        :meth:`set_aerodynamics` stores it, in place of the default ones.
 
         A lone stage that fires with its own motor, with nothing aboard and
-        nothing replacing its drag, flies as its own Rocket. Every other
-        group flies as a new Rocket built from its stages' parts (see
+        nothing replacing its aerodynamics, flies as its own Rocket. Every
+        other group flies as a new Rocket built from its stages' parts (see
         :mod:`rocketpy.rocket.multistage.composition`).
         """
         bottom = active_stages[0]
         lone = len(active_stages) == 1
-        overrides = self._drag_overrides(active_stages)
         if (
             lone
             and not carried_deployables
             and not unlit
             and bottom._shifted_motor is None
-            and overrides == (None, None)
+            and aerodynamics is None
         ):
             return bottom.rocket
         frame = bottom.position
@@ -262,23 +378,7 @@ class MultiStageRocket:
             )
             for deployable in carried_deployables
         ]
-        power_off_drag, power_on_drag = overrides
-        return compose(
-            parts,
-            payloads,
-            lone=lone,
-            power_off_drag=power_off_drag,
-            power_on_drag=power_on_drag,
-        )
-
-    def _drag_overrides(self, active_stages):
-        """(power_off_drag, power_on_drag) replacing the drag of
-        ``active_stages``, each None when it is not replaced. The stack drag
-        overrides describe the full stack, not what is left of it after a
-        separation."""
-        if len(active_stages) != len(self.stages):
-            return None, None
-        return self.stack_power_off_drag, self.stack_power_on_drag
+        return compose(parts, payloads, lone=lone, **(aerodynamics or {}))
 
     def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draws the stacked vehicle in a matplotlib figure: every stage's
