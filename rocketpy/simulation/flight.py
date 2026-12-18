@@ -1924,7 +1924,14 @@ class Flight:
             rho,
             dynamic_viscosity,
         )
-        drag_coeff = self.rocket.power_on_drag_7d(alpha, beta, mach, reynolds, 0, 0, 0)
+        if self.rocket.motor.burn_start_time <= t < self.rocket.motor.burn_out_time:
+            drag_coeff = self.rocket.power_on_drag_7d(
+                alpha, beta, mach, reynolds, 0, 0, 0
+            )
+        else:
+            drag_coeff = self.rocket.power_off_drag_7d(
+                alpha, beta, mach, reynolds, 0, 0, 0
+            )
 
         # Calculate Forces
         pressure = self.env.pressure.get_value_opt(z)
@@ -2199,7 +2206,7 @@ class Flight:
             rho,
             dynamic_viscosity,
         )
-        if t < self.rocket.motor.burn_out_time:
+        if self.rocket.motor.burn_start_time <= t < self.rocket.motor.burn_out_time:
             drag_coeff = self.rocket.power_on_drag_7d(
                 alpha,
                 beta,
@@ -2475,7 +2482,7 @@ class Flight:
         )
 
         # Drag computation
-        if t < self.rocket.motor.burn_out_time:
+        if self.rocket.motor.burn_start_time <= t < self.rocket.motor.burn_out_time:
             cd = self.rocket.power_on_drag_7d(
                 alpha, beta, mach, reynolds, omega1, omega2, omega3
             )
@@ -2729,6 +2736,10 @@ class Flight:
                 + self.rocket.motor.pressure_thrust(pressure),
                 0,
             )
+        else:
+            net_thrust = 0
+
+        if self.rocket.motor.burn_start_time <= t < self.rocket.motor.burn_out_time:
             drag_coeff = self.rocket.power_on_drag_7d(
                 alpha,
                 beta,
@@ -2739,7 +2750,6 @@ class Flight:
                 omega3,
             )
         else:
-            net_thrust = 0
             drag_coeff = self.rocket.power_off_drag_7d(
                 alpha,
                 beta,
