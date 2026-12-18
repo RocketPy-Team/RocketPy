@@ -137,6 +137,11 @@ class Stage:
                 f"got {ignition!r}. For a delay after the separation below, "
                 "use ignition_delay."
             )
+        if not isinstance(ignition_delay, Real) or not math.isfinite(ignition_delay):
+            raise ValueError(
+                f"Stage '{name}': ignition_delay must be a finite number, got "
+                f"{ignition_delay!r}."
+            )
         if ignition is not None and ignition_delay != 0:
             raise ValueError(
                 f"Stage '{name}': give either an ignition Event or an "

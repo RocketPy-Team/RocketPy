@@ -1324,7 +1324,7 @@ def test_two_stage_mission_handoff_matches_hand_computed_kinematics_off_vertical
     assert handoff_state[11:14] == pytest.approx([w1, w2, w3])
 
 
-def _pointmass_stage(name, radius, mass, thrust, position=0.0, **stage_kwargs):
+def _point_mass_motor_stage(name, radius, mass, thrust, position=0.0, **stage_kwargs):
     rocket = Rocket(
         radius=radius,
         mass=mass,
@@ -1365,7 +1365,7 @@ def test_two_stage_mission_with_hybrid_motor_bottom_stage(
         name="booster", rocket=booster_rocket, separation=after_burnout(2.0)
     )
 
-    sustainer = _pointmass_stage("sustainer", 0.08, 3.0, thrust=100)
+    sustainer = _point_mass_motor_stage("sustainer", 0.08, 3.0, thrust=100)
 
     vehicle = MultiStageRocket(stages=[booster, sustainer])
     mission = Mission(
@@ -1395,7 +1395,7 @@ def test_two_stage_mission_with_liquid_motor_sustainer(liquid_motor, example_pla
     # shifted via _shift_motor_ignition), this checks that shifting
     # correctly re-anchors both the non-zero-start burn window AND the
     # tank-based mass/inertia Functions, not just simple ones.
-    booster = _pointmass_stage(
+    booster = _point_mass_motor_stage(
         "booster",
         0.2,
         10.0,
@@ -1445,7 +1445,7 @@ def test_two_stage_mission_with_generic_motor_sustainer(
     # first 2s of the motor's own local clock. Mirrors the liquid-motor
     # test but for GenericMotor specifically (a different Motor
     # subclass with its own Function wiring).
-    booster = _pointmass_stage(
+    booster = _point_mass_motor_stage(
         "booster", 0.2, 8.0, thrust=1500, separation=after_burnout(1.0)
     )
 
@@ -1505,7 +1505,7 @@ def test_deployable_with_a_powered_rocket(example_plain_env):
     # A deployable's rocket is "a complete Rocket" per Deployable's own
     # docstring - nothing restricts it to being unpowered. A kick-stage payload that
     # ignites its own motor after ejecting is a real use case.
-    carrier = _pointmass_stage("carrier", 0.1, 10.0, thrust=400)
+    carrier = _point_mass_motor_stage("carrier", 0.1, 10.0, thrust=400)
 
     kick_rocket = Rocket(
         radius=0.03,
@@ -2189,7 +2189,7 @@ def test_a_deployable_that_is_never_released_rides_to_the_ground(
 ):
     # A deployable with no ejection stays aboard as carried mass; a point
     # mass is enough to describe it.
-    carrier = _pointmass_stage("carrier", 0.1, 10.0, thrust=400)
+    carrier = _point_mass_motor_stage("carrier", 0.1, 10.0, thrust=400)
     ballast = PointMassRocket(
         radius=0.02,
         mass=1.5,
@@ -2912,7 +2912,7 @@ def test_a_separation_during_tip_off_raises(calisto_robust, example_plain_env):
 
 @pytest.mark.parametrize("residual_vz", [3e-7, 4.2e-4])
 def test_an_apogee_handed_on_at_an_ejection_is_listed_once(
-    example_plain_env, monkeypatch, residual_vz
+    example_plain_env, monkeypatch, capsys, residual_vz
 ):
     # At an ejection at apogee, the root-found apogee row's vz is zero only to
     # within a residual of either sign. With a residual above zero, the
@@ -2933,6 +2933,11 @@ def test_an_apogee_handed_on_at_an_ejection_is_listed_once(
 
     apogees = [name for _, name in mission.timeline if name.startswith("apogee:")]
     assert apogees == ["apogee:carrier+payload"]
+    mission.prints.flights()
+    lines = capsys.readouterr().out.splitlines()
+    assert next(line for line in lines if line.startswith("carrier:")).endswith(
+        "no apogee"
+    )
 
 
 def test_an_apogee_after_an_ejection_push_at_apogee_is_listed(example_plain_env):
@@ -2944,6 +2949,110 @@ def test_an_apogee_after_an_ejection_push_at_apogee_is_listed(example_plain_env)
 
     apogees = [name for _, name in mission.timeline if name.startswith("apogee:")]
     assert apogees == ["apogee:carrier+payload", "apogee:payload"]
+
+
+def _generic_motor():
+    return GenericMotor(
+        thrust_source=300,
+        burn_time=1.0,
+        chamber_radius=0.03,
+        chamber_height=0.3,
+        chamber_position=0.15,
+        propellant_initial_mass=0.5,
+        nozzle_radius=0.02,
+        dry_mass=0.3,
+        center_of_dry_mass_position=0.15,
+        dry_inertia=(0.01, 0.01, 0.001),
+    )
+
+
+def _point_mass_rocket(mass, motor=True):
+    rocket = PointMassRocket(
+        radius=0.05,
+        mass=mass,
+        center_of_mass_without_motor=0.0,
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        weathercock_coeff=0.5,
+    )
+    if motor:
+        rocket.add_motor(_generic_motor(), position=0.0)
+    return rocket
+
+
+def test_a_motor_shifted_before_any_of_its_values_is_read_is_the_same_motor():
+    # A GenericMotor works out its center of mass and inertias when first read.
+    # On a copy with only some of them shifted, that would mix shifted and
+    # unshifted values.
+    shifted = Mission._motor_igniting_at(_generic_motor(), 5.0)
+    motor = _generic_motor()
+
+    for name in ("center_of_mass", "I_11", "propellant_I_11", "total_mass"):
+        assert getattr(shifted, name)(5.5) == pytest.approx(getattr(motor, name)(0.5))
+
+
+def test_point_mass_rockets_fly_as_point_masses_in_every_configuration(
+    example_plain_env,
+):
+    carrier = Stage("carrier", _point_mass_rocket(3.0))
+    kick = Deployable("kick", _point_mass_rocket(0.5), 0.5, ejection=at_time(2.0))
+    vehicle = MultiStageRocket([carrier], deployables=[kick])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Flight's 3DOF notice
+        mission = Mission(vehicle, example_plain_env, rail_length=2, max_time=40)
+
+    for flight in mission.flights:
+        assert isinstance(flight.rocket, PointMassRocket), flight.name
+        assert flight.rocket.weathercock_coeff == 0.5
+    names = [name for _, name in mission.timeline]
+    assert {"ignition:kick", "burnout:kick", "impact:carrier", "impact:kick"} <= set(
+        names
+    )
+
+
+@pytest.mark.parametrize("ignition_delay", [0.0, 0.5])
+def test_point_mass_stages_fly_as_point_masses_stacked_and_apart(
+    example_plain_env, ignition_delay
+):
+    booster = Stage("booster", _point_mass_rocket(3.0), separation=after_burnout(0.2))
+    upper = Stage(
+        "upper", _point_mass_rocket(1.0), position=0.6, ignition_delay=ignition_delay
+    )
+    vehicle = MultiStageRocket([booster, upper])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # Flight's 3DOF notice
+        mission = Mission(vehicle, example_plain_env, rail_length=2, max_time=60)
+
+    assert all(isinstance(flight.rocket, PointMassRocket) for flight in mission.flights)
+    times = {name: time for time, name in mission.timeline}
+    assert times["ignition:upper"] == pytest.approx(1.2 + ignition_delay)
+    assert {"impact:booster", "impact:upper"} <= set(times)
+
+
+def test_a_stage_without_a_motor_ignited_by_an_event_has_no_ignition(
+    example_plain_env,
+):
+    upper_rocket = Rocket(
+        radius=0.08,
+        mass=2.0,
+        inertia=(0.2, 0.2, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+    booster = _point_mass_motor_stage(
+        "booster", 0.1, 5.0, thrust=600, separation=after_burnout(0.5)
+    )
+    upper = Stage("upper", upper_rocket, position=1.0, ignition=at_time(3.0))
+    vehicle = MultiStageRocket([booster, upper])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    names = [name for _, name in mission.timeline]
+    assert "separation:booster" in names
+    assert "ignition:upper" not in names
 
 
 def test_a_first_stage_without_a_motor_has_no_ignition(example_plain_env):

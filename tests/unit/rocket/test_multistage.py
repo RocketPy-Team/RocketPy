@@ -14,7 +14,7 @@ from rocketpy import (
     SolidMotor,
     ThrustEffector,
 )
-from rocketpy.rocket.multistage.composition import PART_RULES
+from rocketpy.rocket.multistage.composition import PART_RULES, POINT_MASS_RULES
 from rocketpy.sensors import Barometer
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
@@ -24,6 +24,7 @@ from rocketpy.rocket.multistage import (
     Stage,
     at_time,
 )
+from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
 
 
@@ -713,11 +714,14 @@ def test_draw_renders_every_active_stages_own_motor(calisto):
     assert grains_positions == pytest.approx(sorted([booster_grains, sustainer_grains]))
 
 
-def test_stage_rejects_a_negative_ignition_delay():
+@pytest.mark.parametrize("ignition_delay", [-0.5, float("nan"), float("inf"), "1"])
+def test_stage_rejects_an_ignition_delay_that_is_negative_or_no_number(
+    ignition_delay,
+):
     booster, _ = _two_stage_vehicle()
 
     with pytest.raises(ValueError, match="ignition_delay"):
-        Stage(name="sustainer", rocket=booster.rocket, ignition_delay=-0.5)
+        Stage(name="sustainer", rocket=booster.rocket, ignition_delay=ignition_delay)
 
 
 def test_stage_rejects_a_rocket_that_is_not_one():
@@ -1280,6 +1284,18 @@ def test_every_part_of_a_rocket_has_a_composition_rule():
         rocket = _rocket_with_every_part()
 
     assert set(vars(rocket)) == set(PART_RULES)
+
+
+def test_every_part_of_a_point_mass_rocket_has_a_composition_rule():
+    rocket = PointMassRocket(
+        radius=0.05,
+        mass=1.0,
+        center_of_mass_without_motor=0.0,
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+    )
+
+    assert set(vars(rocket)) - set(PART_RULES) == set(POINT_MASS_RULES)
 
 
 def test_a_stage_with_a_payload_aboard_keeps_every_part_of_its_rocket():

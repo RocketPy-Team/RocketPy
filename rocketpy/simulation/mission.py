@@ -237,8 +237,7 @@ class Mission:
         first_stage = self.vehicle.stages[0]
         self._warn_about_inexact_events()
 
-        if not isinstance(first_stage.rocket.motor, EmptyMotor):
-            self._record_motor_event(first_stage, "ignition", 0.0)
+        self._record_motor_event(first_stage, "ignition", 0.0)
         self.timeline.append((0.0, "liftoff"))
         self._walk(
             tuple(self.vehicle.stages),
@@ -822,9 +821,7 @@ class Mission:
         # always strictly after this flight's own start; testing that,
         # rather than the sign of the final vz, does not depend on which
         # side of zero the root-found apogee row lands.
-        if flight.apogee_time > flight.solution[0][0] and not self._apogee_handed_on(
-            flight
-        ):
+        if self._reached_own_apogee(flight):
             self.timeline.append((flight.apogee_time, f"apogee:{flight.name}"))
         if len(flight.impact_state) > 1:
             for body in bodies:
@@ -840,6 +837,13 @@ class Mission:
             ):
                 if flight.solution[0][0] <= time <= flight.t_final:
                     self._record_motor_event(stage, kind, time)
+
+    def _reached_own_apogee(self, flight):
+        """Whether ``flight`` reached an apogee of its own: one after its
+        start that is not its parent's, handed on to it."""
+        return flight.apogee_time > flight.solution[0][0] and not (
+            self._apogee_handed_on(flight)
+        )
 
     def _apogee_handed_on(self, flight):
         """Whether the apogee ``flight`` found is the one its parent already
@@ -860,6 +864,10 @@ class Mission:
         )
 
     def _record_motor_event(self, body, kind, time):
+        """List ``body``'s ignition or burnout once, and never for a body
+        without a motor, whatever made it "ignite"."""
+        if isinstance(body.rocket.motor, EmptyMotor):
+            return
         name = f"{kind}:{body.name}"
         if name not in self._recorded_motor_events:
             self._recorded_motor_events.add(name)
@@ -997,8 +1005,14 @@ class Mission:
     def _motor_igniting_at(motor, ignition_time):
         """A copy of ``motor`` time-shifted so it ignites at
         ``ignition_time`` (absolute mission time) instead of its own local
-        t=0. ``motor`` itself is left unchanged."""
-        motor = deepcopy(motor)
+        t=0. ``motor`` itself is left unchanged, but for the values it
+        works out when first read, which are read here.
+
+        Each value is read from ``motor``, not from the copy: a motor that
+        works one value out from others when first read would otherwise
+        work it out on the copy from values already shifted.
+        """
+        shifted = deepcopy(motor)
         for attr_name in _MOTOR_TIME_FUNCTIONS:
             if attr_name == "vacuum_thrust" and attr_name not in vars(motor):
                 # Not computed yet: built from the shifted thrust when first
@@ -1007,15 +1021,15 @@ class Mission:
                 continue
             original = getattr(motor, attr_name)
             setattr(
-                motor, attr_name, Function(Mission._shifted(original, ignition_time))
+                shifted, attr_name, Function(Mission._shifted(original, ignition_time))
             )
-        motor.burn_time = (
+        shifted.burn_time = (
             motor.burn_time[0] + ignition_time,
             motor.burn_time[1] + ignition_time,
         )
-        motor.burn_start_time += ignition_time
-        motor.burn_out_time += ignition_time
-        return motor
+        shifted.burn_start_time = motor.burn_start_time + ignition_time
+        shifted.burn_out_time = motor.burn_out_time + ignition_time
+        return shifted
 
     @staticmethod
     def _shifted(function, offset):

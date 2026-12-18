@@ -123,6 +123,20 @@ PART_RULES = {
     ),
 }
 
+# The attributes a PointMassRocket keeps on top of a Rocket's. A group flies
+# as a PointMassRocket when each of its stages is one.
+POINT_MASS_RULES = {
+    "weathercock_coeff": "given: the bottom stage's",
+    **dict.fromkeys(
+        (
+            "_center_of_mass_without_motor_pointmass",
+            "_center_of_dry_mass_position",
+            "_center_of_mass",
+        ),
+        "derived",
+    ),
+}
+
 
 class Part:
     """A stage or a payload as it sits in a group: its Rocket, where the
@@ -173,21 +187,35 @@ def compose(
 
     Returns
     -------
-    Rocket
+    Rocket or PointMassRocket
+        A PointMassRocket when every stage of the group is one, so that the
+        group flies in 3DOF as its stages do alone. Its payloads count by
+        their mass only, whatever their kind.
     """
     bottom = parts[0]
     radius = max(part.rocket.radius for part in parts)
     mass, center_of_mass, inertia = _mass_properties(parts, payloads)
-    rocket = Rocket(
-        radius=radius,
-        mass=mass,
-        inertia=inertia,
-        power_off_drag=0,
-        power_on_drag=0,
-        center_of_mass_without_motor=center_of_mass,
-        coordinate_system_orientation=bottom.rocket.coordinate_system_orientation,
-        length=bottom.rocket._length if lone else None,
-    )
+    if all(isinstance(part.rocket, PointMassRocket) for part in parts):
+        rocket = PointMassRocket(
+            radius=radius,
+            mass=mass,
+            center_of_mass_without_motor=center_of_mass,
+            power_off_drag=0,
+            power_on_drag=0,
+            weathercock_coeff=bottom.rocket.weathercock_coeff,
+        )
+        rocket._length = bottom.rocket._length if lone else None
+    else:
+        rocket = Rocket(
+            radius=radius,
+            mass=mass,
+            inertia=inertia,
+            power_off_drag=0,
+            power_on_drag=0,
+            center_of_mass_without_motor=center_of_mass,
+            coordinate_system_orientation=bottom.rocket.coordinate_system_orientation,
+            length=bottom.rocket._length if lone else None,
+        )
     for which, given in (("power_off", power_off_drag), ("power_on", power_on_drag)):
         if given is not None:
             setattr(rocket, f"{which}_drag", given)

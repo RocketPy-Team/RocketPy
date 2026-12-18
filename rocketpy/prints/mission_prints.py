@@ -49,7 +49,7 @@ class _MissionPrints:
     def flights(self):
         """Prints one line per flight of the mission, in the order they were
         simulated: its name, start and end times, and apogee above ground
-        level, if it reached one.
+        level, if it reached one of its own, as in the timeline.
 
         Returns
         -------
@@ -59,7 +59,7 @@ class _MissionPrints:
         elevation = self.mission.environment.elevation
         for flight in self.mission.flights:
             start_time = flight.solution[0][0]
-            if flight.apogee_time > start_time:
+            if self.mission._reached_own_apogee(flight):
                 apogee = f"apogee {flight.apogee - elevation:.3f} m (AGL)"
             else:
                 apogee = "no apogee"
