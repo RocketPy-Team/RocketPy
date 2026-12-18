@@ -885,6 +885,56 @@ def test_draw_shows_every_stage_and_its_motor(count):
     )
 
 
+def _drawing(vehicle):
+    """Every point drawn by ``vehicle.draw()``: line vertices, scatter
+    offsets and text anchors, rounded."""
+    plt.close("all")
+    vehicle.draw(filename=None)
+    ax = plt.gca()
+    points = [
+        (round(x, 9), round(y, 9))
+        for line in ax.lines
+        for x, y in zip(line.get_xdata(), line.get_ydata())
+    ]
+    points += [
+        (round(x, 9), round(y, 9))
+        for collection in ax.collections
+        for x, y in collection.get_offsets()
+    ]
+    points += [(text.get_text(), round(text.get_position()[0], 9)) for text in ax.texts]
+    plt.close("all")
+    return points
+
+
+def test_draw_is_the_same_wherever_the_vehicle_s_origin_is():
+    # Moving every stage by the same amount moves the vehicle's origin, not
+    # the vehicle: the drawing, in the bottom stage's coordinate system,
+    # stays the same.
+    def vehicle(origin):
+        stages = [
+            Stage(
+                f"stage{index}",
+                _stage_rocket(
+                    0.09 - index * 0.01,
+                    0.6,
+                    fins=True,
+                    nose=index == 2,
+                    motor=_small_solid_motor(
+                        0.09 - index * 0.01,
+                        thrust=200,
+                        grains_center_of_mass_position=0.05,
+                    ),
+                ),
+                position=origin + index * 0.65,
+            )
+            for index in range(3)
+        ]
+        payload = _payload("payload", position=0.3, stage="stage2")
+        return MultiStageRocket(stages=stages, deployables=[payload])
+
+    assert _drawing(vehicle(1.0)) == _drawing(vehicle(0.0))
+
+
 def test_draw_renders_a_hybrid_motor_on_an_upper_stage(hybrid_motor):
     booster = Stage("booster", _stage_rocket(0.15, 1.0, fins=True))
     sustainer = Stage(

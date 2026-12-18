@@ -51,7 +51,8 @@ class _MultiStageRocketPlots:
         """Draw the stacked vehicle: the aerodynamic surfaces and motor of
         every stage's ``rocket``, with each stage's span and each
         deployable's position marked and labeled on top of the rocket's
-        silhouette. At least one stage must have an aerodynamic surface.
+        silhouette, in the coordinate system of the bottom stage. At least
+        one stage must have an aerodynamic surface.
 
         Parameters
         ----------
@@ -112,9 +113,18 @@ class _MultiStageRocketPlots:
         else:
             planes = ["xz", "yz"]
 
+        # The stack is drawn in its bottom stage's coordinate system, and so
+        # is everything drawn over it
+        frame = vehicle.stages[0].position
         stage_spans, deployable_positions = self._stage_and_deployable_positions(
             vehicle.stages, vehicle.deployables
         )
+        stage_spans = [
+            (name, bottom - frame, top - frame) for name, bottom, top in stage_spans
+        ]
+        deployable_positions = [
+            (name, position - frame) for name, position in deployable_positions
+        ]
         for draw_plane in planes:
             _, ax = plt.subplots(figsize=(8, 6), facecolor=vis_args["background"])
             stack.plots._draw_on_plane(ax, vis_args, draw_plane)
@@ -172,7 +182,8 @@ class _MultiStageRocketPlots:
 
     def _draw_other_stages_motors(self, ax, vis_args):
         """Draw every stage past the bottom (currently-firing) one's own
-        motor onto ``ax``, at its own stacking-offset-adjusted position.
+        motor onto ``ax``, at its place in the bottom stage's coordinate
+        system.
 
         The composed stack can only carry ONE motor: a
         Rocket carries a single active motor, so
@@ -190,7 +201,7 @@ class _MultiStageRocketPlots:
         if not upper_stages:
             return
         for stage in upper_stages:
-            offset = self.vehicle._stack_position_of(stage)
+            offset = stage.position - self.vehicle.stages[0].position
             shifted_rocket = deepcopy(stage.rocket)
             shifted_rocket.motor_position += offset
             shifted_rocket.plots.draw_motor(ax, vis_args)

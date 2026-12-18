@@ -143,11 +143,6 @@ class MultiStageRocket:
                 return index
         raise ValueError(f"Stage {stage.name!r} is not part of this MultiStageRocket.")
 
-    def _stack_position_of(self, stage):
-        """Position of ``stage``'s own origin in the vehicle's coordinate
-        system: its ``position``."""
-        return stage.position
-
     @staticmethod
     def _deployable_offset(deployable):
         """Position, in the vehicle's coordinate system, of the origin of the
@@ -381,8 +376,9 @@ class MultiStageRocket:
     def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draws the stacked vehicle in a matplotlib figure: every stage's
         aerodynamic surfaces and motor, with each stage's span and each
-        deployable's position marked and labeled. At least one stage must
-        have an aerodynamic surface.
+        deployable's position marked and labeled, in the coordinate system
+        of the bottom stage. At least one stage must have an aerodynamic
+        surface.
 
         Parameters
         ----------
