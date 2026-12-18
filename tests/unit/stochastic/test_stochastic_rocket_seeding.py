@@ -9,13 +9,13 @@ import inspect
 import numpy as np
 
 from rocketpy.rocket.components import Components
-from rocketpy.tools import _seed_sequence_from
 from rocketpy.stochastic import (
     StochasticAirBrakes,
     StochasticParachute,
     StochasticRocket,
 )
 from rocketpy.stochastic.stochastic_model import StochasticModel
+from rocketpy.tools import _seed_sequence_from
 
 # Captured before any patching, so wrapping it twice in one test does not stack.
 _REAL_SET_STOCHASTIC = StochasticModel._set_stochastic

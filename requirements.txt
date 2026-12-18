@@ -7,3 +7,4 @@ pytz
 platformdirs  # system cache folder of Environment.set_atmospheric_model(cache=True)
 simplekml
 dill
+pywmm>=1.1.1

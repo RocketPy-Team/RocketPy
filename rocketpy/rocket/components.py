@@ -7,7 +7,7 @@ class Components:
     is an object that is added to the rocket at a specific position relative to
     the rocket's coordinate system origin. Components can be added to the rocket
     using the 'add' methods. This class is currently used specifically for
-    holding aerodynamic surfaces.
+    holding aerodynamic surfaces, plates, and wires.
 
     Attributes
     ----------
@@ -87,6 +87,29 @@ class Components:
         """
         component_type_list = [
             c.component
+            for c in self._components
+            if isinstance(c.component, component_type)
+        ]
+        return component_type_list
+
+    def get_position_by_type(self, component_type):
+        """Search the list of components and return a list with all the
+        components and their position as a tuple for the given type.
+
+        Parameters
+        ----------
+        component_type : type
+            The type of component to be returned.
+
+        Returns
+        --------
+        list[tuple]
+            A list of components and corresponding positions
+            matching the specified type.
+
+        """
+        component_type_list = [
+            (c.component, c.position)
             for c in self._components
             if isinstance(c.component, component_type)
         ]

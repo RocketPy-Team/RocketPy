@@ -13,10 +13,10 @@ import pytest
 
 from rocketpy.simulation import MonteCarlo
 from rocketpy.simulation import monte_carlo as mc_module
-from rocketpy.stochastic import StochasticFlight
 from rocketpy.simulation.monte_carlo import (
     _refuse_logs_this_run_cannot_write,
 )
+from rocketpy.stochastic import StochasticFlight
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 

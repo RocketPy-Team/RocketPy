@@ -36,6 +36,9 @@ Attention: The newest changes should be on top -->
 
 ### Added
 
+- ENH: Creation of the magnetometer sensor [#1190](https://github.com/RocketPy-Team/RocketPy/pull/1190)
+  Adds the `Magnetometer` sensor, which models Earth's geomagnetic field with the World Magnetic Model (via the new `pywmm` dependency) and the magnetic distortions a rocket imposes on it: hard iron as a constant offset, soft iron through the new `Plate` class, and power interference through the new `Wire` class. `Rocket.add_plate`, `Rocket.add_wire` and `Rocket.general_radius` are added to support them, together with plots and prints for both new classes.
+
 ### Changed
 
 ### Fixed
