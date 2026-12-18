@@ -2735,7 +2735,10 @@ def test_a_time_shifted_motor_does_not_warn_about_reference_pressure(
 
 @pytest.mark.parametrize(
     "event_kwargs",
-    [{"sampling_rate": 10}, {"enabled": False, "enable_on": lambda context: context.state.vz < -0.5}],
+    [
+        {"sampling_rate": 10},
+        {"enabled": False, "enable_on": lambda context: context.state.vz < -0.5},
+    ],
     ids=["sampled", "enabled_later"],
 )
 def test_an_apogee_event_checked_only_at_times_still_fires(
