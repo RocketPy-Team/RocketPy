@@ -1,6 +1,7 @@
 """One stage of a multistage rocket."""
 
 import math
+from numbers import Real
 
 from rocketpy.rocket.multistage.separable_body import SeparableBody
 from rocketpy.rocket.rocket import Rocket
@@ -19,6 +20,9 @@ class Stage(SeparableBody):
         by it.
     Stage.rocket : Rocket
         The stage as part of the stack.
+    Stage.position : float
+        Position of the origin of the stage's own coordinate system in the
+        vehicle's, in meters.
     Stage.free_rocket : Rocket or None
         The stage flying alone, if it flies differently from ``rocket``
         then.
@@ -33,19 +37,17 @@ class Stage(SeparableBody):
     Stage.ignition_delay : float
         Seconds between the separation of the stage below and this
         stage's ignition, when ``ignition`` is None.
-    Stage.length : float or None
-        Length of the stage, in meters, if given.
     """
 
     def __init__(
         self,
         name,
         rocket,
+        position=0.0,
         separation=None,
         separation_delta_v=0.0,
         ignition=None,
         ignition_delay=0.0,
-        length=None,
         free_rocket=None,
     ):
         """Initialize a stage from the Rocket that describes it.
@@ -63,6 +65,17 @@ class Stage(SeparableBody):
             stage's surfaces and drag. Its parachutes can only open once
             the stage flies alone. Without a ``free_rocket``, the stage also
             flies alone as this Rocket.
+        position : int, float, optional
+            Where the origin of the stage's own coordinate system sits along
+            the vehicle, in meters, in the coordinate system of the vehicle:
+            the same kind of number ``Rocket.add_motor`` or
+            ``Rocket.add_nose`` take. Every stage must use the same
+            ``coordinate_system_orientation``, which is also the vehicle's.
+            For example, with every rocket's origin at its own tail and
+            ``tail_to_nose``, a sustainer on a 1.5 m booster with a 0.1 m
+            adapter between them has ``position=1.6``. Default 0: the stage's
+            coordinate system is the vehicle's, so its rocket already places
+            its parts where they sit in the full vehicle.
         separation : Event, optional
             When this stage separates from the stages above it. Use one of
             the ready-made Events, such as ``after_burnout(0.5)`` (half a
@@ -90,14 +103,6 @@ class Stage(SeparableBody):
             Seconds between the separation of the stage below and this
             stage's ignition. Used only when ``ignition`` is None; must not
             be negative. Default 0, ignition at the separation.
-        length : float, optional
-            Length of the stage, in meters. Needed only when the vehicle
-            uses ``interstage_lengths`` and the stage's own surfaces do not
-            show where it starts and ends. With a nose cone and no fins or
-            tail, the stage's bottom is ``length`` below the nose tip. With
-            fins or a tail and no nose cone, its top is ``length`` above its
-            lowest surface. With no surfaces at all, its bottom is at
-            position 0 of its coordinate system. Default None.
         free_rocket : Rocket, optional
             The stage when it is the only stage flying: after the stage
             below separates, when the stages above have separated from it,
@@ -146,7 +151,11 @@ class Stage(SeparableBody):
             )
         self.ignition = ignition
         self.ignition_delay = ignition_delay
-        self.length = length
+        if not isinstance(position, Real) or not math.isfinite(position):
+            raise ValueError(
+                f"Stage '{name}': position must be a finite number, got {position!r}."
+            )
+        self.position = position
         _check_free_rocket(name, rocket, free_rocket)
         self.free_rocket = free_rocket
 
@@ -158,11 +167,11 @@ class Stage(SeparableBody):
         return Stage(
             name=self.name,
             rocket=self.free_rocket,
+            position=self.position,
             separation=self.separation,
             separation_delta_v=self.separation_delta_v,
             ignition=self.ignition,
             ignition_delay=self.ignition_delay,
-            length=self.length,
         )
 
 

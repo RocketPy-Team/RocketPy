@@ -978,7 +978,7 @@ class Mission:
             separation_delta_v=bottom.separation_delta_v,
             ignition=bottom.ignition,
             ignition_delay=bottom.ignition_delay,
-            length=bottom.length,
+            position=bottom.position,
             free_rocket=(
                 None
                 if bottom.free_rocket is None

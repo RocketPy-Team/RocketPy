@@ -6,11 +6,7 @@ from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
-from rocketpy.rocket.aero_surface.fins.fins import Fins
-from rocketpy.rocket.aero_surface.nose_cone import NoseCone
-from rocketpy.rocket.aero_surface.tail import Tail
 from rocketpy.rocket.multistage.deployable import Deployable
-from rocketpy.rocket.multistage.geometry import axial_extent
 from rocketpy.rocket.multistage.stage import Stage
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.tools import parallel_axis_theorem_from_com
@@ -38,8 +34,6 @@ class MultiStageRocket:
         Drag coefficient of the full stack with the motor off, if given.
     MultiStageRocket.stack_power_on_drag : optional
         Drag coefficient of the full stack with the motor on, if given.
-    MultiStageRocket.interstage_lengths : list of float or None
-        Length, in meters, between each pair of adjacent stages, if given.
     MultiStageRocket.name : str
         Name of the vehicle.
     MultiStageRocket.plots : _MultiStageRocketPlots
@@ -54,7 +48,6 @@ class MultiStageRocket:
         deployables=None,
         stack_power_off_drag=None,
         stack_power_on_drag=None,
-        interstage_lengths=None,
         name="MultiStageRocket",
     ):
         """Initialize the vehicle from its stages and payloads.
@@ -66,7 +59,8 @@ class MultiStageRocket:
             one ignites at liftoff and the last one never separates. A plain
             Rocket is turned into a Stage named "stage_1", "stage_2", ...
             by its place in the list, so a single Rocket gives a
-            single-stage vehicle. Every stage's Rocket must use the same
+            single-stage vehicle. Each stage sits at its ``position`` in the
+            vehicle, and every stage's Rocket must use the same
             ``coordinate_system_orientation``.
         deployables : list of Deployable, optional
             The payloads the vehicle carries, each aboard the stage it
@@ -84,14 +78,6 @@ class MultiStageRocket:
             stack, so this curve replaces its ``free_rocket``'s.
         stack_power_on_drag : int, float, callable, string, array, Function, optional
             The same as ``stack_power_off_drag``, with the motor on.
-        interstage_lengths : list of float, optional
-            Length, in meters, between each pair of adjacent stages (an
-            adapter or a gap), one entry per pair, from the bottom up. When
-            given, each stage is placed that far above the top of the stage
-            below it, so every stage can be built in its own coordinate
-            system. Default None: the stages are not moved, so every
-            stage's Rocket must already place its parts where they sit in
-            the full vehicle, in one shared coordinate system.
         name : str, optional
             Name of the vehicle. Default "MultiStageRocket".
 
@@ -106,10 +92,9 @@ class MultiStageRocket:
             for index, stage in enumerate(stages or [])
         ]
         self.deployables = []
-        _check_stages(self.stages, interstage_lengths)
+        _check_stages(self.stages)
         self.stack_power_off_drag = stack_power_off_drag
         self.stack_power_on_drag = stack_power_on_drag
-        self.interstage_lengths = interstage_lengths
         self.name = name
         self.plots = _MultiStageRocketPlots(self)
         self.prints = _MultiStageRocketPrints(self)
@@ -222,147 +207,17 @@ class MultiStageRocket:
         raise ValueError(f"Stage {stage.name!r} is not part of this MultiStageRocket.")
 
     def _stack_position_of(self, stage):
-        """Axial offset to apply to ``stage``'s own coordinate system so
-        it sits correctly stacked above the stages below it.
-
-        Returns 0.0 for the bottom stage, and 0.0 for every stage when
-        ``interstage_lengths`` is None (the default) - stages are then
-        assumed to already share one coordinate frame, exactly as before
-        this method existed. Otherwise, each stage's bottom extent is
-        placed exactly ``interstage_lengths[i - 1]`` above the previous
-        stage's top extent, stacking contiguously bottom to top.
-        """
-        if self.interstage_lengths is None:
-            return 0.0
-        index = self._index_of_stage(stage)
-        if index == 0:
-            return 0.0
-
-        # "Above" is toward the nose: +z for tail_to_nose, -z for
-        # nose_to_tail.
-        upward = self.stages[0].rocket._csys
-        cumulative_top = self._stage_extent(self.stages[0])[1]
-        offset = 0.0
-        for i in range(1, index + 1):
-            stage_bottom = self._stage_extent(self.stages[i])[0]
-            offset = (
-                cumulative_top + upward * self.interstage_lengths[i - 1] - stage_bottom
-            )
-            cumulative_top = self._stage_extent(self.stages[i])[1] + offset
-        return offset
+        """Position of ``stage``'s own origin in the vehicle's coordinate
+        system: its ``position``."""
+        return stage.position
 
     @staticmethod
-    def _stage_extent(stage):
-        """Axial extent (bottom, top) of ``stage``, in its own local
-        coordinate system: its aft end, then its nose end (see
-        :func:`~rocketpy.rocket.multistage.axial_extent`).
-
-        Derived from aerodynamic surfaces via axial_extent() whenever
-        they mark both ends: a NoseCone pins the true top (nothing on
-        the vehicle is more forward than the nose tip), a Tail or Fins
-        pins the true bottom (the aft-most point).
-
-        A stage can have surfaces that mark only ONE of those ends -
-        e.g. fins + tail near the aft end but no nose cone (a booster
-        under a sustainer that carries its own separate nose), or a
-        bare nose cone with no fins/tail marking the aft end. An
-        explicit ``length`` then extends from whichever end IS
-        trustworthy, not from the stage's own coordinate origin - for a
-        stage built by reusing another rocket's own frame (e.g.
-        ``deepcopy(calisto)``), that origin is usually nowhere near
-        either physical end (calisto's own motor sits at z=-1.255, far
-        from 0), so anchoring there would place the derived extent
-        somewhere disconnected from where the stage's surfaces are
-        actually drawn.
-
-        Only when the stage has no surfaces at all (nothing trustworthy
-        to anchor to) does ``length`` fall back to the stage's own
-        origin as its bottom, extending toward the nose. Raises a
-        clear, stage-named error when neither is available.
-        """
-        csys = stage.rocket._csys
-        surfaces = [surface for surface, *_ in stage.rocket.aerodynamic_surfaces]
-        has_nose = any(isinstance(surface, NoseCone) for surface in surfaces)
-        has_aft_marker = any(isinstance(surface, (Tail, Fins)) for surface in surfaces)
-        fully_marked = has_nose and has_aft_marker
-
-        if surfaces and not fully_marked and stage.length is not None:
-            if has_nose or has_aft_marker:
-                partial_bottom, partial_top = axial_extent(stage.rocket)
-                if has_nose:
-                    top = partial_top
-                    bottom = top - csys * stage.length
-                else:
-                    bottom = partial_bottom
-                    top = bottom + csys * stage.length
-            else:
-                bottom, top = 0.0, csys * stage.length
-            return (bottom, top)
-
-        if surfaces:
-            return axial_extent(stage.rocket)
-
-        if stage.length is not None:
-            return (0.0, csys * stage.length)
-
-        raise ValueError(
-            f"Stage {stage.name!r} has no aerodynamic surfaces, so its "
-            "axial extent can't be derived, and interstage_lengths was "
-            "given. Pass an explicit length=... when constructing this "
-            "Stage, or add aerodynamic surfaces to its rocket."
-        )
-
-    @staticmethod
-    def _undrawn_body_gap(stage):
-        """The portion of ``stage``'s declared extent (from
-        :meth:`_stage_extent`) that isn't spanned by any of its own
-        aerodynamic surfaces, in the stage's own local coordinate
-        system - or ``None`` when there's nothing to fill in.
-
-        Arises two ways: a stage with only a nose cone (or only
-        fins/tail) and a ``length`` override has a declared extent
-        bigger than what its own surfaces alone would draw - e.g. a
-        bare nose cone with no body tube of its own stuck on an
-        otherwise plain ``Rocket`` - so only the un-marked side is
-        undrawn. A stage with NO surfaces at all - e.g. a bare
-        interstage adapter, placed purely from its own ``length`` - has
-        no drawn body outline anywhere in its declared extent, so the
-        whole thing is undrawn. Either way, without filling this in,
-        :meth:`draw` would shade and label a span with no (or only
-        partial) drawn body outline in it - a real gap (like the small
-        interstage gap between stages) looks indistinguishable from a
-        stage whose own body just isn't drawn.
-        """
-        if stage.length is None:
-            return None
-        surfaces = [surface for surface, *_ in stage.rocket.aerodynamic_surfaces]
-        has_nose = any(isinstance(surface, NoseCone) for surface in surfaces)
-        has_aft_marker = any(isinstance(surface, (Tail, Fins)) for surface in surfaces)
-        if has_nose and has_aft_marker:
-            return None  # both ends already marked, nothing to fill
-
-        declared_bottom, declared_top = MultiStageRocket._stage_extent(stage)
-        if not (has_nose or has_aft_marker):
-            # No nose, no fins/tail - either no surfaces at all, or only
-            # point-type ones (RailButtons, GenericSurface, ...) that
-            # don't mark either end - the whole declared extent is
-            # undrawn.
-            return (declared_bottom, declared_top)
-        surfaces_bottom, surfaces_top = axial_extent(stage.rocket)
-        if has_nose:
-            return (declared_bottom, surfaces_bottom)
-        return (surfaces_top, declared_top)
-
-    def _deployable_offset(self, deployable):
-        """Stack offset for a deployable's carrying stage, or 0.0 if it
-        has no ``.stage`` (e.g. constructed directly rather than via
-        ``add_deployable``) - matches the pre-stacking default of
-        treating positions as already being in a shared frame.
-        """
+    def _deployable_offset(deployable):
+        """Position, in the vehicle's coordinate system, of the origin of the
+        coordinate system ``deployable.position`` is given in: its carrying
+        stage's, or the vehicle's when it is not aboard a vehicle yet."""
         stage = getattr(deployable, "stage", None)
-        if stage is None:
-            return 0.0
-        return self._stack_position_of(stage)
+        return 0.0 if stage is None else stage.position
 
     def flight_rocket(self, active_stages, carried_deployables=(), unlit=False):
         """Return the single-body Rocket for one part of the mission.
@@ -386,11 +241,8 @@ class MultiStageRocket:
         + motor + full propellant, evaluated at that stage's own t=0)
         as fixed cargo.
 
-        Every active stage's Rocket coordinate system is assumed to
-        already be expressed in a shared/stack frame, *unless*
-        ``interstage_lengths`` was given, in which case every position
-        below is additionally shifted by that stage's stacking offset
-        (see :meth:`_stack_position_of`).
+        Every position of a stage is shifted by the stage's ``position``,
+        so the composed Rocket is in the vehicle's coordinate system.
 
         Parameters
         ----------
@@ -527,9 +379,8 @@ class MultiStageRocket:
     def _compose_mass_and_center_of_mass(self, active_stages, deployables, unlit=False):
         """Total structural mass and its center, without the bottom
         stage's motor (attached separately by the caller) unless the
-        stack is ``unlit``. Every position is shifted by its own stack
-        offset (0.0 unless interstage_lengths is set - see
-        _stack_position_of).
+        stack is ``unlit``. Every position is shifted by its stage's
+        ``position``.
         """
         total_mass = 0.0
         weighted_com = 0.0
@@ -661,7 +512,7 @@ def _inert_stages(active_stages, unlit):
     return active_stages if unlit else active_stages[1:]
 
 
-def _check_stages(stages, interstage_lengths):
+def _check_stages(stages):
     """Raise for a stack of stages Mission could not fly as described."""
     names = [stage.name for stage in stages]
     duplicates = sorted({name for name in names if names.count(name) > 1})
@@ -682,10 +533,4 @@ def _check_stages(stages, interstage_lengths):
         raise ValueError(
             f"Stage {stages[-1].name!r} is the top stage, so nothing sits above "
             "it to separate from; remove its separation Event."
-        )
-    if interstage_lengths is not None and len(interstage_lengths) != len(stages) - 1:
-        raise ValueError(
-            f"interstage_lengths needs one entry per pair of adjacent stages, "
-            f"{len(stages) - 1} for {len(stages)} stages, got "
-            f"{len(interstage_lengths)}."
         )

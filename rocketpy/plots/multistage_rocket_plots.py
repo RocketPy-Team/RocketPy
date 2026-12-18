@@ -14,6 +14,12 @@ from copy import deepcopy
 
 import matplotlib.pyplot as plt
 
+from ..motors.empty_motor import EmptyMotor
+from ..rocket.aero_surface.fins.control_fins import ControlFins
+from ..rocket.aero_surface.fins.fin import Fin
+from ..rocket.aero_surface.fins.fins import Fins
+from ..rocket.aero_surface.nose_cone import NoseCone
+from ..rocket.aero_surface.tail import Tail
 from .plot_helpers import show_or_save_plot
 from .rocket_plots import _default_vis_args
 
@@ -107,7 +113,7 @@ class _MultiStageRocketPlots:
         position."""
         self._draw_other_stages_motors(ax, vis_args)
         self._remove_cross_stage_tube_lines(stage_spans, ax)
-        self._draw_stage_spans(stage_spans, ax, stack.radius, vis_args)
+        self._draw_stage_spans(stage_spans, ax, stack.radius)
         self._draw_deployable_markers(deployable_positions, ax, stack.radius)
 
         # The stage/deployable labels above are centered on their own
@@ -128,26 +134,21 @@ class _MultiStageRocketPlots:
 
     def _stage_and_deployable_positions(self, stages, deployables):
         """(name, bottom, top) per stage and (name, position) per
-        deployable, in stack coordinates - i.e. each stage's own extent
-        (see ``MultiStageRocket._stage_extent``) and each deployable's own
-        position, both shifted by their stacking offset (0.0 unless
-        interstage_lengths is set). Used to annotate :meth:`draw`.
+        deployable, in the vehicle's coordinate system. Used to annotate
+        :meth:`draw`.
 
-        A stage whose extent can't be derived (no aerodynamic surfaces
-        and no explicit length=...) is silently omitted rather than
-        raising - this is cosmetic labeling, not the physics composition
-        flight_rocket() does (where the same situation does raise, since
-        silently guessing there would produce wrong mass/CoM).
+        A stage whose parts do not show where it starts or ends (see
+        :func:`_stage_span`) gets no span.
         """
         vehicle = self.vehicle
         stage_spans = []
         for stage in stages:
-            offset = vehicle._stack_position_of(stage)
-            try:
-                bottom, top = vehicle._stage_extent(stage)
-            except ValueError:
-                continue
-            stage_spans.append((stage.name, bottom + offset, top + offset))
+            span = _stage_span(stage.rocket)
+            if span is not None:
+                bottom, top = span
+                stage_spans.append(
+                    (stage.name, bottom + stage.position, top + stage.position)
+                )
         deployable_positions = [
             (
                 deployable.name,
@@ -191,37 +192,9 @@ class _MultiStageRocketPlots:
         ]
         ax.legend(*zip(*unique), bbox_to_anchor=(1.05, 1), loc="upper left")
 
-    def _draw_body_gap(self, stage, ax, vis_args):
-        """Fill ``stage``'s undrawn body gap (see
-        ``MultiStageRocket._undrawn_body_gap``) with a plain tube outline at the
-        stage's own radius, so its shaded span isn't left looking like
-        bare empty space next to whatever surface (nose, fins, tail,
-        ...) only marks one end of it.
-        """
-        gap = self.vehicle._undrawn_body_gap(stage)
-        if gap is None:
-            return
-        offset = self.vehicle._stack_position_of(stage)
-        bottom, top = gap[0] + offset, gap[1] + offset
-        radius = stage.rocket.radius
-        ax.plot(
-            [bottom, top],
-            [radius, radius],
-            color=vis_args["body"],
-            linewidth=vis_args["line_width"],
-        )
-        ax.plot(
-            [bottom, top],
-            [-radius, -radius],
-            color=vis_args["body"],
-            linewidth=vis_args["line_width"],
-        )
-
-    def _draw_stage_spans(self, stage_spans, ax, stack_radius, vis_args):
-        """Shade, outline and label every stage's own span, filling in
-        each stage's undrawn body gap (see :meth:`_draw_body_gap`).
-        """
-        stages_by_name = {stage.name: stage for stage in self.vehicle.stages}
+    @staticmethod
+    def _draw_stage_spans(stage_spans, ax, stack_radius):
+        """Shade, outline and label every stage's own span."""
         colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
         # Data coordinates (not points-offset from a y=0 marker) so the
         # label's vertical position is predictable regardless of the
@@ -242,7 +215,6 @@ class _MultiStageRocketPlots:
                 color=color,
                 fontsize=8,
             )
-            self._draw_body_gap(stages_by_name[name], ax, vis_args)
 
     @staticmethod
     def _remove_cross_stage_tube_lines(stage_spans, ax):
@@ -257,9 +229,7 @@ class _MultiStageRocketPlots:
         it draws one straight tube connecting directly across the
         interstage gap, at one of the two stages' own - mismatched -
         radius, making the two stages look like the same body
-        underneath their own shading. Each stage's own undrawn portion
-        is still shown correctly, via :meth:`_draw_body_gap`, which
-        never crosses a boundary and so is never removed here.
+        underneath their own shading.
         """
         if len(stage_spans) < 2:
             return
@@ -303,6 +273,44 @@ class _MultiStageRocketPlots:
         print("\nMultiStageRocket Drawing")
         print("-" * 40)
         self.draw()
+
+
+def _stage_span(rocket):
+    """Axial span (bottom, top) of a stage's ``rocket``, in its own
+    coordinate system, or None when its parts do not show it.
+
+    The nose cone's tip is the top. The aft-most point among the tails, the
+    fins and the motor nozzle is the bottom. When only one end is known, the
+    other is ``rocket.length`` away from it, if the rocket has a length.
+    This only labels the drawing: nothing in a flight depends on it.
+    """
+    csys = rocket._csys
+    tops, bottoms = [], []
+    for surface, position, *_ in rocket.aerodynamic_surfaces:
+        # Measured toward the nose, so both orientations compare alike
+        upward = csys * position.z
+        if isinstance(surface, NoseCone):
+            tops.append(upward)
+        elif isinstance(surface, Tail):
+            bottoms.append(upward - surface.length)
+        elif isinstance(surface, (Fins, Fin)):
+            bottoms.append(upward - surface.root_chord)
+        elif isinstance(surface, ControlFins):
+            bottoms.append(upward - max(fin.root_chord for fin in surface.fins))
+    if not isinstance(rocket.motor, EmptyMotor):
+        bottoms.append(csys * rocket.nozzle_position)
+    length = rocket.length
+    if tops and bottoms:
+        top, bottom = max(tops), min(bottoms)
+    elif tops and length is not None:
+        top = max(tops)
+        bottom = top - length
+    elif bottoms and length is not None:
+        bottom = min(bottoms)
+        top = bottom + length
+    else:
+        return None
+    return csys * bottom, csys * top
 
 
 def _plane_filename(filename, plane, planes):

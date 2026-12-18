@@ -13,7 +13,6 @@ from rocketpy.rocket.multistage import (
     MultiStageRocket,
     Stage,
     at_time,
-    axial_extent,
 )
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
@@ -238,7 +237,8 @@ def test_flight_rocket_uses_the_rail_buttons_of_an_upper_stage():
         NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
     )
     buttons = sustainer.rocket.set_rail_buttons(0.4, 0.1)
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
+    sustainer.position = 0.9
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -247,7 +247,7 @@ def test_flight_rocket_uses_the_rail_buttons_of_an_upper_stage():
     (rail,) = composed.rail_buttons
     assert rail.component is buttons
     # The lower button, at 0.1 in the sustainer's own frame, moves with the
-    # sustainer's 0.9 m stack offset (see the interstage offset test above).
+    # sustainer's position, 0.9 m.
     np.testing.assert_allclose(rail.position.z, 1.0)
 
 
@@ -547,21 +547,6 @@ def test_vehicle_info_prints_its_summary(capsys):
     assert capsys.readouterr().out == summary
 
 
-def test_axial_extent_matches_hand_computed_bounds(calisto_robust):
-    # calisto_robust: nose cone (length=0.55829) tip at 1.160, trapezoidal
-    # fins (root_chord=0.120) leading edge at -1.168, tail (length=0.060)
-    # top edge at -1.313, tail_to_nose orientation (_csys=1). Hand-computed
-    # independently of axial_extent's own code path:
-    #   nose spans [1.160 - 0.55829, 1.160]  = [0.60171, 1.160]
-    #   fins spans [-1.168 - 0.120, -1.168]  = [-1.288, -1.168]
-    #   tail spans [-1.313 - 0.060, -1.313]  = [-1.373, -1.313]
-    # overall: (-1.373, 1.160)
-    bottom, top = axial_extent(calisto_robust)
-
-    assert bottom == pytest.approx(-1.373)
-    assert top == pytest.approx(1.160)
-
-
 def _mirrorable_stage_rocket(orientation, mass, nose):
     """A small stage whose every position is mirrored for nose_to_tail,
     so both orientations describe the same physical body: fins from 0 to
@@ -593,31 +578,22 @@ def _mirrorable_stage_rocket(orientation, mass, nose):
 
 
 def _mirrorable_vehicle(orientation):
-    booster = Stage(
-        "booster", _mirrorable_stage_rocket(orientation, 4.0, nose=False), length=1.0
+    # The 1.0 m booster, then a 0.2 m adapter: the upper stage's bottom, the
+    # origin of its own coordinate system, sits 1.2 m toward the nose.
+    sign = 1 if orientation == "tail_to_nose" else -1
+    booster = Stage("booster", _mirrorable_stage_rocket(orientation, 4.0, nose=False))
+    upper = Stage(
+        "upper",
+        _mirrorable_stage_rocket(orientation, 2.0, nose=True),
+        position=sign * 1.2,
     )
-    upper = Stage("upper", _mirrorable_stage_rocket(orientation, 2.0, nose=True))
-    return MultiStageRocket([booster, upper], interstage_lengths=[0.2])
+    return MultiStageRocket([booster, upper])
 
 
-def test_axial_extent_runs_from_the_tail_to_the_nose_in_either_orientation():
-    tail_to_nose = _mirrorable_stage_rocket("tail_to_nose", 2.0, nose=True)
-    nose_to_tail = _mirrorable_stage_rocket("nose_to_tail", 2.0, nose=True)
-
-    assert axial_extent(tail_to_nose) == pytest.approx((0.0, 1.0))
-    assert axial_extent(nose_to_tail) == pytest.approx((0.0, -1.0))
-
-
-def test_interstage_stacking_is_the_same_in_either_orientation():
-    # The same vehicle, described both ways round: the upper stage's bottom
-    # sits 0.2 m above the 1.0 m booster, so 1.2 m toward the nose.
+def test_stacking_is_the_same_in_either_orientation():
+    # The same vehicle, described both ways round.
     tail_to_nose = _mirrorable_vehicle("tail_to_nose")
     nose_to_tail = _mirrorable_vehicle("nose_to_tail")
-
-    assert tail_to_nose._stack_position_of(tail_to_nose.stages[1]) == pytest.approx(1.2)
-    assert nose_to_tail._stack_position_of(nose_to_tail.stages[1]) == pytest.approx(
-        -1.2
-    )
 
     stacks = [
         vehicle.flight_rocket(tuple(vehicle.stages))
@@ -625,57 +601,6 @@ def test_interstage_stacking_is_the_same_in_either_orientation():
     ]
     assert stacks[1].center_of_mass(0) == pytest.approx(-stacks[0].center_of_mass(0))
     assert stacks[1].static_margin(0) == pytest.approx(stacks[0].static_margin(0))
-
-
-def test_axial_extent_raises_without_surfaces(calisto):
-    with pytest.raises(ValueError):
-        axial_extent(calisto)
-
-
-def test_stack_position_of_bottom_stage_is_always_zero():
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-
-    assert vehicle._stack_position_of(booster) == pytest.approx(0.0)
-
-
-def test_stack_position_of_offsets_upper_stage_by_interstage_gap():
-    booster, sustainer = _two_stage_vehicle()
-    # booster: NoseCone(length=0.2) tip at 1.0 -> local span [0.8, 1.0]
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    # sustainer: NoseCone(length=0.3) tip at 0.5 -> local span [0.2, 0.5]
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-
-    # Hand-computed, independent of _stack_position_of's own code path:
-    # sustainer's local bottom (0.2) must land at booster's top (1.0) + gap
-    # (0.1) = 1.1, so offset = 1.1 - 0.2 = 0.9.
-    offset = vehicle._stack_position_of(sustainer)
-
-    assert offset == pytest.approx(0.9)
-
-
-def test_stack_position_of_is_zero_when_interstage_lengths_not_given():
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    vehicle = MultiStageRocket(stages=[booster, sustainer])
-
-    assert vehicle._stack_position_of(sustainer) == pytest.approx(0.0)
 
 
 def test_flight_rocket_applies_stack_offset_to_upper_stage_mass_and_com():
@@ -686,16 +611,13 @@ def test_flight_rocket_applies_stack_offset_to_upper_stage_mass_and_com():
     sustainer.rocket.add_surfaces(
         NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
     )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
+    sustainer.position = 0.9
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     composed = vehicle.flight_rocket(active_stages=(booster, sustainer))
 
-    # Hand-computed, reusing the independently-tested _stack_position_of
-    # (0.9, see test_stack_position_of_offsets_upper_stage_by_interstage_gap)
-    # plus the same weighted-average formula used throughout this file -
-    # not a call into flight_rocket's own composition code.
-    sustainer_offset = vehicle._stack_position_of(sustainer)
-    assert sustainer_offset == pytest.approx(0.9)
+    # Hand-computed from the constructor arguments and the position.
+    sustainer_offset = 0.9
 
     sustainer_mass = 5.0 + 0.5 + 1.0  # structure + motor dry + propellant
     sustainer_effective_com = 2.0 + sustainer_offset
@@ -717,11 +639,12 @@ def test_flight_rocket_applies_stack_offset_to_copied_surface_positions():
         NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
     )
     sustainer.rocket.add_surfaces(sustainer_nose, 0.5)
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
+    sustainer.position = 0.9
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     composed = vehicle.flight_rocket(active_stages=(booster, sustainer))
 
-    offset = vehicle._stack_position_of(sustainer)
+    offset = 0.9
     positions_by_surface = {
         surface: position for surface, position, *_ in composed.aerodynamic_surfaces
     }
@@ -736,214 +659,18 @@ def test_flight_rocket_applies_stack_offset_to_bottom_stage_motor_position():
     sustainer.rocket.add_surfaces(
         NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
     )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
+    sustainer.position = 0.9
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     # After separation, sustainer flies alone as the "bottom" (only) active
-    # stage - it still carries its own nonzero stack offset (0.9), which
-    # must shift its motor position too, not just its surfaces.
+    # stage, at its position, which must shift its motor position too, not
+    # just its surfaces.
     composed = vehicle.flight_rocket(active_stages=(sustainer,))
 
-    offset = vehicle._stack_position_of(sustainer)
-    assert offset == pytest.approx(0.9)
+    offset = 0.9
     assert composed.motor_position == pytest.approx(
         sustainer.rocket.motor_position + offset
     )
-
-
-def test_stack_position_of_matches_a_shifted_stage_copy_by_name():
-    # Mission._shift_motor_ignition builds a fresh Stage (same name,
-    # motor time-shifted) rather than mutating the original in place -
-    # a stage 3+ levels deep in a separation chain is exactly this kind
-    # of copy, not a literal member of self.stages. _stack_position_of
-    # must still resolve its offset correctly (matched by name), not
-    # raise just because the object identity differs.
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-    shifted_sustainer = Stage(name="sustainer", rocket=sustainer.rocket)
-
-    assert shifted_sustainer is not sustainer
-    assert vehicle._stack_position_of(shifted_sustainer) == pytest.approx(
-        vehicle._stack_position_of(sustainer)
-    )
-
-
-def test_stack_position_of_raises_when_stage_has_no_surfaces_or_length_override():
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    # sustainer deliberately has no surfaces and no length override
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-
-    with pytest.raises(ValueError, match="sustainer"):
-        vehicle._stack_position_of(sustainer)
-
-
-def test_stack_position_of_uses_length_override_when_stage_has_no_surfaces():
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    # sustainer has no surfaces, but declares its own axial length: by
-    # convention its own coordinate origin (0) is its bottom, extending
-    # +0.4 toward the nose (tail_to_nose, _csys=1) -> local bottom = 0.0.
-    sustainer.length = 0.4
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-
-    # Hand-computed: booster top = 1.0 (nose tip), sustainer local bottom
-    # = 0.0 (its own origin, per the length-override convention) ->
-    # offset = 1.0 + 0.1 - 0.0 = 1.1.
-    offset = vehicle._stack_position_of(sustainer)
-
-    assert offset == pytest.approx(1.1)
-
-
-def test_stage_extent_prefers_explicit_length_over_surfaces_when_both_given():
-    # A stage can have surfaces that only partially mark its own extent
-    # (e.g. fins near the aft end, but no nose cone marking the forward
-    # end - a real booster under a sustainer, which has its own separate
-    # nose). axial_extent() would then badly underestimate the booster's
-    # true top. An explicit length=... is how the user corrects that,
-    # and it must win even though surfaces exist too - otherwise there'd
-    # be no way to override a partially-derived extent. It anchors from
-    # the fins' own aft-most edge (the one trustworthy bound available),
-    # NOT from the stage's own coordinate origin (0) - the fins here sit
-    # at a negative position, nowhere near 0, so anchoring at the origin
-    # would place the derived extent somewhere the fins don't even span.
-    booster, _sustainer = _two_stage_vehicle()
-    booster.rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.120, tip_chord=0.040, span=0.100, position=-1.0
-    )
-    booster.length = 1.5
-
-    bottom, top = MultiStageRocket._stage_extent(booster)
-
-    # Hand-computed, independent of _stage_extent's own code path: fins
-    # alone (no tail, no nose) span [-1.0 - 0.120, -1.0] = [-1.12, -1.0]
-    # (root_chord=0.120, tail_to_nose orientation, _csys=1). Only the
-    # aft-most edge (-1.12) is trustworthy (fins mark the aft end, not
-    # the forward one) - length extends 1.5 forward from there.
-    assert (bottom, top) == pytest.approx((-1.12, 0.38))
-
-
-def test_stage_extent_anchors_length_at_nose_tip_when_only_nose_present():
-    # Mirror case of the fins-only test above: a stage with only a nose
-    # cone (no fins/tail marking its aft end) - a sustainer whose own
-    # rocket has just a nose stuck on, no body tube surfaces. Here the
-    # nose tip (the forward-most trustworthy bound) must anchor the
-    # extent, with length extending aft (toward the tail) from there -
-    # not from the stage's own coordinate origin, which for a nose
-    # positioned well away from 0 would place most of the derived
-    # extent somewhere the nose never spans.
-    _booster, sustainer = _two_stage_vehicle()
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    sustainer.length = 1.3
-
-    bottom, top = MultiStageRocket._stage_extent(sustainer)
-
-    # Hand-computed: nose alone spans [0.5 - 0.3, 0.5] = [0.2, 0.5]
-    # (tail_to_nose, _csys=1). Only the tip (0.5) is trustworthy -
-    # length extends 1.3 aft from there -> bottom = 0.5 - 1.3 = -0.8.
-    assert (bottom, top) == pytest.approx((-0.8, 0.5))
-
-
-def test_undrawn_body_gap_fills_in_the_length_extended_side_for_nose_only_stage():
-    # A stage with only a nose cone and a length=... override has a
-    # declared extent (-0.8, 0.5) but drawn surfaces only cover (0.2,
-    # 0.5) (the nose itself) - the remaining (-0.8, 0.2) has no surface
-    # of its own to draw a body outline from, and would otherwise be
-    # left as bare empty space in the picture even though it's inside
-    # the stage's own shaded span.
-    _booster, sustainer = _two_stage_vehicle()
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    sustainer.length = 1.3
-
-    gap = MultiStageRocket._undrawn_body_gap(sustainer)
-
-    assert gap == pytest.approx((-0.8, 0.2))
-
-
-def test_undrawn_body_gap_fills_in_the_length_extended_side_for_aft_marker_only_stage():
-    # Mirror case: fins/tail mark the aft end, length=... extends
-    # forward - the forward portion beyond the fins has no surface of
-    # its own.
-    booster, _sustainer = _two_stage_vehicle()
-    booster.rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.120, tip_chord=0.040, span=0.100, position=-1.0
-    )
-    booster.length = 1.5
-
-    gap = MultiStageRocket._undrawn_body_gap(booster)
-
-    assert gap == pytest.approx((-1.0, 0.38))
-
-
-def test_undrawn_body_gap_fills_the_whole_declared_extent_without_any_surfaces():
-    # A stage with NO aerodynamic surfaces at all (e.g. a bare
-    # interstage adapter) but a length=... override still has a
-    # declared span (_stage_extent's origin-anchored fallback) - all of
-    # it is undrawn, not just a partial side, so the whole thing must
-    # be filled in, not skipped.
-    _booster, sustainer = _two_stage_vehicle()
-    sustainer.length = 0.4
-
-    gap = MultiStageRocket._undrawn_body_gap(sustainer)
-
-    # Hand-computed: no surfaces -> _stage_extent's origin-anchored
-    # fallback is (0.0, 0.4) (tail_to_nose, _csys=1) - the entire span.
-    assert gap == pytest.approx((0.0, 0.4))
-
-
-def test_undrawn_body_gap_is_none_when_surfaces_mark_both_ends():
-    booster, _sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    booster.rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.120, tip_chord=0.040, span=0.100, position=-1.0
-    )
-    booster.length = 99.0
-
-    assert MultiStageRocket._undrawn_body_gap(booster) is None
-
-
-def test_undrawn_body_gap_is_none_without_a_length_override():
-    _booster, sustainer = _two_stage_vehicle()
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-
-    assert MultiStageRocket._undrawn_body_gap(sustainer) is None
-
-
-def test_stage_extent_ignores_length_when_surfaces_already_mark_both_ends():
-    # A stage with both a nose cone (forward end) and fins (aft end)
-    # already has a fully surface-derived extent - an explicit length
-    # override is redundant there and must not silently override the
-    # two independently trustworthy bounds with a single, possibly
-    # inconsistent one.
-    booster, _sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    booster.rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.120, tip_chord=0.040, span=0.100, position=-1.0
-    )
-    booster.length = 99.0
-
-    bottom, top = MultiStageRocket._stage_extent(booster)
-
-    assert (bottom, top) == pytest.approx(axial_extent(booster.rocket))
 
 
 def test_draw_motor_adds_motor_patches_to_an_existing_axes(calisto_robust):
@@ -1002,248 +729,6 @@ def test_draw_renders_every_active_stages_own_motor(calisto):
     assert grains_positions == pytest.approx(sorted([booster_grains, sustainer_grains]))
 
 
-def test_draw_fills_undrawn_body_gap_with_a_tube_outline():
-    # Without this, a stage whose length=... override extends past what
-    # its own surfaces mark (e.g. a bare nose cone with no body tube of
-    # its own) gets a shaded, labeled span with no drawn body outline
-    # in most of it - a real interstage gap looks indistinguishable
-    # from a stage whose own body just isn't drawn.
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    sustainer.length = 1.3
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    # Hand-computed: sustainer's own gap (nose alone spans [0.2, 0.5],
-    # length=1.3 extends to a declared [-0.8, 0.5]) is [-0.8, 0.2]
-    # locally - independently re-derived here, not read back from
-    # _undrawn_body_gap's own result.
-    offset = vehicle._stack_position_of(sustainer)
-    expected_bottom, expected_top = -0.8 + offset, 0.2 + offset
-
-    matching_lines = [
-        line
-        for line in ax.lines
-        if line.get_xdata() == pytest.approx([expected_bottom, expected_top])
-        and line.get_ydata()
-        == pytest.approx([sustainer.rocket.radius, sustainer.rocket.radius])
-    ]
-    assert matching_lines
-
-
-def test_draw_does_not_connect_a_tube_across_a_stage_boundary():
-    # _draw_tubes (core Rocket.plots.draw(), used for the composed
-    # stack) connects whichever surfaces end up adjacent once every
-    # stage's surfaces are merged and sorted by position - it has no
-    # notion of "stage". When the bottom stage has no nose of its own
-    # (relying on the stage above for one) and the stage above has no
-    # aft-marker of its own, it draws ONE straight tube connecting them
-    # directly, at one of the two stages' own (mismatched) radius -
-    # visually a fixed-diameter tube bridging straight through the
-    # interstage gap and into the other stage's own territory, making
-    # the two stages look like the same body underneath their shading.
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.120, tip_chord=0.040, span=0.100, position=-1.0
-    )
-    booster.length = 1.5
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    sustainer.length = 1.3
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
-    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
-
-
-def test_draw_generalizes_to_three_stages():
-    # Every draw() fix (per-stage motor rendering, undrawn body gap
-    # fill, cross-stage tube removal) was built generic over
-    # self.stages, not hardcoded to two - this locks that in rather
-    # than trusting it by inspection alone. Middle stage has no
-    # surfaces at all (a bare interstage adapter), the other two have
-    # partial surfaces needing length=... overrides, matching a
-    # realistic three-stage vehicle. Every stage gets a real SolidMotor
-    # (not PointMassMotor, which draw_motor() renders nothing for),
-    # each sized to its own radius - so this actually exercises motor
-    # rendering at N=3, not just the two-stage case.
-    def _rocket(radius, mass, motor_position, grains_com):
-        r = Rocket(
-            radius=radius,
-            mass=mass,
-            inertia=(0.2, 0.2, 0.005),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        )
-        r.add_motor(
-            _small_solid_motor(
-                radius, thrust=200, grains_center_of_mass_position=grains_com
-            ),
-            position=motor_position,
-        )
-        return r
-
-    bottom_rocket = _rocket(0.08, 5.0, motor_position=-0.35, grains_com=0.05)
-    bottom_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.1, tip_chord=0.03, span=0.08, position=-0.3
-    )
-    bottom = Stage(name="bottom", rocket=bottom_rocket, length=1.0)
-
-    middle_rocket = _rocket(0.06, 3.0, motor_position=0.3, grains_com=0.04)
-    middle = Stage(name="middle", rocket=middle_rocket, length=0.8)
-
-    top_rocket = _rocket(0.045, 1.5, motor_position=-0.2, grains_com=0.03)
-    top_rocket.add_nose(length=0.2, kind="conical", position=0.3)
-    top = Stage(name="top", rocket=top_rocket, length=0.7)
-
-    vehicle = MultiStageRocket(
-        stages=[bottom, middle, top], interstage_lengths=[0.05, 0.05]
-    )
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
-    assert [name for name, _, _ in stage_spans] == ["bottom", "middle", "top"]
-
-    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
-
-    # Every stage's own motor must be visible, at its own stacked
-    # position - not just the bottom stage's, which is all
-    # flight_rocket()'s composed stack Rocket can attach.
-    grains_positions = sorted(
-        artist.get_offsets()[0][0]
-        for artist in ax.collections
-        if artist.get_label() == "Grains Center of Mass"
-    )
-    assert len(grains_positions) == 3
-    expected = sorted(
-        [
-            -0.35 + 0.05 + vehicle._stack_position_of(bottom),
-            0.3 + 0.04 + vehicle._stack_position_of(middle),
-            -0.2 + 0.03 + vehicle._stack_position_of(top),
-        ]
-    )
-    assert grains_positions == pytest.approx(expected)
-
-
-def test_draw_generalizes_to_five_stages():
-    # Same guarantee as the three-stage test, at N=5 - nothing in
-    # draw()'s fixes should be hardcoded to any specific stage count,
-    # including per-stage motor rendering (a real SolidMotor per stage,
-    # not PointMassMotor).
-    motor_position = -0.18
-    grains_com = 0.03
-
-    def _rocket(radius, mass):
-        r = Rocket(
-            radius=radius,
-            mass=mass,
-            inertia=(0.1, 0.1, 0.002),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        )
-        r.add_motor(
-            _small_solid_motor(
-                radius, thrust=100, grains_center_of_mass_position=grains_com
-            ),
-            position=motor_position,
-        )
-        r.add_trapezoidal_fins(
-            n=3, root_chord=0.06, tip_chord=0.02, span=0.05, position=-0.15
-        )
-        return r
-
-    stages = []
-    for i in range(5):
-        radius = 0.09 - i * 0.01
-        rocket = _rocket(radius, 2.0 - i * 0.2)
-        if i == 4:
-            rocket.add_nose(length=0.15, kind="conical", position=0.2)
-        stages.append(Stage(name=f"stage{i}", rocket=rocket, length=0.5))
-
-    vehicle = MultiStageRocket(stages=stages, interstage_lengths=[0.03] * 4)
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
-    assert [name for name, _, _ in stage_spans] == [
-        "stage0",
-        "stage1",
-        "stage2",
-        "stage3",
-        "stage4",
-    ]
-
-    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
-
-    grains_positions = sorted(
-        artist.get_offsets()[0][0]
-        for artist in ax.collections
-        if artist.get_label() == "Grains Center of Mass"
-    )
-    assert len(grains_positions) == 5
-    expected = sorted(
-        motor_position + grains_com + vehicle._stack_position_of(stage)
-        for stage in stages
-    )
-    assert grains_positions == pytest.approx(expected)
-
-
-def test_stage_and_deployable_positions_matches_hand_computed_values():
-    booster, sustainer = _two_stage_vehicle()
-    booster.rocket.add_surfaces(
-        NoseCone(length=0.2, kind="conical", base_radius=0.1, rocket_radius=0.1), 1.0
-    )
-    sustainer.rocket.add_surfaces(
-        NoseCone(length=0.3, kind="conical", base_radius=0.08, rocket_radius=0.08), 0.5
-    )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.1])
-    vehicle.add_deployable(
-        name="payload",
-        mass=1.0,
-        inertia=(0.01, 0.01, 0.001),
-        position=0.1,
-        stage=sustainer,
-    )
-
-    stage_spans, deployable_positions = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
-
-    # Hand-computed: booster is unshifted (bottom stage), so its own
-    # extent is used as-is: [0.8, 1.0] (NoseCone length=0.2 at tip 1.0).
-    # Sustainer's own extent is [0.2, 0.5] (NoseCone length=0.3 at tip
-    # 0.5), shifted by its independently-verified offset (0.9) ->
-    # [1.1, 1.4]. The payload (aboard the sustainer, local position 0.1)
-    # shifts by the same 0.9 -> 1.0.
-    assert stage_spans == [
-        ("booster", pytest.approx(0.8), pytest.approx(1.0)),
-        ("sustainer", pytest.approx(1.1), pytest.approx(1.4)),
-    ]
-    assert deployable_positions == [("payload", pytest.approx(1.0))]
-
-
 def test_draw_runs_with_deployables_aboard(calisto_robust):
     stage = Stage(name="stage_1", rocket=calisto_robust)
     vehicle = MultiStageRocket(stages=[stage])
@@ -1255,240 +740,6 @@ def test_draw_runs_with_deployables_aboard(calisto_robust):
     )
 
     assert vehicle.draw(filename=None) is None
-
-
-def test_middle_stage_with_full_surfaces_renders_correctly():
-    # Answers a direct question: can a middle/adapter stage carry its
-    # own surfaces too, not just be a bare structural gap? A middle
-    # stage with nose+fins+tail is fully self-marked (no length=...
-    # gap-fill needed for it), and must not disturb cross-stage-tube
-    # removal at either of its two boundaries.
-    def _rocket(radius):
-        r = Rocket(
-            radius=radius,
-            mass=2.0,
-            inertia=(0.1, 0.1, 0.002),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        )
-        r.add_motor(
-            PointMassMotor(
-                thrust_source=150,
-                dry_mass=0.2,
-                propellant_initial_mass=0.3,
-                burn_time=1.0,
-            ),
-            position=0.0,
-        )
-        return r
-
-    bottom_rocket = _rocket(0.08)
-    bottom_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.08, tip_chord=0.03, span=0.06, position=-0.2
-    )
-    bottom = Stage(name="bottom", rocket=bottom_rocket, length=0.5)
-
-    middle_rocket = _rocket(0.06)
-    middle_rocket.add_nose(length=0.1, kind="conical", position=0.4)
-    middle_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.05, tip_chord=0.02, span=0.04, position=0.05
-    )
-    middle_rocket.add_tail(
-        top_radius=0.06, bottom_radius=0.045, length=0.03, position=-0.05
-    )
-    middle = Stage(name="middle", rocket=middle_rocket)
-
-    top_rocket = _rocket(0.045)
-    top_rocket.add_nose(length=0.15, kind="conical", position=0.2)
-    top = Stage(name="top", rocket=top_rocket, length=0.6)
-
-    vehicle = MultiStageRocket(
-        stages=[bottom, middle, top], interstage_lengths=[0.03, 0.03]
-    )
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
-    assert [name for name, _, _ in stage_spans] == ["bottom", "middle", "top"]
-
-    # middle is fully marked by its own surfaces - _stage_extent should
-    # match axial_extent() directly, no length-driven extension.
-    middle_extent = axial_extent(middle_rocket)
-    middle_span = next(span for span in stage_spans if span[0] == "middle")
-    offset = vehicle._stack_position_of(middle)
-    assert (middle_span[1] - offset, middle_span[2] - offset) == pytest.approx(
-        middle_extent
-    )
-
-    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
-
-
-def test_middle_stage_with_partial_surfaces_at_both_boundaries():
-    # Deeper than the bare-adapter case: middle stage has ITS OWN
-    # partial surfaces (fins only, no nose) - so it needs its own
-    # length=... gap-fill on the nose-less side, AND sits between two
-    # OTHER stages with their own partial surfaces, creating two
-    # separate mismatched-radius junctions instead of one.
-    def _rocket(radius):
-        r = Rocket(
-            radius=radius,
-            mass=2.0,
-            inertia=(0.1, 0.1, 0.002),
-            power_off_drag=0.5,
-            power_on_drag=0.5,
-            center_of_mass_without_motor=0.0,
-        )
-        r.add_motor(
-            PointMassMotor(
-                thrust_source=150,
-                dry_mass=0.2,
-                propellant_initial_mass=0.3,
-                burn_time=1.0,
-            ),
-            position=0.0,
-        )
-        return r
-
-    bottom_rocket = _rocket(0.08)
-    bottom_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.08, tip_chord=0.03, span=0.06, position=-0.2
-    )
-    bottom = Stage(name="bottom", rocket=bottom_rocket, length=0.5)
-
-    middle_rocket = _rocket(0.06)
-    middle_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.05, tip_chord=0.02, span=0.04, position=-0.1
-    )
-    middle = Stage(name="middle", rocket=middle_rocket, length=0.4)
-
-    top_rocket = _rocket(0.045)
-    top_rocket.add_nose(length=0.15, kind="conical", position=0.2)
-    top = Stage(name="top", rocket=top_rocket, length=0.6)
-
-    vehicle = MultiStageRocket(
-        stages=[bottom, middle, top], interstage_lengths=[0.03, 0.03]
-    )
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
-    assert [name for name, _, _ in stage_spans] == ["bottom", "middle", "top"]
-
-    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
-
-    # middle's own undrawn (nose-less) side must still be filled.
-    gap = vehicle._undrawn_body_gap(middle)
-    assert gap is not None
-
-
-def test_rail_buttons_on_a_stage_do_not_break_draw():
-    # RailButtons are a "point" surface in axial_extent()'s own model
-    # (not Nose/Tail/Fins) - confirms they at least don't crash draw()
-    # for a multistage vehicle, combined with normal surfaces.
-    booster_rocket = Rocket(
-        radius=0.08,
-        mass=4.0,
-        inertia=(0.2, 0.2, 0.005),
-        power_off_drag=0.5,
-        power_on_drag=0.5,
-        center_of_mass_without_motor=0.0,
-    )
-    booster_rocket.add_motor(
-        PointMassMotor(
-            thrust_source=300, dry_mass=0.3, propellant_initial_mass=0.5, burn_time=1.0
-        ),
-        position=0.0,
-    )
-    booster_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.08, tip_chord=0.03, span=0.06, position=-0.2
-    )
-    booster_rocket.set_rail_buttons(
-        upper_button_position=0.1, lower_button_position=-0.15
-    )
-    booster = Stage(name="booster", rocket=booster_rocket, length=0.6)
-
-    sustainer_rocket = Rocket(
-        radius=0.045,
-        mass=2.0,
-        inertia=(0.1, 0.1, 0.002),
-        power_off_drag=0.5,
-        power_on_drag=0.5,
-        center_of_mass_without_motor=0.0,
-    )
-    sustainer_rocket.add_motor(
-        PointMassMotor(
-            thrust_source=150, dry_mass=0.2, propellant_initial_mass=0.3, burn_time=1.0
-        ),
-        position=0.0,
-    )
-    sustainer_rocket.add_nose(length=0.15, kind="conical", position=0.2)
-    sustainer = Stage(name="sustainer", rocket=sustainer_rocket, length=0.6)
-
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.03])
-
-    assert vehicle.draw(filename=None) is None
-
-
-def test_draw_renders_hybrid_motor_at_a_non_bottom_stage(hybrid_motor):
-    # _draw_other_stages_motors() reuses draw_motor() for every stage
-    # past the bottom one - confirms it works for a real HybridMotor
-    # (tank patches, not just SolidMotor grains), not just the
-    # SolidMotor case already covered elsewhere.
-    booster_rocket = Rocket(
-        radius=0.15,
-        mass=6.0,
-        inertia=(1.0, 1.0, 0.02),
-        power_off_drag=0.5,
-        power_on_drag=0.5,
-        center_of_mass_without_motor=0.0,
-    )
-    booster_rocket.add_motor(
-        PointMassMotor(
-            thrust_source=3000, dry_mass=1.0, propellant_initial_mass=2.0, burn_time=1.0
-        ),
-        position=0.0,
-    )
-    booster_rocket.add_trapezoidal_fins(
-        n=3, root_chord=0.15, tip_chord=0.05, span=0.1, position=-0.3
-    )
-    booster = Stage(name="booster", rocket=booster_rocket, length=1.0)
-
-    sustainer_rocket = Rocket(
-        radius=0.15,
-        mass=8.0,
-        inertia=(1.0, 1.0, 0.02),
-        power_off_drag=0.5,
-        power_on_drag=0.5,
-        center_of_mass_without_motor=0.0,
-    )
-    sustainer_rocket.add_motor(hybrid_motor, position=0.0)
-    sustainer_rocket.add_nose(length=0.3, kind="conical", position=0.5)
-    sustainer = Stage(name="sustainer", rocket=sustainer_rocket, length=1.5)
-
-    vehicle = MultiStageRocket(stages=[booster, sustainer], interstage_lengths=[0.05])
-
-    vehicle.draw(filename=None)
-    ax = plt.gca()
-
-    # HybridMotor's own tank(s) get drawn via _generate_positioned_tanks
-    # (scatter markers for tank centers) - at least one must appear at
-    # the sustainer's own stacked position, distinct from the booster's
-    # region.
-    offset = vehicle._stack_position_of(sustainer)
-    tank_scatter_x = [
-        artist.get_offsets()[0][0]
-        for artist in ax.collections
-        if artist.get_offsets().shape[0] == 1
-    ]
-    booster_top = vehicle._stage_extent(booster)[1]
-    assert any(x > booster_top + offset * 0 and x > booster_top for x in tank_scatter_x)
 
 
 def test_stage_rejects_a_negative_ignition_delay():
@@ -1562,14 +813,6 @@ def test_vehicle_rejects_a_separation_on_its_top_stage():
 
     with pytest.raises(ValueError, match="top stage"):
         MultiStageRocket(stages=[booster, sustainer])
-
-
-@pytest.mark.parametrize("interstage_lengths", [[], [0.1, 0.1]])
-def test_vehicle_rejects_interstage_lengths_of_the_wrong_count(interstage_lengths):
-    with pytest.raises(ValueError, match="interstage_lengths"):
-        MultiStageRocket(
-            stages=list(_two_stage_vehicle()), interstage_lengths=interstage_lengths
-        )
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -1758,3 +1001,170 @@ def test_a_stage_free_rocket_must_be_a_rocket():
 
     with pytest.raises(TypeError, match="sustainer.*free_rocket"):
         Stage(name="sustainer", rocket=sustainer.rocket, free_rocket="sustainer")
+
+
+def _stage_rocket(radius, length, *, nose=False, fins=False, motor=None):
+    """A stage built in its own coordinate system, with its origin at its
+    own tail: a motor whose nozzle is at the tail, fins whose trailing edge
+    is at the tail, and a nose cone whose tip is ``length`` up.
+    """
+    rocket = Rocket(
+        radius=radius,
+        mass=2.0,
+        inertia=(0.1, 0.1, 0.002),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=length / 2,
+        length=length,
+    )
+    rocket.add_motor(
+        motor
+        if motor is not None
+        else PointMassMotor(
+            thrust_source=150, dry_mass=0.2, propellant_initial_mass=0.3, burn_time=1
+        ),
+        position=0.0,
+    )
+    if fins:
+        rocket.add_trapezoidal_fins(
+            n=3, root_chord=0.1, tip_chord=0.04, span=radius, position=0.1
+        )
+    if nose:
+        rocket.add_nose(length=0.2, kind="conical", position=length)
+    return rocket
+
+
+def test_stage_spans_and_deployable_positions_follow_each_stage_position():
+    # Each span runs from the stage's tail to the top its length gives, or
+    # to its nose tip, placed at the stage's position; a payload sits at its
+    # position in its carrier's coordinate system.
+    booster = Stage("booster", _stage_rocket(0.08, 1.5, fins=True))
+    sustainer = Stage(
+        "sustainer", _stage_rocket(0.06, 1.2, nose=True, fins=True), position=1.6
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=1.0,
+        inertia=(0.01, 0.01, 0.001),
+        position=0.9,
+        stage=sustainer,
+    )
+
+    stage_spans, deployable_positions = vehicle.plots._stage_and_deployable_positions(
+        vehicle.stages, vehicle.deployables
+    )
+
+    assert stage_spans == [
+        ("booster", pytest.approx(0.0), pytest.approx(1.5)),
+        ("sustainer", pytest.approx(1.6), pytest.approx(2.8)),
+    ]
+    assert deployable_positions == [("payload", pytest.approx(2.5))]
+
+
+def test_a_stage_whose_ends_are_unknown_gets_no_span():
+    # Fins only, no nose cone and no length: its top is not known.
+    rocket = Rocket(
+        radius=0.05,
+        mass=1.0,
+        inertia=(0.1, 0.1, 0.002),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.3,
+    )
+    rocket.add_trapezoidal_fins(
+        n=3, root_chord=0.1, tip_chord=0.04, span=0.05, position=0.1
+    )
+    vehicle = MultiStageRocket(stages=[Stage("booster", rocket)])
+
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
+        vehicle.stages, vehicle.deployables
+    )
+
+    assert stage_spans == []
+
+
+def test_draw_does_not_connect_a_tube_across_a_stage_boundary():
+    # Rocket.plots.draw() connects whichever surfaces end up adjacent once
+    # every stage's surfaces are merged; across a stage boundary that tube
+    # would make two stages look like one body.
+    booster = Stage("booster", _stage_rocket(0.08, 1.5, fins=True))
+    sustainer = Stage("sustainer", _stage_rocket(0.06, 1.3, nose=True), position=1.6)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    vehicle.draw(filename=None)
+    ax = plt.gca()
+
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
+        vehicle.stages, vehicle.deployables
+    )
+    assert len(stage_spans) == 2
+    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
+
+
+@pytest.mark.parametrize("count", [3, 5])
+def test_draw_shows_every_stage_and_its_motor(count):
+    # Every stage's own motor is drawn at its place, not only the bottom
+    # stage's, which is all a composed Rocket carries; middle stages have
+    # only their fins, the top one a nose cone as well.
+    stages = []
+    position = 0.0
+    for index in range(count):
+        radius = 0.09 - index * 0.01
+        motor = _small_solid_motor(
+            radius, thrust=200, grains_center_of_mass_position=0.05
+        )
+        rocket = _stage_rocket(
+            radius, 0.6, fins=True, nose=index == count - 1, motor=motor
+        )
+        stages.append(Stage(f"stage{index}", rocket, position=position))
+        position += 0.65
+    vehicle = MultiStageRocket(stages=stages)
+
+    vehicle.draw(filename=None)
+    ax = plt.gca()
+
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
+        vehicle.stages, vehicle.deployables
+    )
+    assert [name for name, _, _ in stage_spans] == [stage.name for stage in stages]
+    assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
+    grains_positions = sorted(
+        artist.get_offsets()[0][0]
+        for artist in ax.collections
+        if artist.get_label() == "Grains Center of Mass"
+    )
+    assert grains_positions == pytest.approx(
+        [stage.position + 0.05 for stage in stages]
+    )
+
+
+def test_draw_renders_a_hybrid_motor_on_an_upper_stage(hybrid_motor):
+    booster = Stage("booster", _stage_rocket(0.15, 1.0, fins=True))
+    sustainer = Stage(
+        "sustainer",
+        _stage_rocket(0.15, 1.5, nose=True, motor=hybrid_motor),
+        position=1.05,
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    vehicle.draw(filename=None)
+    ax = plt.gca()
+
+    # The hybrid motor's tanks are marked by single-point scatters, which
+    # must sit in the sustainer, above the booster.
+    tank_scatter_x = [
+        artist.get_offsets()[0][0]
+        for artist in ax.collections
+        if artist.get_offsets().shape[0] == 1
+    ]
+    assert any(x > 1.05 for x in tank_scatter_x)
+
+
+def test_stage_rejects_a_position_that_is_not_a_finite_number():
+    booster, _ = _two_stage_vehicle()
+
+    with pytest.raises(ValueError, match="position"):
+        Stage(name="sustainer", rocket=booster.rocket, position=float("nan"))
+    with pytest.raises(ValueError, match="position"):
+        Stage(name="sustainer", rocket=booster.rocket, position="1.6")
