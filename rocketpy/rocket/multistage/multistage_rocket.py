@@ -425,13 +425,10 @@ class MultiStageRocket:
             offset = self._stack_position_of(stage)
             stage_mass = stage.rocket.total_mass(0)
             distance = center_of_mass - (stage.rocket.center_of_mass(0) + offset)
-            inertia_11 += parallel_axis_theorem_from_com(
-                stage.rocket.I_11(0), stage_mass, distance
-            )
-            inertia_22 += parallel_axis_theorem_from_com(
-                stage.rocket.I_22(0), stage_mass, distance
-            )
-            inertia_33 += stage.rocket.I_33(0)
+            own_11, own_22, own_33 = _inertia_about_center_of_mass(stage.rocket)
+            inertia_11 += parallel_axis_theorem_from_com(own_11, stage_mass, distance)
+            inertia_22 += parallel_axis_theorem_from_com(own_22, stage_mass, distance)
+            inertia_33 += own_33
         for deployable in deployables:
             offset = self._deployable_offset(deployable)
             distance = center_of_mass - (deployable.position + offset)
@@ -503,6 +500,15 @@ class MultiStageRocket:
         """
         self.info()
         self.plots.all()
+
+
+def _inertia_about_center_of_mass(rocket):
+    """(I_11, I_22, I_33) of ``rocket`` at its own t=0, about its center of
+    mass. ``Rocket.I_11`` and ``I_22`` are about its center of dry mass,
+    which differs from its center of mass while it carries propellant."""
+    mass = rocket.total_mass(0)
+    shift = mass * (rocket.center_of_mass(0) - rocket.center_of_dry_mass_position) ** 2
+    return rocket.I_11(0) - shift, rocket.I_22(0) - shift, rocket.I_33(0)
 
 
 def _inert_stages(active_stages, unlit):

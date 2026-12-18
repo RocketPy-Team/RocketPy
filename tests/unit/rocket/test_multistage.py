@@ -1168,3 +1168,38 @@ def test_stage_rejects_a_position_that_is_not_a_finite_number():
         Stage(name="sustainer", rocket=booster.rocket, position=float("nan"))
     with pytest.raises(ValueError, match="position"):
         Stage(name="sustainer", rocket=booster.rocket, position="1.6")
+
+
+def test_an_inert_stage_adds_its_inertia_about_its_own_center_of_mass():
+    # Rocket.I_11 is about the center of dry mass. An inert stage carries its
+    # propellant, so its center of mass is elsewhere, and its inertia must be
+    # moved there before the parallel axis theorem moves it to the stack's.
+    booster, _ = _two_stage_vehicle()
+    sustainer_rocket = Rocket(
+        radius=0.08,
+        mass=5.0,
+        inertia=(0.5, 0.5, 0.005),
+        power_off_drag=0.3,
+        power_on_drag=0.4,
+        center_of_mass_without_motor=2.0,
+    )
+    sustainer_rocket.add_motor(
+        PointMassMotor(
+            thrust_source=50, dry_mass=0.5, propellant_initial_mass=3.0, burn_time=1
+        ),
+        position=2.5,
+    )
+    vehicle = MultiStageRocket(stages=[booster, Stage("sustainer", sustainer_rocket)])
+
+    stack = vehicle.flight_rocket(tuple(vehicle.stages))
+
+    # Point masses but the structure: sustainer about its own center of mass
+    sustainer_com = (5.0 * 2.0 + 3.5 * 2.5) / 8.5
+    sustainer_i11 = 0.5 + 5.0 * (2.0 - sustainer_com) ** 2
+    sustainer_i11 += 3.5 * (2.5 - sustainer_com) ** 2
+    stack_com = (10.0 * 0.0 + 8.5 * sustainer_com) / 18.5
+    expected = 1.0 + 10.0 * stack_com**2 + sustainer_i11
+    expected += 8.5 * (sustainer_com - stack_com) ** 2
+    assert stack.center_of_mass_without_motor == pytest.approx(stack_com)
+    assert stack.I_11_without_motor == pytest.approx(expected)
+    assert stack.I_22_without_motor == pytest.approx(expected)
