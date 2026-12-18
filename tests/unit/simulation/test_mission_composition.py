@@ -1,0 +1,143 @@
+"""Mission flies groups of stages and payloads as one Rocket built from their
+parts. These tests check what a stage brings to that Rocket in a flight: its
+place, whatever coordinate system it is built in, and its sensors.
+"""
+
+import numpy as np
+import pytest
+
+from rocketpy.motors.point_mass_motor import PointMassMotor
+from rocketpy.rocket.multistage import (
+    Deployable,
+    MultiStageRocket,
+    Stage,
+    after_burnout,
+    at_apogee,
+)
+from rocketpy.rocket.rocket import Rocket
+from rocketpy.sensors import Barometer
+from rocketpy.simulation.mission import Mission
+
+
+def _booster():
+    """A booster with its center of mass and motor at the vehicle's origin,
+    separating 0.5 s after its burnout."""
+    rocket = Rocket(
+        radius=0.1,
+        mass=10.0,
+        inertia=(1.0, 1.0, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.6,
+        center_of_mass_without_motor=0.0,
+    )
+    rocket.add_motor(
+        PointMassMotor(
+            thrust_source=400, dry_mass=1.0, propellant_initial_mass=2.0, burn_time=1
+        ),
+        position=0.0,
+    )
+    return Stage("booster", rocket, separation=after_burnout(0.5))
+
+
+def _payload_rocket():
+    return Rocket(
+        radius=0.02,
+        mass=0.2,
+        inertia=(0.001, 0.001, 0.0001),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+
+
+def _mission(vehicle, environment):
+    return Mission(
+        vehicle,
+        environment,
+        rail_length=1.0,
+        inclination=84,
+        heading=30,
+        max_time=30,
+    )
+
+
+def _sustainer_rocket(origin):
+    """The sustainer of _two_stage_vehicle, built with the origin of its
+    coordinate system at ``origin`` in the vehicle's: its center of mass and
+    its motor sit at 2.0 m in the vehicle."""
+    rocket = Rocket(
+        radius=0.08,
+        mass=5.0,
+        inertia=(0.5, 0.5, 0.005),
+        power_off_drag=0.3,
+        power_on_drag=0.4,
+        center_of_mass_without_motor=2.0 - origin,
+    )
+    rocket.add_motor(
+        PointMassMotor(
+            thrust_source=200, dry_mass=0.5, propellant_initial_mass=1.0, burn_time=1
+        ),
+        position=2.0 - origin,
+    )
+    return rocket
+
+
+def test_a_vehicle_flies_the_same_whatever_coordinate_system_its_stages_use(
+    example_plain_env,
+):
+    # The same vehicle twice: the sustainer and its payload built in the
+    # vehicle's coordinate system, or in the sustainer's own, placed with
+    # Stage(position=). Every flight must be the same.
+    missions = []
+    for origin in (0.0, 1.5):
+        sustainer = Stage("sustainer", _sustainer_rocket(origin), position=origin)
+        payload = Deployable(
+            "payload",
+            _payload_rocket(),
+            position=2.5 - origin,
+            ejection=at_apogee(),
+        )
+        vehicle = MultiStageRocket([_booster(), sustainer], deployables=[payload])
+        missions.append(_mission(vehicle, example_plain_env))
+
+    shared, own = missions[0], missions[1]
+    assert [name for _, name in own.timeline] == [name for _, name in shared.timeline]
+    np.testing.assert_allclose(
+        [time for time, _ in own.timeline], [time for time, _ in shared.timeline]
+    )
+    for body in ("booster", "sustainer", "payload"):
+        np.testing.assert_allclose(
+            np.asarray(own.flights[body][-1].solution)[:, :7],
+            np.asarray(shared.flights[body][-1].solution)[:, :7],
+            rtol=1e-9,
+            atol=1e-9,
+        )
+
+
+@pytest.mark.parametrize("ignition_delay", [0.0, 0.3])
+def test_a_stacked_stage_keeps_the_sensor_its_events_read(
+    example_plain_env, ignition_delay
+):
+    # The sustainer's parachute trigger reads its own barometer, while the
+    # stack flies, and after a delayed ignition; the readings land on the
+    # user's own sensor.
+    sustainer_rocket = _sustainer_rocket(1.5)
+    barometer = Barometer(sampling_rate=50, name="Barometer")
+    sustainer_rocket.add_sensor(barometer, 0.5)
+    pressures = []
+
+    def trigger(context):
+        pressures.append(context.sensors.barometer.pressure)
+        return context.state.vz < 0
+
+    sustainer_rocket.add_parachute("main", 1.0, trigger, sampling_rate=50)
+    sustainer = Stage(
+        "sustainer", sustainer_rocket, position=1.5, ignition_delay=ignition_delay
+    )
+    vehicle = MultiStageRocket([_booster(), sustainer])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    assert pressures
+    assert barometer.measured_data
+    assert any(name == "impact:sustainer" for _, name in mission.timeline)

@@ -1,6 +1,7 @@
 """One stage of a multistage rocket."""
 
 import math
+from copy import copy
 from numbers import Real
 
 from rocketpy.rocket.multistage.separable_body import SeparableBody
@@ -158,21 +159,31 @@ class Stage(SeparableBody):
         self.position = position
         _check_free_rocket(name, rocket, free_rocket)
         self.free_rocket = free_rocket
+        # Set by Mission on its own copy of a stage that ignites later than
+        # its motor's own t=0: the motor, time-shifted to mission time, and
+        # the mission time of its ignition.
+        self._shifted_motor = None
+        self._ignition_time = 0.0
+
+    @property
+    def _motor(self):
+        """The motor this stage fires with in a mission: its rocket's, or
+        the time-shifted copy Mission gave it."""
+        return (
+            self._shifted_motor
+            if self._shifted_motor is not None
+            else (self.rocket.motor)
+        )
 
     def _flying_alone(self):
         """This stage as it flies when it is the only stage flying: its
         free_rocket in place of its rocket, if it has one."""
         if self.free_rocket is None:
             return self
-        return Stage(
-            name=self.name,
-            rocket=self.free_rocket,
-            position=self.position,
-            separation=self.separation,
-            separation_delta_v=self.separation_delta_v,
-            ignition=self.ignition,
-            ignition_delay=self.ignition_delay,
-        )
+        alone = copy(self)
+        alone.rocket = self.free_rocket
+        alone.free_rocket = None
+        return alone
 
 
 def _check_free_rocket(name, rocket, free_rocket):

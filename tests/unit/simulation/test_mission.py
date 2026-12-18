@@ -2804,10 +2804,12 @@ def test_a_time_shifted_motor_keeps_its_vacuum_thrust(reference_pressure):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         (shifted,) = Mission._shift_motor_ignition((stage,), 10.0)
-        shifted_vacuum = shifted.rocket.motor.vacuum_thrust(11.0)
+        shifted_vacuum = shifted._motor.vacuum_thrust(11.0)
         original_vacuum = motor.vacuum_thrust(1.0)
 
     assert shifted_vacuum == pytest.approx(original_vacuum)
+    # The stage's own rocket and motor are left as they were
+    assert shifted.rocket is rocket and rocket.motor is motor
 
 
 def test_events_that_flight_also_marks_look_the_same_in_mission_plots(

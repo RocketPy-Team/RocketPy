@@ -1,16 +1,10 @@
 """The launch vehicle that stacks stages and carries deployables."""
 
-import numpy as np
-
-from rocketpy.mathutils.vector_matrix import Vector
-from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
+from rocketpy.rocket.multistage.composition import Part, compose
 from rocketpy.rocket.multistage.deployable import Deployable
 from rocketpy.rocket.multistage.stage import Stage
-from rocketpy.rocket.point_mass_rocket import PointMassRocket
-from rocketpy.rocket.rocket import Rocket
-from rocketpy.tools import parallel_axis_theorem_from_com
 
 
 class MultiStageRocket:
@@ -233,189 +227,58 @@ class MultiStageRocket:
 
     def _compose(self, active_stages, carried_deployables=(), unlit=False):
         """The Rocket of :meth:`flight_rocket`, built from each stage's
-        ``rocket`` as given, with no stage swapped for its ``free_rocket``."""
-        bottom_rocket = active_stages[0].rocket
-        bottom_offset = self._stack_position_of(active_stages[0])
-        if self._flies_as_its_own_rocket(active_stages, carried_deployables, unlit):
-            return bottom_rocket
+        ``rocket`` as given, with no stage swapped for its ``free_rocket``,
+        in the coordinate system of the bottom stage.
 
-        total_mass, center_of_mass = self._compose_mass_and_center_of_mass(
-            active_stages, carried_deployables, unlit
-        )
-        inertia_11, inertia_22, inertia_33 = self._compose_inertia(
-            active_stages, carried_deployables, center_of_mass, unlit
-        )
-
-        radius = max(stage.rocket.radius for stage in active_stages)
-        # The overrides describe the full stack, not what is left of it
-        # after a separation.
-        full_stack = self._is_full_stack(active_stages)
-        power_off_drag = (
-            self.stack_power_off_drag
-            if full_stack and self.stack_power_off_drag is not None
-            else self._derive_stack_drag(active_stages, "power_off_drag", radius)
-        )
-        power_on_drag = (
-            self.stack_power_on_drag
-            if full_stack and self.stack_power_on_drag is not None
-            else self._derive_stack_drag(active_stages, "power_on_drag", radius)
-        )
-
-        composed_rocket = Rocket(
-            radius=radius,
-            mass=total_mass,
-            inertia=(inertia_11, inertia_22, inertia_33),
-            power_off_drag=power_off_drag,
-            power_on_drag=power_on_drag,
-            center_of_mass_without_motor=center_of_mass,
-            coordinate_system_orientation=bottom_rocket.coordinate_system_orientation,
-        )
-        composed_rocket.add_motor(
-            EmptyMotor() if unlit else bottom_rocket.motor,
-            bottom_rocket.motor_position + bottom_offset,
-        )
-        self._add_rail_buttons(composed_rocket, active_stages)
-        # A stage's parachutes fly only once it flies alone, payloads aboard
-        # or not: a booster's drogue stays packed under the stage above it.
-        if len(active_stages) == 1:
-            composed_rocket.parachutes = [
-                parachute._copy_for_flight() for parachute in bottom_rocket.parachutes
-            ]
-        for stage in active_stages:
-            offset = self._stack_position_of(stage)
-            for surface, position, *_ in stage.rocket.aerodynamic_surfaces:
-                shifted_position = (
-                    position
-                    if offset == 0.0
-                    else Vector([position.x, position.y, position.z + offset])
-                )
-                # add_surfaces, not aerodynamic_surfaces.add, so the stack
-                # gets every check a Rocket makes (e.g. controllables whose
-                # names clash across stages). The center of pressure, the
-                # margins and surfaces_cp_to_cdm are rebuilt by the Rocket
-                # itself whenever its surfaces change.
-                composed_rocket.add_surfaces(surface, shifted_position)
-
-        return composed_rocket
-
-    def _flies_as_its_own_rocket(self, active_stages, carried_deployables, unlit):
-        """Whether a single lit stage flies with nothing changed, so that
-        its own Rocket serves: no deployables, no stack offset and, if it is
-        the whole vehicle, no stack drag overrides.
+        A lone stage that fires with its own motor, with nothing aboard and
+        nothing replacing its drag, flies as its own Rocket. Every other
+        group flies as a new Rocket built from its stages' parts (see
+        :mod:`rocketpy.rocket.multistage.composition`).
         """
-        overridden = self._is_full_stack(active_stages) and (
-            self.stack_power_off_drag is not None
-            or self.stack_power_on_drag is not None
-        )
-        return (
-            len(active_stages) == 1
+        bottom = active_stages[0]
+        lone = len(active_stages) == 1
+        overrides = self._drag_overrides(active_stages)
+        if (
+            lone
             and not carried_deployables
             and not unlit
-            and self._stack_position_of(active_stages[0]) == 0
-            and not overridden
+            and bottom._shifted_motor is None
+            and overrides == (None, None)
+        ):
+            return bottom.rocket
+        frame = bottom.position
+        parts = [
+            Part(
+                stage.rocket,
+                stage.position - frame,
+                bottom._motor if stage is bottom and not unlit else None,
+            )
+            for stage in active_stages
+        ]
+        payloads = [
+            Part(
+                deployable.rocket,
+                self._deployable_offset(deployable) + deployable.position - frame,
+            )
+            for deployable in carried_deployables
+        ]
+        power_off_drag, power_on_drag = overrides
+        return compose(
+            parts,
+            payloads,
+            lone=lone,
+            power_off_drag=power_off_drag,
+            power_on_drag=power_on_drag,
         )
 
-    def _is_full_stack(self, active_stages):
-        """Whether ``active_stages`` is every stage of the vehicle, the
-        configuration the stack drag overrides describe.
-        """
-        return len(active_stages) == len(self.stages)
-
-    def _add_rail_buttons(self, composed_rocket, active_stages):
-        """Give ``composed_rocket`` the rail buttons of the lowest active
-        stage that has any, shifted by that stage's stack offset.
-
-        A Rocket rides the rail on one pair of rail buttons, and the lowest
-        pair is the one that decides how the stack leaves the rail: it is
-        guided until its second lowest button leaves, then pivots on the
-        lowest. With every stage stacked above the one below it, those are
-        the two buttons of the lowest stage that has any.
-        """
-        rail_stages = [
-            stage for stage in active_stages if len(stage.rocket.rail_buttons)
-        ]
-        if not rail_stages:
-            return
-        stage = rail_stages[0]
-        offset = self._stack_position_of(stage)
-        for buttons, position in stage.rocket.rail_buttons:
-            composed_rocket.rail_buttons.add(buttons, position + Vector([0, 0, offset]))
-
-    def _compose_mass_and_center_of_mass(self, active_stages, deployables, unlit=False):
-        """Total structural mass and its center, without the bottom
-        stage's motor (attached separately by the caller) unless the
-        stack is ``unlit``. Every position is shifted by its stage's
-        ``position``.
-        """
-        total_mass = 0.0
-        weighted_com = 0.0
-        if not unlit:
-            bottom_rocket = active_stages[0].rocket
-            bottom_offset = self._stack_position_of(active_stages[0])
-            total_mass = bottom_rocket.mass
-            weighted_com = bottom_rocket.mass * (
-                bottom_rocket.center_of_mass_without_motor + bottom_offset
-            )
-        for stage in _inert_stages(active_stages, unlit):
-            offset = self._stack_position_of(stage)
-            stage_mass = stage.rocket.total_mass(0)
-            total_mass += stage_mass
-            weighted_com += stage_mass * (stage.rocket.center_of_mass(0) + offset)
-        for deployable in deployables:
-            payload = deployable.rocket
-            payload_mass = payload.total_mass(0)
-            total_mass += payload_mass
-            weighted_com += payload_mass * self._deployable_center_of_mass(deployable)
-        return total_mass, weighted_com / total_mass
-
-    def _compose_inertia(self, active_stages, deployables, center_of_mass, unlit=False):
-        """I_11/I_22/I_33 about ``center_of_mass``, via the parallel axis
-        theorem, matching the mass composition in
-        ``_compose_mass_and_center_of_mass`` (including stack offsets).
-        """
-        inertia_11 = inertia_22 = inertia_33 = 0.0
-        if not unlit:
-            bottom_rocket = active_stages[0].rocket
-            bottom_offset = self._stack_position_of(active_stages[0])
-            bottom_distance = center_of_mass - (
-                bottom_rocket.center_of_mass_without_motor + bottom_offset
-            )
-            inertia_11 = parallel_axis_theorem_from_com(
-                bottom_rocket.I_11_without_motor, bottom_rocket.mass, bottom_distance
-            )
-            inertia_22 = parallel_axis_theorem_from_com(
-                bottom_rocket.I_22_without_motor, bottom_rocket.mass, bottom_distance
-            )
-            inertia_33 = bottom_rocket.I_33_without_motor
-        for stage in _inert_stages(active_stages, unlit):
-            offset = self._stack_position_of(stage)
-            stage_mass = stage.rocket.total_mass(0)
-            distance = center_of_mass - (stage.rocket.center_of_mass(0) + offset)
-            own_11, own_22, own_33 = _inertia_about_center_of_mass(stage.rocket)
-            inertia_11 += parallel_axis_theorem_from_com(own_11, stage_mass, distance)
-            inertia_22 += parallel_axis_theorem_from_com(own_22, stage_mass, distance)
-            inertia_33 += own_33
-        for deployable in deployables:
-            payload_mass = deployable.rocket.total_mass(0)
-            distance = center_of_mass - self._deployable_center_of_mass(deployable)
-            own_11, own_22, own_33 = _inertia_about_center_of_mass(deployable.rocket)
-            inertia_11 += parallel_axis_theorem_from_com(own_11, payload_mass, distance)
-            inertia_22 += parallel_axis_theorem_from_com(own_22, payload_mass, distance)
-            inertia_33 += own_33
-        return inertia_11, inertia_22, inertia_33
-
-    def _derive_stack_drag(self, active_stages, attr_name, stack_radius):
-        """Default stack drag curve: each stage's own curve, rescaled by
-        its own reference area and summed, referenced to the stack area.
-        Documented approximation: ignores interstage interference.
-        """
-        stack_area = np.pi * stack_radius**2
-        combined = None
-        for stage in active_stages:
-            stage_rocket = stage.rocket
-            scaled = getattr(stage_rocket, attr_name) * (stage_rocket.area / stack_area)
-            combined = scaled if combined is None else combined + scaled
-        return combined
+    def _drag_overrides(self, active_stages):
+        """(power_off_drag, power_on_drag) replacing the drag of
+        ``active_stages``, each None when it is not replaced. The stack drag
+        overrides describe the full stack, not what is left of it after a
+        separation."""
+        if len(active_stages) != len(self.stages):
+            return None, None
+        return self.stack_power_off_drag, self.stack_power_on_drag
 
     def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draws the stacked vehicle in a matplotlib figure: every stage's
@@ -463,25 +326,6 @@ class MultiStageRocket:
         """
         self.info()
         self.plots.all()
-
-
-def _inertia_about_center_of_mass(rocket):
-    """(I_11, I_22, I_33) of ``rocket`` at its own t=0, about its center of
-    mass. ``Rocket.I_11`` and ``I_22`` are about its center of dry mass,
-    which differs from its center of mass while it carries propellant. A
-    PointMassRocket has none."""
-    if isinstance(rocket, PointMassRocket):
-        return 0.0, 0.0, 0.0
-    mass = rocket.total_mass(0)
-    shift = mass * (rocket.center_of_mass(0) - rocket.center_of_dry_mass_position) ** 2
-    return rocket.I_11(0) - shift, rocket.I_22(0) - shift, rocket.I_33(0)
-
-
-def _inert_stages(active_stages, unlit):
-    """The stages riding along not yet ignited: all of them when the stack
-    is unlit, otherwise every stage above the firing bottom one.
-    """
-    return active_stages if unlit else active_stages[1:]
 
 
 def _check_stages(stages):

@@ -12,6 +12,7 @@ from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.mission_plots import _MissionPlots
 from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
+from rocketpy.rocket.multistage.composition import Part, compose
 from rocketpy.rocket.multistage.stage import _check_free_rocket
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
@@ -538,7 +539,7 @@ class Mission:
 
         departing_initial = self._handoff_state(
             ending_state, rocket, departing_rocket, departing_delta_v
-        )
+        )  # both in the bottom stage's coordinate system
         self._walk(
             (bottom,),
             departing_deployables,
@@ -549,14 +550,21 @@ class Mission:
             deployed_parachutes=deployed_parachutes,
         )
 
+        # The rest of the stack flies in the coordinate system of its own
+        # bottom stage, ``frame_shift`` up from the one that separated
+        frame_shift = remaining_stages[0].position - bottom.position
         if remaining_stages[0].ignition is not None:
             unlit_rocket = self._unlit_rocket(
                 remaining_stages,
                 remaining_deployables,
-                bottom.rocket.motor.burn_out_time,
+                bottom._motor.burn_out_time,
             )
             remaining_initial = self._handoff_state(
-                ending_state, rocket, unlit_rocket, remaining_delta_v
+                ending_state,
+                rocket,
+                unlit_rocket,
+                remaining_delta_v,
+                frame_shift=frame_shift,
             )
             self._walk(
                 remaining_stages,
@@ -575,7 +583,11 @@ class Mission:
             shifted_stages, remaining_deployables
         )
         remaining_initial = self._handoff_state(
-            ending_state, rocket, ignited_rocket, remaining_delta_v
+            ending_state,
+            rocket,
+            ignited_rocket,
+            remaining_delta_v,
+            frame_shift=frame_shift,
         )
         self._walk(
             shifted_stages,
@@ -703,7 +715,16 @@ class Mission:
         if powered:
             # Flight runs in mission time: the deployable's motor ignites
             # at the ejection, not at its own t=0 long before it.
-            payload_rocket = self._rocket_igniting_at(payload_rocket, ejection_time)
+            payload_rocket = compose(
+                [
+                    Part(
+                        payload_rocket,
+                        0.0,
+                        self._motor_igniting_at(payload_rocket.motor, ejection_time),
+                    )
+                ],
+                lone=True,
+            )
         carrier_delta_v, deployable_delta_v = self._momentum_split(
             carrier_rocket.total_mass(ejection_time),
             payload_rocket.total_mass(ejection_time),
@@ -725,11 +746,12 @@ class Mission:
         )
 
         # The deployable's Flight follows its center of dry mass: where it
-        # sits in the vehicle's coordinate system, along the Flight's axis.
+        # sits in the carrier's coordinate system, that of its bottom stage.
         payload_dry_center = (
             self.vehicle._deployable_offset(deployable)
             + deployable.position
             + payload_rocket.center_of_dry_mass_position
+            - active_stages[0].position
         )
         deployable_initial = self._handoff_state(
             ending_state,
@@ -823,15 +845,9 @@ class Mission:
                 self.timeline.append((flight.t_final, f"end:{body.name}"))
         stage = bodies[0]
         if isinstance(stage, Stage) and not isinstance(flight.rocket.motor, EmptyMotor):
-            original = self.vehicle.stages[self.vehicle._index_of_stage(stage)]
-            # Ignition marks the origin of this stage's motor clock.
-            ignition_time = (
-                stage.rocket.motor.burn_start_time
-                - original.rocket.motor.burn_start_time
-            )
             for kind, time in (
-                ("ignition", ignition_time),
-                ("burnout", stage.rocket.motor.burn_out_time),
+                ("ignition", stage._ignition_time),
+                ("burnout", stage._motor.burn_out_time),
             ):
                 if flight.solution[0][0] <= time <= flight.t_final:
                     self._record_motor_event(stage, kind, time)
@@ -911,7 +927,13 @@ class Mission:
 
     @staticmethod
     def _handoff_state(
-        state, parent_rocket, child_rocket, delta_v, *, axial_offset=None
+        state,
+        parent_rocket,
+        child_rocket,
+        delta_v,
+        *,
+        frame_shift=0.0,
+        axial_offset=None,
     ):
         """Transform a flight's ending state into a child's
         initial_solution.
@@ -924,7 +946,9 @@ class Mission:
         in the body frame). Quaternion, angular velocity and time are
         unchanged - same body frame, same instant, absolute mission time.
         ``axial_offset`` is a displacement along the Flight body axis in
-        meters. If omitted, both CDMs are assumed to share stack coordinates.
+        meters. If omitted, it is worked out from both CDMs, with the
+        origin of the child's coordinate system ``frame_shift`` up the
+        parent's, the difference of their bottom stages' positions.
         """
         t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3 = state
         position = Vector([x, y, z])
@@ -935,6 +959,7 @@ class Mission:
         if axial_offset is None:
             axial_offset = parent_rocket._csys * (
                 child_rocket.center_of_dry_mass_position
+                + frame_shift
                 - parent_rocket.center_of_dry_mass_position
             )
         d = Vector([0, 0, axial_offset])
@@ -963,34 +988,26 @@ class Mission:
         instead of its own local t=0.
 
         Returns a new active_stages tuple - the bottom stage replaced by
-        a shifted copy, everything else unchanged. Callers must use this
-        returned tuple for the rest of that configuration's life (not
-        the original active_stages), or a later recomposition (e.g. a
+        a copy that fires the shifted motor, everything else unchanged. The
+        copy shares the stage's Rocket, which is not changed. Callers must
+        use this returned tuple for the rest of that configuration's life
+        (not the original active_stages), or a later recomposition (e.g. a
         deployable ejecting afterwards) would silently lose the shift.
         """
         bottom = active_stages[0]
-        shifted_stage = Stage(
-            name=bottom.name,
-            rocket=Mission._rocket_igniting_at(bottom.rocket, ignition_time),
-            separation=bottom.separation,
-            separation_delta_v=bottom.separation_delta_v,
-            ignition=bottom.ignition,
-            ignition_delay=bottom.ignition_delay,
-            position=bottom.position,
-            free_rocket=(
-                None
-                if bottom.free_rocket is None
-                else Mission._rocket_igniting_at(bottom.free_rocket, ignition_time)
-            ),
+        shifted_stage = copy(bottom)
+        shifted_stage._shifted_motor = Mission._motor_igniting_at(
+            bottom.rocket.motor, ignition_time
         )
+        shifted_stage._ignition_time = ignition_time
         return (shifted_stage,) + active_stages[1:]
 
     @staticmethod
-    def _rocket_igniting_at(rocket, ignition_time):
-        """A copy of ``rocket`` whose motor is time-shifted so it ignites
-        at ``ignition_time`` (absolute mission time) instead of its own
-        local t=0. ``rocket`` itself is left unchanged."""
-        motor = deepcopy(rocket.motor)
+    def _motor_igniting_at(motor, ignition_time):
+        """A copy of ``motor`` time-shifted so it ignites at
+        ``ignition_time`` (absolute mission time) instead of its own local
+        t=0. ``motor`` itself is left unchanged."""
+        motor = deepcopy(motor)
         for attr_name in _MOTOR_TIME_FUNCTIONS:
             if attr_name == "vacuum_thrust" and attr_name not in vars(motor):
                 # Not computed yet: built from the shifted thrust when first
@@ -1007,18 +1024,7 @@ class Mission:
         )
         motor.burn_start_time += ignition_time
         motor.burn_out_time += ignition_time
-
-        # Copy parachute event callbacks with their new parachute instance.
-        recovery_copies = {
-            id(parachute): parachute._copy_for_flight()
-            for parachute in rocket.parachutes
-        }
-        shifted_rocket = deepcopy(rocket, recovery_copies)
-        # Swapping in the shifted copy of the rocket's own motor: clear the
-        # old one first, as Rocket warns when a motor replaces another.
-        shifted_rocket.motor = EmptyMotor()
-        shifted_rocket.add_motor(motor, rocket.motor_position)
-        return shifted_rocket
+        return motor
 
     @staticmethod
     def _shifted(function, offset):
