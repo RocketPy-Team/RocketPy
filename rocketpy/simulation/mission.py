@@ -104,8 +104,9 @@ class Mission:
         Whether every Flight reports its progress.
     Mission.flights : list of Flight
         Every Flight of the mission, each once, in the order they were
-        simulated: at each split, the departing body is flown to the end
-        before the rest flies on. The list works with
+        simulated. At a separation, the stage that falls away is flown to
+        the end before the rest flies on; at an ejection, the carrier is
+        flown to the end before the payload. The list works with
         :class:`~rocketpy.plots.compare.compare_flights.CompareFlights`,
         e.g. ``CompareFlights(mission.flights).velocities()``.
     Mission.flights_by_body : dict

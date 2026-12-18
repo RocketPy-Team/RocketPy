@@ -4,7 +4,10 @@ Flight flies one Rocket. While several stages fly stacked, or a stage
 carries payloads, Mission flies a Rocket built from them here. It is
 always a new Rocket: the stages' own Rockets are never changed or copied,
 so a sensor, a controller or an effector stays the object the user added,
-and what it records during the flight is read from it afterwards.
+and what an event reads from a sensor is what that sensor measures. Flight
+resets each sensor when it starts, so after a mission a sensor holds the
+readings of the last Flight it flew in; each Flight's ``sensor_history``
+keeps its own.
 
 Every part of a Rocket has a rule below, in ``PART_RULES``. A test fails
 when Rocket gains an attribute that has none, so that a new part is never

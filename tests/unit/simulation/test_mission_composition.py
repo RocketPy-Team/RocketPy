@@ -118,12 +118,14 @@ def test_a_vehicle_flies_the_same_whatever_coordinate_system_its_stages_use(
 
 
 @pytest.mark.parametrize("ignition_delay", [0.0, 0.3])
-def test_a_stacked_stage_keeps_the_sensor_its_events_read(
+def test_a_stage_sensor_reads_in_every_flight_of_its_stage(
     example_plain_env, ignition_delay
 ):
-    # The sustainer's parachute trigger reads its own barometer, while the
-    # stack flies, and after a delayed ignition; the readings land on the
-    # user's own sensor.
+    # The sustainer's barometer reads while the stack flies and once the
+    # sustainer flies alone; its parachute trigger, which only a lone stage
+    # has, reads the user's own sensor. Flight resets a
+    # sensor when it starts, so each Flight's sensor_history keeps its own
+    # readings and the sensor keeps the last Flight's.
     sustainer_rocket = _sustainer_rocket(1.5)
     barometer = Barometer(sampling_rate=50, name="Barometer")
     sustainer_rocket.add_sensor(barometer, 0.5)
@@ -141,8 +143,15 @@ def test_a_stacked_stage_keeps_the_sensor_its_events_read(
 
     mission = _mission(vehicle, example_plain_env)
 
+    flights = mission.flights_by_body["sustainer"]
+    assert [flight.name for flight in flights] == ["booster+sustainer", "sustainer"]
+    for flight in flights:
+        middle = (flight.solution[0][0] + flight.t_final) / 2
+        assert flight.sensor_history["Barometer"].pressure(middle) == pytest.approx(
+            example_plain_env.pressure(flight.z(middle)), rel=1e-3
+        )
     assert pressures
-    assert barometer.measured_data
+    assert barometer.measured_data[0][0] == pytest.approx(flights[-1].solution[0][0])
     assert any(name == "impact:sustainer" for _, name in mission.timeline)
 
 
