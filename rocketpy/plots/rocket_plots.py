@@ -5,7 +5,14 @@ import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors import HybridMotor, LiquidMotor, SolidMotor
-from rocketpy.rocket.aero_surface import ControlFins, Fin, Fins, NoseCone, Tail
+from rocketpy.rocket.aero_surface import (
+    BodyTube,
+    ControlFins,
+    Fin,
+    Fins,
+    NoseCone,
+    Tail,
+)
 from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 
 from .plot_helpers import show_or_save_fig, show_or_save_plot
@@ -392,6 +399,8 @@ class _RocketPlots:
                 self._draw_nose_cone(ax, surface, position.z, drawn_surfaces, vis_args)
             elif isinstance(surface, Tail):
                 self._draw_tail(ax, surface, position.z, drawn_surfaces, vis_args)
+            elif isinstance(surface, BodyTube):
+                self._draw_body_tube(ax, surface, position.z, drawn_surfaces, vis_args)
             elif isinstance(surface, Fins):
                 self._draw_fins(
                     ax, surface, position.z, drawn_surfaces, vis_args, plane
@@ -435,6 +444,20 @@ class _RocketPlots:
         drawn_surfaces.append(
             (surface, x_nosecone[-1], surface.rocket_radius, x_nosecone[-1])
         )
+
+    def _draw_body_tube(self, ax, surface, position, drawn_surfaces, vis_args):
+        """Draws a body tube and saves the position of the points of interest
+        for the tubes that follow it."""
+        x_tube = -self.rocket._csys * surface.shape_vec[0] + position
+        y_tube = surface.shape_vec[1]
+        for side in (1, -1):
+            ax.plot(
+                x_tube,
+                side * y_tube,
+                color=vis_args["body"],
+                linewidth=vis_args["line_width"],
+            )
+        drawn_surfaces.append((surface, position, surface.radius, x_tube[-1]))
 
     def _draw_tail(self, ax, surface, position, drawn_surfaces, vis_args):
         """Draws the tail and saves the position of the points of interest

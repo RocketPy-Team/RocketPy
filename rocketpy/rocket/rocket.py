@@ -688,6 +688,11 @@ class Rocket:
         return self.aerodynamic_surfaces.get_by_type(Tail)
 
     @property
+    def body_tubes(self):
+        """A list with all the body tubes currently added to the rocket."""
+        return self.aerodynamic_surfaces.get_by_type(BodyTube)
+
+    @property
     def air_brakes(self):
         """A list with all the air brakes currently added to the rocket."""
         return self.aerodynamic_surfaces.get_by_type(AirBrakes)
@@ -1045,7 +1050,8 @@ class Rocket:
         The aerodynamic center is the point where the extra aerodynamic force
         appears when the rocket tilts a little away from the airflow. The rocket
         is stable when it is behind the center of mass. For a rocket built from
-        nose cones, fins and tails it is the center of pressure.
+        nose cones, fins and tails, without a body tube, it is the center of
+        pressure.
         """
         self._refresh_aerodynamic_center()
         return self._aerodynamic_center
@@ -1116,7 +1122,8 @@ class Rocket:
         The center of pressure is the point where the whole aerodynamic force
         on the rocket acts. For a rocket built from nose cones, fins and tails
         it does not move with the angle of attack and equals
-        :attr:`cp_position`.
+        :attr:`cp_position`. With a body tube it moves toward the nose as the
+        angle grows (see :meth:`add_body_tube`).
 
         Parameters
         ----------
@@ -1246,8 +1253,9 @@ class Rocket:
 
         The ``length`` given when the rocket was built, if any. Otherwise it is
         measured from the rocket's parts: from the tip of the nose cone to the
-        aft-most point among the tails, the fins and the motor nozzle. This
-        needs a nose cone and at least one of a tail, a fin set or a motor.
+        aft-most point among the body tubes, the tails, the fins and the motor
+        nozzle. This needs a nose cone and at least one of a body tube, a
+        tail, a fin set or a motor.
         Without them (for example a rocket described only by a
         :class:`rocketpy.GenericSurface`) the two ends are not known and the
         length is ``None``; give ``length`` when building the rocket instead.
@@ -1271,7 +1279,7 @@ class Rocket:
             if isinstance(surface, NoseCone):
                 has_nose = True
                 axial_extent = surface.length
-            elif isinstance(surface, Tail):
+            elif isinstance(surface, (Tail, BodyTube)):
                 has_aft_end = True
                 axial_extent = surface.length
             elif isinstance(surface, (Fins, Fin)):
@@ -1551,9 +1559,12 @@ class Rocket:
         the angle of attack.
 
         ``True`` for a rocket built from nose cones, fins and tails. ``False``
-        when a :class:`rocketpy.GenericSurface` has a force that does not, such
-        as a body-lift term; the stability margin then varies with the angle of
-        attack (see :meth:`neutral_point`). Checked up to 15 degrees, at Mach 0.3, 0.9 and 2.
+        when the rocket has a body tube, whose force grows with the square of
+        the sine of the angle (see :meth:`add_body_tube`), or a
+        :class:`rocketpy.GenericSurface` with a force that does not grow in
+        proportion; the stability margin then varies with the angle of attack
+        (see :meth:`neutral_point`). Checked up to 15 degrees, at Mach 0.3,
+        0.9 and 2.
         """
         self._refresh_margins()
         return self._is_incidence_linear
@@ -1580,9 +1591,33 @@ class Rocket:
             Dictionary mapping the relative position of each aerodynamic
             surface center of pressure to the rocket's center of mass.
         """
+        self._evaluate_body()
         for surface, position in self.aerodynamic_surfaces:
             self.__evaluate_single_surface_cp_to_cdm(surface, position)
         return self.surfaces_cp_to_cdm
+
+    def _evaluate_body(self):
+        """Tell the parts of the rocket's body (nose cones, body tubes and
+        tails) how long the whole body is, in rocket diameters, which their
+        body lift depends on.
+
+        The body goes from the front of the first of those parts to the back
+        of the last one. Without a body tube the body is not described, and
+        the parts are told so: they then have no body lift."""
+        parts = [
+            (surface, position.z)
+            for surface, position in self.aerodynamic_surfaces
+            if isinstance(surface, (NoseCone, BodyTube, Tail))
+        ]
+        fineness = None
+        if any(isinstance(surface, BodyTube) for surface, _ in parts):
+            # Each part runs from its position one length toward the tail
+            ends = [z for _, z in parts] + [
+                z - self._csys * surface.length for surface, z in parts
+            ]
+            fineness = (max(ends) - min(ends)) / (2 * self.radius)
+        for surface, _ in parts:
+            surface._set_body_fineness(fineness)
 
     def _from_center_of_dry_mass(self, position):
         """Return a point given in the user's coordinate system as the
@@ -2157,6 +2192,7 @@ class Rocket:
                 self._surfaces_at_center_of_dry_mass.add(surface)
             else:
                 self._surfaces_at_center_of_dry_mass.discard(surface)
+            self._evaluate_body()
         self.__evaluate_single_surface_cp_to_cdm(surface, position)
 
     def add_surfaces(self, surfaces, positions):
@@ -2738,31 +2774,36 @@ class Rocket:
         self.add_surfaces(tail, position)
         return tail
 
-    def add_body_tube(
-        self, length, position, radius=None, rocket_radius=None, name="Body Tube"
-    ):
-        """Create a new constant-radius body tube, storing it as part of the
-        aerodynamic_surfaces list. The tube produces no slender-body normal
-        force; its in-flight lift comes entirely from the nonlinear Galejs
-        body-lift term applied at the planform centroid.
+    def add_body_tube(self, length, position, radius=None, name="Body Tube"):
+        """Create a body tube, a section of the body with a constant diameter,
+        and add it to the rocket.
+
+        Adding a body tube turns on the body lift of the rocket: the force of
+        the air that crosses the body sideways when the rocket flies at an
+        angle of attack. It then acts on the tube and on the rocket's nose
+        cones and tails. It is negligible at small angles and comparable to
+        the force of the fins at 15 to 20 degrees, and it acts near the middle
+        of the body, so it moves the center of pressure forward as the angle
+        grows. It also resists the rotation of the rocket. A rocket without a
+        body tube has no body lift.
+
+        The static margin and the stability margin at zero angle of attack do
+        not change. :meth:`center_of_pressure`, :meth:`neutral_point` and the
+        stability margin along a flight do.
 
         Parameters
         ----------
         length : int, float
-            Body tube length in meters. Must be a positive value.
+            Length of the tube, in meters. Must be positive.
         position : int, float
-            Tube position relative to the rocket's coordinate system. By tube
-            position, understand the point belonging to the tube which is
-            highest in the rocket coordinate system (i.e. the point closest to
-            the nose cone).
+            Position of the tube in the rocket's coordinate system, in meters:
+            the point of the tube closest to the nose cone.
         radius : int, float, optional
-            Body tube outer radius in meters. If None, which is default, the
-            rocket radius will be used.
-        rocket_radius : int, float, optional
-            Reference radius used for lift coefficient normalization. If None,
-            which is default, the rocket radius will be used.
-        name : string
-            Body tube name. Default is "Body Tube".
+            Outer radius of the tube, in meters. Default is ``None``, which
+            uses the rocket's radius. Give it for a section whose diameter
+            differs from the rocket's.
+        name : str, optional
+            Name of the tube. Default is "Body Tube".
 
         See Also
         --------
@@ -2771,11 +2812,27 @@ class Rocket:
         Returns
         -------
         body_tube : BodyTube
-            BodyTube object created.
+            The body tube created.
+
+        Examples
+        --------
+        A tube between the base of the nose cone and the top of the tail:
+
+        >>> from rocketpy import Rocket
+        >>> rocket = Rocket(
+        ...     radius=0.0635, mass=14.426, inertia=(6.321, 6.321, 0.034),
+        ...     power_off_drag=0.5, power_on_drag=0.5,
+        ...     center_of_mass_without_motor=0,
+        ... )
+        >>> nose = rocket.add_nose(length=0.55829, kind="von karman", position=1.278)
+        >>> tube = rocket.add_body_tube(length=1.914366, position=0.71971)
+        >>> tail = rocket.add_tail(
+        ...     top_radius=0.0635, bottom_radius=0.0435, length=0.060,
+        ...     position=-1.194656,
+        ... )
         """
         radius = self.radius if radius is None else radius
-        rocket_radius = self.radius if rocket_radius is None else rocket_radius
-        body_tube = BodyTube(length, radius, rocket_radius, name)
+        body_tube = BodyTube(length, radius, self.radius, name)
         self.add_surfaces(body_tube, position)
         return body_tube
 

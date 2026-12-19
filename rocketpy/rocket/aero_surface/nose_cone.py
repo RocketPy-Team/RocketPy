@@ -196,7 +196,6 @@ class NoseCone(_BarrowmanSurface):
 
         self.evaluate_lift_coefficient()
         self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
 
         # Translate the Barrowman geometry (clalpha, cpz) into generic-surface
         # coefficients.
@@ -210,6 +209,17 @@ class NoseCone(_BarrowmanSurface):
 
         self.plots = _NoseConePlots(self)
         self.prints = _NoseConePrints(self)
+
+    @property
+    def planform_area(self):
+        """Area of the nose cone seen from the side, in square meters."""
+        return self._planform_area
+
+    @property
+    def planform_centroid(self):
+        """Distance from the tip of the nose cone to the centroid of its
+        side-view area, in meters."""
+        return self._planform_centroid
 
     @property
     def rocket_radius(self):
@@ -235,7 +245,6 @@ class NoseCone(_BarrowmanSurface):
         self.evaluate_geometrical_parameters()
         self.evaluate_lift_coefficient()
         self.evaluate_nose_shape()
-        self.evaluate_body_lift_geometry()
         self._geometry_changed()
 
     @property
@@ -248,7 +257,6 @@ class NoseCone(_BarrowmanSurface):
         self._length = value
         self.evaluate_center_of_pressure()
         self.evaluate_nose_shape()
-        self.evaluate_body_lift_geometry()
         self._geometry_changed()
 
     @property
@@ -500,6 +508,20 @@ class NoseCone(_BarrowmanSurface):
 
         # Evaluate final geometry parameters
         self.shape_vec = [nosecone_x, nosecone_y]
+        # Side-view area of the outline and the distance from the tip to its
+        # centroid, for the body lift: sums over the strips between the points
+        # of the outline, each one a trapezoid
+        widths = np.diff(nosecone_x)
+        x_front, x_back = nosecone_x[:-1], nosecone_x[1:]
+        y_front, y_back = nosecone_y[:-1], nosecone_y[1:]
+        areas = (y_front + y_back) * widths
+        moments = (
+            (x_front * (2 * y_front + y_back) + x_back * (y_front + 2 * y_back))
+            * widths
+            / 3
+        )
+        self._planform_area = float(areas.sum())
+        self._planform_centroid = float(moments.sum() / areas.sum())
         if abs(nosecone_x[-1] - self.length) >= 0.001:  # 1 millimeter
             self._length = nosecone_x[-1]
             warnings.warn(
@@ -509,30 +531,6 @@ class NoseCone(_BarrowmanSurface):
                 stacklevel=2,
             )
         self.fineness_ratio = self.length / (2 * self.base_radius)
-
-    def evaluate_body_lift_geometry(self):
-        """Compute the planform (side-projection) geometry used by the Galejs
-        body-lift term of ``_BarrowmanSurface.compute_forces_and_moments``.
-
-        The planform area is the lateral projection of the nose contour
-        ``y_nosecone`` and its centroid is measured from the nose tip, in the
-        same convention as ``cpz``. The slender-body CP required by the CP
-        blend is stored as well.
-
-        Returns
-        -------
-        None
-        """
-        # Numerical integration of the contour handles every nose kind,
-        # including the ones without a simple closed-form planform (ogive,
-        # tangent, lvhaack, vonkarman).
-        x_samples = np.linspace(0.0, self._length, 401)
-        y_samples = np.array([self.y_nosecone.get_value_opt(x) for x in x_samples])
-        self._planform_area = float(np.trapezoid(y_samples, x_samples))
-        self._planform_centroid = float(
-            np.trapezoid(x_samples * y_samples, x_samples) / self._planform_area
-        )
-        self._cp_slender = self.cpz
 
     def evaluate_lift_coefficient(self):
         """Calculates and returns nose cone's lift coefficient.

@@ -395,6 +395,25 @@ class _TailPrints(_BarrowmanSurfacePrints):
         print(f"Surface area: {self.aero_surface.surface_area:.6f} m²\n")
 
 
+class _BodyTubePrints(_BarrowmanSurfacePrints):
+    """Class that contains all body tube prints."""
+
+    def geometry(self):
+        """Prints the geometric information of the body tube.
+
+        Returns
+        -------
+        None
+        """
+        print("Geometric information of the Body Tube:")
+        print("---------------------------------------")
+        print(f"Length: {self.aero_surface.length:.3f} m")
+        print(f"Radius: {self.aero_surface.radius:.3f} m")
+        print(f"Reference radius: {self.aero_surface.rocket_radius:.3f} m")
+        print(f"Side-view area: {self.aero_surface.planform_area:.6f} m²")
+        print(f"Surface area: {self.aero_surface.surface_area:.6f} m²\n")
+
+
 class _RailButtonsPrints(_GenericSurfacePrints):
     """Class that contains all rail buttons prints."""
 

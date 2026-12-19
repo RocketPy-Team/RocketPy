@@ -144,12 +144,14 @@ _PROBE_MACHS = (0.3, 0.9, 2.0)
 
 def _is_linear_by_construction(surface):
     """Whether the forces of ``surface`` are linear in the flow angles whatever
-    its data: the Barrowman surfaces, and a linear generic surface given in the
+    its data: the Barrowman surfaces without body lift, which grows with the
+    square of the sine of the angle, and a linear generic surface given in the
     body frame whose derivatives do not themselves depend on the angles. One
     given in the wind frame is linear in that frame only: turning its lift and
     drag into the body frame brings in the sine and cosine of the angles."""
     if isinstance(surface, _BarrowmanSurface):
-        return True
+        # pylint: disable-next=protected-access
+        return not surface._has_body_lift
     if isinstance(surface, LinearGenericSurface) and surface.force_convention == "body":
         # pylint: disable-next=protected-access
         names = surface._get_default_coefficients()

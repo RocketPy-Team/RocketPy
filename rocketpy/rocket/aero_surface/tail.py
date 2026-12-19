@@ -115,7 +115,6 @@ class Tail(_BarrowmanSurface):
         self.evaluate_geometrical_parameters()
         self.evaluate_lift_coefficient()
         self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
 
         # Translate the Barrowman geometry (clalpha, cpz) into generic-surface
         # coefficients.
@@ -131,6 +130,22 @@ class Tail(_BarrowmanSurface):
         self.prints = _TailPrints(self)
 
     @property
+    def planform_area(self):
+        """Area of the tail seen from the side, in square meters."""
+        return (self.top_radius + self.bottom_radius) * self.length
+
+    @property
+    def planform_centroid(self):
+        """Distance from the top of the tail to the centroid of its side-view
+        area, in meters."""
+        return (
+            self.length
+            / 3
+            * (self.top_radius + 2 * self.bottom_radius)
+            / (self.top_radius + self.bottom_radius)
+        )
+
+    @property
     def top_radius(self):
         return self._top_radius
 
@@ -140,7 +155,6 @@ class Tail(_BarrowmanSurface):
         self.evaluate_geometrical_parameters()
         self.evaluate_lift_coefficient()
         self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
         self._geometry_changed()
 
     @property
@@ -153,7 +167,6 @@ class Tail(_BarrowmanSurface):
         self.evaluate_geometrical_parameters()
         self.evaluate_lift_coefficient()
         self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
         self._geometry_changed()
 
     @property
@@ -165,7 +178,6 @@ class Tail(_BarrowmanSurface):
         self._length = value
         self.evaluate_geometrical_parameters()
         self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
         self._geometry_changed()
 
     @property
@@ -201,29 +213,6 @@ class Tail(_BarrowmanSurface):
             np.array([0, self.length]),
             np.array([self.top_radius, self.bottom_radius]),
         ]
-
-    def evaluate_body_lift_geometry(self):
-        """Compute the planform (side-projection) geometry used by the Galejs
-        body-lift term of ``_BarrowmanSurface.compute_forces_and_moments``.
-
-        The tail is a conical frustum, so its planform is a trapezoid with
-        parallel sides ``2 * top_radius`` and ``2 * bottom_radius``. The
-        centroid is measured from the top of the tail, in the same convention
-        as ``cpz``. The slender-body CP required by the CP blend is stored as
-        well.
-
-        Returns
-        -------
-        None
-        """
-        self._planform_area = (self.top_radius + self.bottom_radius) * self.length
-        self._planform_centroid = (
-            self.length
-            / 3
-            * (self.top_radius + 2 * self.bottom_radius)
-            / (self.top_radius + self.bottom_radius)
-        )
-        self._cp_slender = self.cpz
 
     def evaluate_lift_coefficient(self):
         """Calculates and returns tail's lift coefficient.

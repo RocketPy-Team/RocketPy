@@ -1,82 +1,121 @@
 import numpy as np
 
 from rocketpy.mathutils.function import Function
-from rocketpy.plots.aero_surface_plots import _NoseConePlots
-from rocketpy.prints.aero_surface_prints import _NoseConePrints
+from rocketpy.plots.aero_surface_plots import _BodyTubePlots
+from rocketpy.prints.aero_surface_prints import _BodyTubePrints
 
 from ._barrowman_surface import _BarrowmanSurface
 
 
 class BodyTube(_BarrowmanSurface):
-    """Keeps body tube information.
+    """Class that defines a body tube: a section of the rocket's body with a
+    constant diameter.
 
-    A constant-radius cylindrical section of the airframe. By slender-body
-    theory it produces no linear normal force (``clalpha = 0``); its entire
-    in-flight normal force comes from the nonlinear Galejs body-lift term
-    ``K · (A_plan / A_ref) · sin²α`` applied at the planform centroid, exactly
-    like OpenRocket's ``SymmetricComponentCalc`` for a straight tube.
+    A tube has no Barrowman normal force. Its force is the body lift: the drag
+    of the air that crosses the tube sideways when the rocket flies at an angle
+    of attack. It grows with the square of the sine of that angle, so it is
+    negligible at small angles and comparable to the force of the fins at 15
+    to 20 degrees. It also resists the rotation of the rocket.
+
+    Adding a body tube to a rocket is what turns the body lift on, for the
+    tube and for the rocket's nose cones and tails. See
+    :meth:`rocketpy.Rocket.add_body_tube`.
 
     Note
     ----
     Local coordinate system:
-        - the origin at the top of the tube (the portion closest to the rocket's nose) and
-        - the Z axis along the longitudinal axis of symmetry, positive downwards (top -> bottom).
+        - Z axis along the longitudinal axis of symmetry, positive downwards (top -> bottom).
+        - Origin located at top of the tube (the end closest to the rocket's nose).
 
     Attributes
     ----------
-    BodyTube.length : float
-        Body tube length. Has units of length and must be given in meters.
-    BodyTube.radius : float
-        Body tube outer radius. Has units of length and must be given in meters.
-    BodyTube.rocket_radius : float
-        The reference rocket radius used for lift coefficient normalization,
-        in meters. Defaults to the tube radius.
-    BodyTube.name : string
-        Body tube name. Has no impact in simulation, as it is only used to
-        display data in a more organized matter.
+    BodyTube.length : int, float
+        Length of the tube, in meters, measured along the rocket's axis.
+    BodyTube.radius : int, float
+        Outer radius of the tube, in meters.
+    BodyTube.rocket_radius : int, float
+        The reference rocket radius used to normalize the coefficients, in
+        meters.
+    BodyTube.name : str
+        Name of the tube. Default is 'Body Tube'.
+    BodyTube.planform_area : float
+        Area of the tube seen from the side, ``2 * radius * length``, in
+        square meters.
+    BodyTube.planform_centroid : float
+        Distance from the top of the tube to the centroid of its side-view
+        area, ``length / 2``, in meters.
+    BodyTube.surface_area : float
+        Area of the outer surface of the tube, in square meters.
+    BodyTube.cpx : int, float
+        x local coordinate of the point the tube's force is applied at.
+    BodyTube.cpy : int, float
+        y local coordinate of the point the tube's force is applied at.
+    BodyTube.cpz : int, float
+        z local coordinate of the point the tube's force is applied at: the
+        middle of the tube.
     BodyTube.cp : tuple
-        Tuple with the x, y and z local coordinates of the body tube center of
-        pressure. Has units of length and is given in meters.
-    BodyTube.clalpha : float
-        Normal-force coefficient slope. Identically zero for a constant-radius
-        tube.
-    BodyTube.plots : plots.aero_surface_plots._NoseConePlots
-        This contains all the plots methods. Use help(BodyTube.plots) to know
-        more about it.
-    BodyTube.prints : prints.aero_surface_prints._NoseConePrints
-        This contains all the prints methods. Use help(BodyTube.prints) to know
-        more about it.
+        Tuple containing the coordinates of that point.
+    BodyTube.clalpha : Function
+        Barrowman normal-force coefficient slope, as a function of Mach. Zero
+        for a tube. Has the unit of 1/rad.
+    BodyTube.cN : AeroCoefficient
+        Normal force coefficient, the force in the pitch plane.
+    BodyTube.cY : AeroCoefficient
+        Side force coefficient, the force in the yaw plane.
+    BodyTube.cA : AeroCoefficient
+        Axial force coefficient, the force along the rocket's axis. Always
+        zero: the drag of the body is in the rocket's drag curves.
+    BodyTube.cm : AeroCoefficient
+        Pitching moment coefficient, about the middle of the tube.
+    BodyTube.cn : AeroCoefficient
+        Yawing moment coefficient, about the middle of the tube.
+    BodyTube.cl : AeroCoefficient
+        Roll moment coefficient. Always zero for a tube.
+    BodyTube.cL : Function
+        Lift coefficient, the force perpendicular to the airflow.
+    BodyTube.cD : Function
+        Drag coefficient, the force along the airflow.
+    BodyTube.cQ : Function
+        Crosswind coefficient, the side force relative to the airflow.
+    BodyTube.cN_alpha : AeroCoefficient
+        Slope of ``cN`` with the angle of attack at zero angle, as a function
+        of Mach. Zero for a tube. Has units of 1/rad.
+    BodyTube.cY_beta : AeroCoefficient
+        Slope of ``cY`` with the sideslip angle at zero angle, as a function
+        of Mach. Zero for a tube. Has units of 1/rad.
     """
 
-    def __init__(
-        self,
-        length,
-        radius,
-        rocket_radius=None,
-        name="Body Tube",
-    ):
+    # The force of a tube is summed along its length, where the sideways air
+    # speed changes when the rocket rotates
+    _body_lift_along_length = True
+
+    def __init__(self, length, radius, rocket_radius=None, name="Body Tube"):
         """Initializes the body tube object by computing and storing the most
         important values.
 
         Parameters
         ----------
-        length : float
-            Body tube length. Has units of length and must be given in meters.
-        radius : float
-            Body tube outer radius. Has units of length and must be given in
-            meters.
+        length : int, float
+            Length of the tube, in meters, measured along the rocket's axis.
+            Must be positive.
+        radius : int, float
+            Outer radius of the tube, in meters. Must be positive.
         rocket_radius : int, float, optional
-            The reference rocket radius used for lift coefficient normalization.
-            Defaults to the tube radius when not given.
+            The reference rocket radius used to normalize the coefficients, in
+            meters. Default is ``None``, which uses ``radius``.
         name : str, optional
-            Body tube name. Has no impact in simulation, as it is only used to
-            display data in a more organized matter.
+            Name of the tube. Default is 'Body Tube'.
 
         Returns
         -------
         None
         """
-        rocket_radius = rocket_radius or radius
+        if length <= 0 or radius <= 0:
+            raise ValueError(
+                "The length and the radius of a body tube must be positive, got "
+                f"length={length} and radius={radius}."
+            )
+        rocket_radius = radius if rocket_radius is None else rocket_radius
         self.name = name
         self.reference_area = np.pi * rocket_radius**2
         self.reference_length = 2 * rocket_radius
@@ -84,14 +123,14 @@ class BodyTube(_BarrowmanSurface):
         self._length = length
         self._radius = radius
         self._rocket_radius = rocket_radius
+        # Alone, the tube is the whole body. A rocket replaces this with the
+        # length of its whole body over its diameter.
+        self._body_fineness = length / (2 * rocket_radius)
 
         self.evaluate_geometrical_parameters()
         self.evaluate_lift_coefficient()
         self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
 
-        # Translate the Barrowman geometry into the linear generic-surface
-        # coefficient model and build the shared compute path.
         super().__init__(
             reference_area=self.reference_area,
             reference_length=self.reference_length,
@@ -100,8 +139,30 @@ class BodyTube(_BarrowmanSurface):
             name=name,
         )
 
-        self.plots = _NoseConePlots(self)
-        self.prints = _NoseConePrints(self)
+        self.plots = _BodyTubePlots(self)
+        self.prints = _BodyTubePrints(self)
+
+    @property
+    def planform_area(self):
+        """Area of the tube seen from the side, in square meters."""
+        return 2 * self.radius * self.length
+
+    @property
+    def planform_centroid(self):
+        """Distance from the top of the tube to the centroid of its side-view
+        area, in meters."""
+        return self.length / 2
+
+    @property
+    def length(self):
+        return self._length
+
+    @length.setter
+    def length(self, value):
+        self._length = value
+        self.evaluate_geometrical_parameters()
+        self.evaluate_center_of_pressure()
+        self._geometry_changed()
 
     @property
     def radius(self):
@@ -111,17 +172,7 @@ class BodyTube(_BarrowmanSurface):
     def radius(self, value):
         self._radius = value
         self.evaluate_geometrical_parameters()
-        self.evaluate_body_lift_geometry()
-
-    @property
-    def length(self):
-        return self._length
-
-    @length.setter
-    def length(self, value):
-        self._length = value
-        self.evaluate_center_of_pressure()
-        self.evaluate_body_lift_geometry()
+        self._geometry_changed()
 
     @property
     def rocket_radius(self):
@@ -132,21 +183,25 @@ class BodyTube(_BarrowmanSurface):
         self._rocket_radius = value
         self.reference_area = np.pi * value**2
         self.reference_length = 2 * value
+        self._geometry_changed()
 
     def evaluate_geometrical_parameters(self):
-        """Calculates and saves the body tube's surface area.
+        """Calculates and saves the tube's outer surface area and the outline
+        used to draw it.
 
         Returns
         -------
         None
         """
         self.surface_area = 2 * np.pi * self.radius * self.length
-        self.fineness_ratio = self.length / (2 * self.radius)
+        self.shape_vec = [
+            np.array([0, self.length]),
+            np.array([self.radius, self.radius]),
+        ]
 
     def evaluate_lift_coefficient(self):
-        """A constant-radius tube produces no slender-body normal force, so
-        its lift-curve slope is identically zero; all normal force comes from
-        the Galejs body-lift term.
+        """Saves the Barrowman normal-force coefficient slope of the tube,
+        which is zero: a cylinder has no Barrowman force.
 
         Returns
         -------
@@ -159,46 +214,45 @@ class BodyTube(_BarrowmanSurface):
         )
 
     def evaluate_center_of_pressure(self):
-        """The geometric center of pressure sits at the tube midpoint in local
-        coordinates. With zero slender-body lift this point carries no force;
-        the Galejs term is applied at the planform centroid instead.
-
-        Returns
-        -------
-        self.cp : tuple
-            Tuple containing cpx, cpy, cpz.
-        """
-        self.cpx = 0
-        self.cpy = 0
-        self.cpz = self.length / 2
-        self.cp = (self.cpx, self.cpy, self.cpz)
-        return self.cp
-
-    def evaluate_body_lift_geometry(self):
-        """Compute the planform (side-projection) geometry used by the Galejs
-        body-lift term: a rectangle of width 2·R and height L, with centroid
-        at the midpoint. The slender-body CP equals the same midpoint.
+        """Saves the point the tube's force is applied at, in local
+        coordinates: the middle of the tube.
 
         Returns
         -------
         None
         """
-        self._planform_area = 2 * self.radius * self.length
-        self._planform_centroid = self.length / 2
-        self._cp_slender = self.cpz
+        self._set_center_of_pressure((0, 0, self.length / 2))
+
+    def draw(self, *, filename=None):
+        """Draw the tube's side view.
+
+        Parameters
+        ----------
+        filename : str | None, optional
+            The path the plot should be saved to. By default None, in which
+            case the plot will be shown instead of saved. Supported file
+            endings are: eps, jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg,
+            svgz, tif, tiff and webp (these are the formats supported by
+            matplotlib).
+
+        Returns
+        -------
+        None
+        """
+        self.plots.draw(filename=filename)
 
     def info(self):
-        """Prints and plots summarized information of the body tube.
+        """Prints the geometry of the tube and its lift information.
 
-        Return
-        ------
+        Returns
+        -------
         None
         """
         self.prints.geometry()
         self.prints.lift()
 
     def all_info(self):
-        """Prints and plots all the available information of the body tube.
+        """Prints and plots all the information of the tube.
 
         Returns
         -------
@@ -207,7 +261,7 @@ class BodyTube(_BarrowmanSurface):
         self.prints.all()
         self.plots.all()
 
-    def to_dict(self, **kwargs):
+    def to_dict(self, include_outputs=False, **kwargs):  # pylint: disable=unused-argument
         data = {
             "length": self._length,
             "radius": self._radius,
@@ -215,15 +269,12 @@ class BodyTube(_BarrowmanSurface):
             "name": self.name,
         }
 
-        if kwargs.get("include_outputs", False):
-            clalpha = self.clalpha
-            if kwargs.get("discretize", False):
-                clalpha = Function(clalpha).set_discrete(0, 4, 50)
-
+        if include_outputs:
             data.update(
                 {
                     "cp": self.cp,
-                    "clalpha": clalpha,
+                    "planform_area": self.planform_area,
+                    "planform_centroid": self.planform_centroid,
                     "surface_area": self.surface_area,
                 }
             )

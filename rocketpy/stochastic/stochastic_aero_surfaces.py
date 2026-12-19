@@ -1,7 +1,7 @@
 """
 Defines the StochasticNoseCone, StochasticTrapezoidalFins,
-StochasticEllipticalFins, StochasticFreeFormFins, StochasticTail and
-StochasticRailButtons classes.
+StochasticEllipticalFins, StochasticFreeFormFins, StochasticTail,
+StochasticBodyTube and StochasticRailButtons classes.
 """
 
 import numpy as np
@@ -9,6 +9,7 @@ import numpy as np
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.rocket.aero_surface import (
     AirBrakes,
+    BodyTube,
     EllipticalFins,
     FreeFormFins,
     NoseCone,
@@ -740,6 +741,66 @@ class StochasticTail(StochasticModel):
         """
         generated_dict = next(self.dict_generator())
         return Tail(**generated_dict)
+
+
+class StochasticBodyTube(StochasticModel):
+    """A Stochastic Body Tube class that inherits from StochasticModel.
+
+    See Also
+    --------
+    :ref:`stochastic_model` and :class:`BodyTube <rocketpy.BodyTube>`
+
+    Attributes
+    ----------
+    object : BodyTube
+        BodyTube object to be used for validation.
+    length : tuple, list, int, float
+        Length of the body tube in meters.
+    radius : tuple, list, int, float
+        Outer radius of the body tube in meters.
+    rocket_radius : tuple, list, int, float
+        Rocket radius of the body tube in meters.
+    name : list[str]
+        List with the name of the body tube object. This cannot be randomized.
+    """
+
+    def __init__(self, body_tube, length=None, radius=None, rocket_radius=None):
+        """Initializes the Stochastic Body Tube class.
+
+        See Also
+        --------
+        :ref:`stochastic_model` and :class:`BodyTube <rocketpy.BodyTube>`
+
+        Parameters
+        ----------
+        body_tube : BodyTube
+            BodyTube object to be used for validation.
+        length : tuple, list, int, float
+            Length of the body tube in meters.
+        radius : tuple, list, int, float
+            Outer radius of the body tube in meters.
+        rocket_radius : tuple, list, int, float
+            Rocket radius of the body tube in meters.
+        """
+        super().__init__(
+            body_tube,
+            length=length,
+            radius=radius,
+            rocket_radius=rocket_radius,
+            name=None,
+        )
+
+    def create_object(self):
+        """Creates and returns a BodyTube object from the randomly generated
+        input arguments.
+
+        Returns
+        -------
+        BodyTube
+            BodyTube object with the randomly generated input arguments.
+        """
+        generated_dict = next(self.dict_generator())
+        return BodyTube(**generated_dict)
 
 
 class StochasticRailButtons(StochasticModel):

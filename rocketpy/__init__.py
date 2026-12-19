@@ -76,6 +76,7 @@ from .simulation import (
 from .stochastic import (
     CustomSampler,
     StochasticAirBrakes,
+    StochasticBodyTube,
     StochasticEllipticalFins,
     StochasticEnvironment,
     StochasticFlight,
