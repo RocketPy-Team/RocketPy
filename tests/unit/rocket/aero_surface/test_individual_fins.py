@@ -708,7 +708,8 @@ def test_a_fin_canted_later_flies_like_one_built_canted(request, fixture_name):
 
     assert fin._version == version_before + 1
     stream = Vector([-4.0, 6.0, -70.0])
-    call = (stream, abs(stream), 0.2, 1.1, Vector([0.0, 0.0, -1.1]), (0.3, -0.2, 5.0))
+    cp, omega = Vector([0.0, 0.0, -1.1]), (0.3, -0.2, 5.0)
+    call = (stream, abs(stream), 0.2, 1.1, cp, omega, None, None, 0.0)
     assert fin.compute_forces_and_moments(*call) == pytest.approx(
         built_canted.compute_forces_and_moments(*call), rel=1e-12, abs=1e-15
     )

@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from rocketpy.mathutils.vector_matrix import Matrix, Vector
+from rocketpy.mathutils.vector_matrix import Matrix
 from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
 from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 
@@ -15,11 +15,10 @@ class _BarrowmanSurface(GenericSurface):
     acts at the geometric center of pressure ``cpz``. Fins add a roll moment
     from their cant angle and their roll damping.
 
-    The coefficients ``cN``, ``cY`` and ``cl`` describe that same force, so
-    what is read or plotted is what flies.
-    :meth:`compute_forces_and_moments` computes it in a faster way, and a unit
-    test keeps the two in agreement. The slopes ``cN_alpha`` and ``cY_beta``
-    are used for the stability margin and the center of pressure.
+    The coefficients ``cN``, ``cY`` and ``cl`` hold that force, and the
+    simulation computes it from them, so what is read or plotted is what
+    flies. The slopes ``cN_alpha`` and ``cY_beta`` are used for the stability
+    margin and the center of pressure.
 
     Subclasses must set ``self.clalpha`` (a Function of Mach) and the geometric
     center of pressure before calling ``super().__init__``. Fins must also
@@ -32,12 +31,6 @@ class _BarrowmanSurface(GenericSurface):
     # pitch and yaw planes. The individual ``Fin`` overrides this back to False.
     is_axisymmetric = True
 
-    # Galejs body-lift parameters.  Subclasses may override these to enable
-    # the nonlinear sin²α body-lift term (see :meth:`compute_forces_and_moments`).
-    _body_lift_k = 1.1          # Galejs constant K
-    _planform_area = 0.0        # projected (planform) area, m²
-    _planform_centroid = 0.0    # planform centroid local z, m
-    _cp_slender = 0.0           # slender-body CP local z, m
     def _geometry_changed(self):
         """Rebuild the coefficients after a change to the geometry, and count
         the change so the rockets using this surface update too."""
@@ -122,9 +115,9 @@ class _BarrowmanSurface(GenericSurface):
         self.cm_alpha = self._mach_coefficient(lambda mach: 0.0, "cm_alpha")
         self.cn_beta = self._mach_coefficient(lambda mach: 0.0, "cn_beta")
 
-        # The classic normal force (see compute_forces_and_moments) written as
-        # coefficients: ``clalpha * total angle of attack`` in the plane of the
-        # wind, split between the pitch and yaw planes along the crossflow.
+        # The Barrowman normal force: ``clalpha * total angle of attack`` in
+        # the plane of the wind, split between the pitch and yaw planes along
+        # the crossflow.
         total_normal = self._as_coefficient(
             lambda alpha_total, mach: clalpha.get_value_opt(mach) * alpha_total,
             "cN",
@@ -158,149 +151,6 @@ class _BarrowmanSurface(GenericSurface):
                 ),
                 "cl",
             )
-
-    def compute_forces_and_moments(  # pylint: disable=unused-argument
-        self,
-        stream_velocity,
-        stream_speed,
-        stream_mach,
-        rho,
-        cp,
-        omega,
-        *args,
-    ):
-        """Compute the surface's forces and moments with the Barrowman method
-        plus the optional Galejs body-lift extension. Called at each
-        simulation step.
-
-        The normal force has two contributions:
-
-        1. **Slender-body linear term**:
-           ``0.5 ρ V² A_ref · clalpha(Mach) · α``
-
-        2. **Galejs body-lift term** (nonlinear, when :attr:`_planform_area`
-           > 0):
-           ``0.5 ρ V² A_ref · K · (A_plan / A_ref) · sin²α``,
-           with ``K = 1.1``.  At very low speed and high α (apogee) the
-           term is damped by a factor ``(M / 0.05)²``.
-
-        The total force is applied at the blended center of pressure of the
-        two contributions.  Fin sets (including canards) add their roll moment
-        on top.
-
-        Parameters
-        ----------
-        stream_velocity : Vector
-            Velocity of the airflow relative to the surface, in the body frame.
-        stream_speed : float
-            Magnitude of the airflow speed.
-        stream_mach : float
-            Mach number of the airflow.
-        rho : float
-            Air density.
-        cp : Vector
-            Surface center of pressure relative to the center of dry mass, in
-            the body frame (the force-application point; see
-            :attr:`force_application_point`).  When body lift is active this
-            is the *slender-body* CP; the blended CP is computed internally.
-        omega : tuple of float
-            Body angular velocity about the x, y, z axes. Only the roll
-            component (``omega[2]``) is used, by fin sets.
-        *args
-            Extra positional arguments accepted for signature compatibility with
-            the generic surface (``density``, ``dynamic_viscosity``, ``z`` and
-            ``controls``); unused by the Barrowman model, whose only control is
-            ``active``.
-
-        Returns
-        -------
-        tuple of float
-            The forces (x, y, z) and the moments about the x, y, z axes, in the
-            body frame.
-        """
-        R1 = R2 = R3 = M1 = M2 = M3 = 0.0
-
-        stream_vx, stream_vy, stream_vz = stream_velocity
-        if stream_vx**2 + stream_vy**2 != 0:
-            stream_vzn = stream_vz / stream_speed
-            if -stream_vzn < 1:
-                attack_angle = np.arccos(-stream_vzn)
-
-                # --- Slender-body linear term ---
-                c_lift_linear = (
-                    self.clalpha.get_value_opt(stream_mach) * attack_angle
-                )
-
-                # --- Galejs body-lift term (nonlinear sin²α) ---
-                c_lift_body = 0.0
-                if self._planform_area > 0:
-                    sin2_alpha = np.sin(attack_angle) ** 2
-                    c_lift_body = (
-                        self._body_lift_k
-                        * self._planform_area
-                        / self.reference_area
-                        * sin2_alpha
-                    )
-                    # Low-speed / high-α damping (avoids apogee CP anomaly)
-                    if stream_mach < 0.05 and attack_angle > np.pi / 4:
-                        c_lift_body *= (stream_mach / 0.05) ** 2
-
-                c_lift = c_lift_linear + c_lift_body
-                lift = (
-                    0.5
-                    * rho
-                    * stream_speed**2
-                    * self.reference_area
-                    * c_lift
-                )
-                # Normal force, perpendicular to the body axis, directed along
-                # the transverse component of the flow.
-                transverse_norm = (stream_vx**2 + stream_vy**2) ** 0.5
-                R1 = lift * stream_vx / transverse_norm
-                R2 = lift * stream_vy / transverse_norm
-                # The total force acts at the blended center of pressure:
-                # slender-body CP + Galejs offset.
-                force = Vector([R1, R2, R3])
-                if c_lift_body > 0 and c_lift != 0:
-                    # Body-frame offset between the two CPs (the
-                    # _default_surface_rotation flips the local z axis, hence
-                    # the minus sign).
-                    dz_body = -(self._planform_centroid - self._cp_slender)
-                    cp_effective = cp + Vector(
-                        [0.0, 0.0, dz_body * c_lift_body / c_lift]
-                    )
-                else:
-                    cp_effective = cp
-                M1, M2, M3 = cp_effective ^ force
-
-        # Fin roll (cant forcing + rate damping); zero for non-fin surfaces.
-        M3 += self._roll_moment(stream_speed, stream_mach, rho, omega)
-
-        return R1, R2, R3, M1, M2, M3
-
-    def _roll_moment(self, stream_speed, mach, rho, omega):
-        """Roll moment from the linear roll coefficients: cant forcing plus
-        reduced-rate damping. Returns 0 for surfaces without fins, whose roll
-        coefficients are identically zero.
-        """
-        if self.cl.is_zero:
-            return 0.0
-        reduced_roll_rate = (
-            omega[2] * self.reference_length / (2 * stream_speed)
-            if stream_speed > 0
-            else 0.0
-        )
-        # The Barrowman roll coefficients depend only on Mach and the roll rate.
-        args = (0.0, 0.0, mach, 0.0, 0.0, 0.0, reduced_roll_rate)
-        cl = self.cl.get_value_opt(*args)
-        return (
-            0.5
-            * rho
-            * stream_speed**2
-            * self.reference_area
-            * self.reference_length
-            * cl
-        )
 
     def _mach_coefficient(self, func_of_mach, name="coefficient"):
         """Wrap a Mach-only callable into an :class:`AeroCoefficient` that

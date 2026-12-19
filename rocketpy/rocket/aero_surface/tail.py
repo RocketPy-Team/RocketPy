@@ -218,7 +218,9 @@ class Tail(_BarrowmanSurface):
         """
         self._planform_area = (self.top_radius + self.bottom_radius) * self.length
         self._planform_centroid = (
-            self.length / 3 * (self.top_radius + 2 * self.bottom_radius)
+            self.length
+            / 3
+            * (self.top_radius + 2 * self.bottom_radius)
             / (self.top_radius + self.bottom_radius)
         )
         self._cp_slender = self.cpz
