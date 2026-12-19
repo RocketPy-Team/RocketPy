@@ -11,6 +11,24 @@ from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 from .plot_helpers import show_or_save_fig, show_or_save_plot
 
 
+def _default_vis_args():
+    """The default ``vis_args`` that ``draw()`` uses when none is given, as a
+    fresh dict on each call. Shared with callers that draw onto an existing
+    Axes (e.g. ``MultiStageRocket.draw()``) so their defaults match
+    ``draw()``'s.
+    """
+    return {
+        "background": "#EEEEEE",
+        "tail": "black",
+        "nose": "black",
+        "body": "black",
+        "fins": "black",
+        "motor": "black",
+        "buttons": "black",
+        "line_width": 1.0,
+    }
+
+
 class _RocketPlots:
     """Class that holds plot methods for Rocket class.
 
@@ -295,16 +313,7 @@ class _RocketPlots:
         self.__validate_aerodynamic_surfaces(plane)
 
         if vis_args is None:
-            vis_args = {
-                "background": "#EEEEEE",
-                "tail": "black",
-                "nose": "black",
-                "body": "black",
-                "fins": "black",
-                "motor": "black",
-                "buttons": "black",
-                "line_width": 1.0,
-            }
+            vis_args = _default_vis_args()
 
         # A non-axisymmetric rocket looks different in the xz and yz planes
         # (e.g. canards or fins present in one plane only), so both are drawn
@@ -337,6 +346,27 @@ class _RocketPlots:
             return filename
         root, ext = os.path.splitext(filename)
         return f"{root}_{plane}{ext}"
+
+    def draw_motor(self, ax, vis_args=None):
+        """Draw only this rocket's motor (grains, chamber and nozzle) onto an
+        existing Axes, without aerodynamic surfaces or body tubes.
+
+        A composed multistage Rocket carries a single motor, so every upper
+        stage's motor rides along inert and is invisible to that Rocket's own
+        ``draw()``. ``MultiStageRocket.draw()`` uses this to add those motors
+        to the stack drawing, reusing the same per-motor-type drawing as
+        ``draw()``.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes
+            The Axes to draw onto.
+        vis_args : dict, optional
+            Colors and line width, as in ``draw()``. Defaults to ``draw()``'s.
+        """
+        if vis_args is None:
+            vis_args = _default_vis_args()
+        self._draw_motor(self.rocket.radius, self.rocket.motor_position, ax, vis_args)
 
     def _draw_on_plane(self, ax, vis_args, plane):
         """Draws the rocket onto a single axis for the given projection plane."""

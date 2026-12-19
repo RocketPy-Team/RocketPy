@@ -1,0 +1,141 @@
+.. _stagingevents:
+
+Staging Events
+==============
+
+A :class:`rocketpy.simulation.mission.Mission` splits a vehicle into separate
+flights at three kinds of moment:
+
+- a stage's ``separation``, when it is jettisoned from the stages above,
+- a stage's ``ignition``, for a stage that coasts unlit after the stage below
+  separates,
+- a deployable's ``ejection``, when it leaves the vehicle carrying it.
+
+Each is given as a :class:`rocketpy.Event`. For how Events work in general, see
+:ref:`eventusage`. The
+:doc:`two-stage <../notebooks/multistage_two_stage>` and
+:doc:`N-stage <../notebooks/multistage_n_stage>` notebooks use these Events on
+complete vehicles, including a custom Event.
+
+Ready-made Events
+-----------------
+
+``rocketpy.rocket.multistage`` has a function for each common moment. Each
+returns a plain Event that fires exactly where its condition is met:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Function
+     - Fires
+   * - ``after_burnout(delay)``
+     - ``delay`` seconds after the firing stage's motor burns out
+   * - ``at_altitude(height)``
+     - at ``height`` metres above ground
+   * - ``at_time(time)``
+     - at mission time ``time`` seconds after liftoff
+   * - ``at_apogee()``
+     - at apogee
+
+Each also takes ``callback``, a function ``callback(context)`` run when the
+event fires, and ``name``.
+
+.. code-block:: python
+
+    from rocketpy.rocket.multistage import (
+        MultiStageRocket,
+        Stage,
+        after_burnout,
+        at_altitude,
+        at_apogee,
+        at_time,
+    )
+
+    booster = Stage(
+        name="booster", rocket=booster_rocket, separation=after_burnout(0.5)
+    )
+    sustainer = Stage(
+        name="sustainer", rocket=sustainer_rocket, ignition=at_time(12.0)
+    )
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    vehicle.add_deployable(
+        name="payload",
+        mass=0.5,
+        inertia=(0.01, 0.01, 0.001),
+        position=1.8,
+        free_rocket=payload_rocket,
+        ejection=at_apogee(),
+    )
+
+Any other Event works too. Give it an ``exact_time_function`` so it fires at the
+moment its condition is met. Otherwise it fires at the end of the solver step in
+which its trigger turned true, and ``Mission`` warns about it once.
+
+.. code-block:: python
+
+    from rocketpy import Event
+
+    def speed_past_mach_one(context):
+        return context.mach - 1.0
+
+    supersonic = Event(
+        lambda context: None,
+        trigger=lambda context: speed_past_mach_one(context) >= 0,
+        exact_time_function=speed_past_mach_one,
+        name="Mach 1",
+    )
+
+Which Event fires first
+-----------------------
+
+Every Event pending in a configuration races in the same flight. That means the
+bottom stage's separation (or its ignition, while it coasts unlit) and the
+ejection of each deployable aboard. The first to fire splits the vehicle there.
+A deployable whose ejection fires before the stage below separates leaves the
+full stack.
+
+Events that fire in the same solver step are all applied at that instant, in a
+fixed order:
+
+1. the stage's separation or ignition,
+2. deployables, in the order they were added.
+
+The callback of every Event that fired runs once, in that same order.
+
+When a configuration starts, its first instant is never checked. An Event whose
+condition is already true then fires after the first solver step, e.g. an upper
+stage's ``at_altitude(5.0)`` when the stage separates at 10 m.
+
+Ignition
+--------
+
+A stage with an ``ignition`` Event coasts after the stage below separates. Until
+the Event fires, the stage flies as inert cargo at its full mass, with no
+thrust. Then its motor starts from its own time zero. During the coast,
+``after_burnout`` counts from the burnout of the stage that fired last, e.g.
+``ignition=after_burnout(4.0)`` ignites 4 s after the stage below burned out.
+For an ignition a fixed time after the separation, use the stage's
+``ignition_delay`` instead. A stage takes an ignition Event or an
+``ignition_delay``, not both.
+
+The first stage ignites at liftoff and cannot take an ignition Event.
+
+What Mission does with your Event
+---------------------------------
+
+``Mission`` never modifies your Event. It flies a deep copy that ends the flight
+where it fires. So:
+
+- your Event's ``triggered_times`` stay empty. ``Mission.fired_events`` lists
+  ``(time, event_name, event)`` for each split, with your own Event, and
+  ``Mission.timeline`` lists every moment by name,
+- anything the copy shares with your Event, such as an object its callback
+  closes over, is shared, and changes made to it in the callback are seen
+  outside,
+- your callback runs once for each split your Event causes, as soon as the
+  flight ends there and before the next flights start. Its ``context`` describes
+  the moment the Event fired, as it would inside the flight. The flight is
+  already over, so requests made through ``context.commands`` change nothing,
+- a stage or deployable that never sees its Event fire makes ``Mission`` raise
+  a ``ValueError`` that names it, rather than finishing the flight with it still
+  attached.
