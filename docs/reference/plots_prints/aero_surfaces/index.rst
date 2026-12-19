@@ -11,6 +11,7 @@ AeroSurface Plots and Prints Classes
     TrapezoidalFins Plots and Prints <TrapezoidalFins/index>
     EllipticalFins Plots and Prints <EllipticalFins/index>
     Tail Plots and Prints <Tail/index>
+    BodyTube Plots and Prints <BodyTube/index>
     RailButtons Plots and Prints <RailButtons/index>
     ControlFins Plots and Prints <ControlFins/index>
     AirBrakes Plots and Prints <AirBrakes/index>

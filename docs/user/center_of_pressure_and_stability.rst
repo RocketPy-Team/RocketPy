@@ -417,8 +417,9 @@ of pressure also migrates with the angle of attack. RocketPy's pre-set
 geometric surfaces (``NoseCone``, ``TrapezoidalFins``,
 ``EllipticalFins``, ``FreeFormFins``, ``Tail``) are all linear in
 incidence, so a rocket built only from them never sees this effect. It shows up
-when a surface is added as a :class:`rocketpy.GenericSurface` with a nonlinear
-coefficient, for example a Galejs body-lift term.
+when the rocket has a body tube, whose body lift grows with the square of the
+sine of the angle (see :ref:`body_tubes`), or a
+:class:`rocketpy.GenericSurface` with a nonlinear coefficient.
 
 The flight stability margin
 ----------------------------
