@@ -148,7 +148,7 @@ def test_a_built_in_height_trigger_is_called_without_a_wrapper():
 
 def test_a_legacy_positional_trigger_still_goes_through_the_adapter():
     """The deprecated form needs the wrapper, so it keeps one."""
-    with pytest.warns(DeprecationWarning, match="Positional-argument"):
+    with pytest.warns(FutureWarning, match="Positional-argument"):
         parachute = Parachute(
             name="Drogue",
             cd_s=1.0,
@@ -230,8 +230,8 @@ def _noise_context(pressure=90000.0, vz=-10.0):
         raw_state=state,
         phase_names=(),
         height_agl=500.0,
-        pressure=pressure,
-        sensors=[],
+        conditions=SimpleNamespace(pressure=pressure),
+        sensors={},
         environment=SimpleNamespace(
             barometric_height=SimpleNamespace(get_value_opt=lambda p: 100000.0 - p),
             elevation=9500.0,
@@ -269,7 +269,7 @@ def test_no_noise_gives_a_legacy_trigger_the_values_of_the_context():
         seen.append((p, h))
         return False
 
-    with pytest.warns(DeprecationWarning):
+    with pytest.warns(FutureWarning, match="Positional-argument"):
         parachute = _make_parachute(trigger=trigger)
 
     parachute.event(_noise_context(), trigger_only=True)

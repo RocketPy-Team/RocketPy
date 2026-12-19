@@ -14,15 +14,22 @@ import pytest
 from rocketpy import Parachute
 from rocketpy.stochastic import StochasticParachute
 
-# The pressure of every check is zero, so the pressure the trigger is given is
-# the noise itself
-_CHECK = {
-    "pressure": 0.0,
-    "environment": SimpleNamespace(
+
+class _Check(dict):
+    """A stand-in for the context of a trigger check, which gives the air
+    pressure as ``context.pressure`` and the rest by name."""
+
+    # The pressure of every check is zero, so the pressure the trigger is
+    # given is the noise itself
+    pressure = 0.0
+
+
+_CHECK = _Check(
+    environment=SimpleNamespace(
         barometric_height=SimpleNamespace(get_value_opt=lambda pressure: 0.0),
         elevation=0.0,
     ),
-}
+)
 
 
 def _parachute(seed, noise=(0, 8.3, 0.5), name="main"):

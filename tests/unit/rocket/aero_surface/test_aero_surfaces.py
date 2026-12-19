@@ -1,8 +1,10 @@
+from copy import deepcopy
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
-from rocketpy import NoseCone
+from rocketpy import GenericSurface, NoseCone, Tail, TrapezoidalFin, TrapezoidalFins
 
 NOSECONE_LENGTH = 1
 NOSECONE_BASE_RADIUS = 1
@@ -135,3 +137,70 @@ def test_tail_bottom_radius_setter(calisto_tail):
 def test_tail_top_radius_setter(calisto_tail):
     calisto_tail.top_radius = 0.1
     assert calisto_tail.top_radius == 0.1
+
+
+@pytest.mark.parametrize(
+    "surface_fixture, attribute, value",
+    [
+        ("calisto_nose_cone", "length", 0.8),
+        ("calisto_tail", "bottom_radius", 0.03),
+        ("calisto_trapezoidal_fins", "n", 3),
+    ],
+)
+def test_setter_rebuilds_the_coefficients(surface_fixture, attribute, value, request):
+    """A setter updates the slope and center of pressure a rocket reads."""
+    surface = request.getfixturevalue(surface_fixture)
+    before = (surface.cN_alpha.slice("mach")(0.3), surface.aerodynamic_center(0.3))
+    setattr(surface, attribute, value)
+    after = (surface.cN_alpha.slice("mach")(0.3), surface.aerodynamic_center(0.3))
+    assert after != pytest.approx(before)
+    assert surface._version == 1
+
+
+@pytest.mark.parametrize("surface_fixture", ["calisto_nose_cone", "calisto_tail"])
+def test_rocket_radius_setter_updates_the_reference_area(surface_fixture, request):
+    surface = request.getfixturevalue(surface_fixture)
+    surface.rocket_radius = 0.1
+    assert surface.reference_area == pytest.approx(np.pi * 0.1**2)
+    assert surface.reference_length == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    "surface, change",
+    [
+        (NoseCone(0.5, "vonkarman", 0.06, rocket_radius=0.06), ("rocket_radius", 0.1)),
+        (Tail(0.06, 0.04, 0.1, rocket_radius=0.06), ("bottom_radius", 0.05)),
+        (TrapezoidalFins(4, 0.12, 0.06, 0.11, 0.06), ("cant_angle", 3.0)),
+        (TrapezoidalFins(4, 0.12, 0.06, 0.11, 0.06), ("span", 0.2)),
+        (TrapezoidalFin(0, 0.12, 0.06, 0.11, 0.06), ("cant_angle", 20.0)),
+        (
+            GenericSurface(0.01, 0.1, {"cN": lambda alpha: 2 * alpha}),
+            ("center_of_pressure", (0, 0, 0.5)),
+        ),
+    ],
+    ids=["nose", "tail", "fins cant", "fins span", "fin", "generic"],
+)
+def test_a_deep_copy_reads_its_own_geometry(surface, change):
+    """Changing a copy changes the copy alone, and changing the original
+    leaves the copy as it was."""
+
+    def read(surface):
+        state = (0.05, 0.02, 0.5, 0.0, 0.0, 0.0, 0.1)
+        names = ("cN", "cY", "cA", "cm", "cn", "cl", "cN_alpha", "cY_beta")
+        return [getattr(surface, name)(*state) for name in names] + [
+            surface.aerodynamic_center(0.5),
+            surface.aerodynamic_center_yaw(0.5),
+        ]
+
+    original = deepcopy(surface)
+    before = read(surface)
+    copied = deepcopy(surface)
+    setattr(copied, *change)
+    assert read(surface) == pytest.approx(before)
+    changed = read(copied)
+    assert changed != pytest.approx(before)
+
+    untouched = deepcopy(original)
+    setattr(original, *change)
+    assert read(original) == pytest.approx(changed)
+    assert read(untouched) == pytest.approx(before)

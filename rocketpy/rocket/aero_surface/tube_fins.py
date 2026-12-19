@@ -6,10 +6,10 @@ from rocketpy.mathutils.function import Function
 from rocketpy.plots.aero_surface_plots import _TubeFinsPlots
 from rocketpy.prints.aero_surface_prints import _TubeFinsPrints
 
-from .aero_surface import AeroSurface
+from ._barrowman_surface import _BarrowmanSurface
 
 
-class TubeFins(AeroSurface):
+class TubeFins(_BarrowmanSurface):
     """Defines a symmetric set of tube fins.
 
     Each tube is treated as a ring wing on its own. Its normal force follows
@@ -77,20 +77,28 @@ class TubeFins(AeroSurface):
         rocket_radius,
         name="Tube Fins",
     ):
+        self.name = name
         self._n = n
         self._length = length
         self._inner_radius = inner_radius
         self._outer_radius = outer_radius
         self._rocket_radius = rocket_radius
+        # The tubes are not canted: the roll moment is the damping alone
+        self.cant_angle_rad = 0.0
+        self._roll_cant_angle_rad = 0.0
 
         self._validate_geometry()
-        super().__init__(
-            name=name,
-            reference_area=np.pi * rocket_radius**2,
-            reference_length=2 * rocket_radius,
-        )
-
         self._evaluate_all()
+
+        # Translate the geometry (clalpha, cpz, roll damping) into
+        # generic-surface coefficients.
+        super().__init__(
+            reference_area=self.reference_area,
+            reference_length=self.reference_length,
+            coefficients={},
+            center_of_pressure=(self.cpx, self.cpy, self.cpz),
+            name=name,
+        )
 
         self.prints = _TubeFinsPrints(self)
         self.plots = _TubeFinsPlots(self)
@@ -153,6 +161,7 @@ class TubeFins(AeroSurface):
             setattr(self, attribute, old_value)
             raise
         self._evaluate_all()
+        self._geometry_changed()
 
     @property
     def n(self):
@@ -218,19 +227,23 @@ class TubeFins(AeroSurface):
         """Evaluate the center of pressure from the measurements of NACA
         TN 4117, interpolated on the ratio of inner diameter to length. Outside
         the measured range (1/3 to 3) the nearest measured value is used."""
-        self.cpx = 0
-        self.cpy = 0
-        self.cpz = self.length * float(
+        cpz = self.length * float(
             np.interp(self.aspect_ratio, self._CP_ASPECT_RATIOS, self._CP_POSITIONS)
         )
-        self.cp = (self.cpx, self.cpy, self.cpz)
+        self._set_center_of_pressure((0, 0, cpz))
 
     def evaluate_lift_coefficient(self):
-        """Evaluate the normal force coefficient derivative of the tube set.
+        """Evaluate the normal force coefficient derivative of the tube set,
+        and its roll damping.
 
         A ring wing lifts twice as much as an elliptic flat wing that spans its
         diameter and has the tube length as root chord. The lift slope of that
         wing comes from Helmbold's equation.
+
+        A roll rate moves each tube sideways at ``omega3 * tube_center_radius``.
+        The tube sees this as an angle of attack, and the normal force it
+        produces acts against the roll: a moment of
+        ``-0.5 * rho * V * A_ref * clalpha * tube_center_radius**2 * omega3``.
         """
         elliptic_aspect_ratio = 4 * self.aspect_ratio / np.pi
         elliptic_area = np.pi * self.inner_radius * self.length / 2
@@ -242,70 +255,26 @@ class TubeFins(AeroSurface):
         )
         single_tube_constant = 2 * elliptic_lift_slope * elliptic_area
         clalpha_value = self.n * single_tube_constant / self.reference_area
-
         self.clalpha = Function(
             lambda mach: clalpha_value,
             "Mach",
-            f"Lift coefficient derivative for {self.name}",
+            f"Normal-force coefficient derivative for {self.name}",
         )
-        self.cl = Function(
-            lambda alpha, mach: clalpha_value * alpha,
-            ["Alpha (rad)", "Mach"],
-            "Lift coefficient",
+        # The roll moment of a Barrowman surface is
+        # 0.5 * rho * V**2 * A_ref * L_ref * cld_omega * (omega3 * L_ref / (2 * V)),
+        # which gives the damping above for this cld_omega
+        cld_omega_value = (
+            -2 * clalpha_value * self.tube_center_radius**2 / self.reference_length**2
         )
-        return self.cl
-
-    def compute_forces_and_moments(
-        self,
-        stream_velocity,
-        stream_speed,
-        stream_mach,
-        rho,
-        cp,
-        omega,
-        *args,
-    ):  # pylint: disable=arguments-differ
-        """Computes the forces and moments acting on the tube fins.
-
-        Parameters
-        ----------
-        stream_velocity : tuple of float
-            The velocity of the airflow relative to the surface.
-        stream_speed : float
-            The magnitude of the airflow speed.
-        stream_mach : float
-            The Mach number of the airflow.
-        rho : float
-            Air density.
-        cp : Vector
-            Center of pressure coordinates in the body frame.
-        omega : tuple[float, float, float]
-            Tuple containing angular velocities around the x, y, z axes.
-
-        Returns
-        -------
-        tuple of float
-            The aerodynamic forces (lift, side_force, drag) and moments
-            (pitch, yaw, roll) in the body frame.
-        """
-        R1, R2, R3, M1, M2, _ = super().compute_forces_and_moments(
-            stream_velocity,
-            stream_speed,
-            stream_mach,
-            rho,
-            cp,
-        )
-        # A roll rate moves each tube sideways at omega[2] * tube_center_radius.
-        # The tube sees this as an angle of attack, and the normal force it
-        # produces acts against the roll.
-        M3 = -(
-            (1 / 2 * rho * stream_speed)
-            * self.reference_area
-            * self.clalpha.get_value_opt(stream_mach)
-            * self.tube_center_radius**2
-            * omega[2]
-        )
-        return R1, R2, R3, M1, M2, M3
+        self.roll_parameters = [
+            Function(0, "Mach", "Roll moment forcing coefficient derivative"),
+            Function(
+                lambda mach: cld_omega_value,
+                "Mach",
+                "Roll moment damping coefficient derivative",
+            ),
+            0.0,
+        ]
 
     def evaluate_shape(self):
         """Store a side-view outline for plotting the tube-fin envelope."""
@@ -330,7 +299,7 @@ class TubeFins(AeroSurface):
         """Draw a side-view envelope of the tube-fin set."""
         return self.plots.draw(filename=filename)
 
-    def to_dict(self, **kwargs):
+    def to_dict(self, include_outputs=False, **kwargs):
         data = {
             "n": self.n,
             "length": self.length,
@@ -340,20 +309,15 @@ class TubeFins(AeroSurface):
             "name": self.name,
         }
 
-        if kwargs.get("include_outputs", False):
+        if include_outputs:
             clalpha = self.clalpha
-            cl = self.cl
             if kwargs.get("discretize", False):
                 clalpha = clalpha.set_discrete(0, 4, 50, mutate_self=False)
-                cl = cl.set_discrete(
-                    (-np.pi / 6, 0), (np.pi / 6, 2), (10, 10), mutate_self=False
-                )
             data.update(
                 {
                     "aspect_ratio": self.aspect_ratio,
                     "cp": self.cp,
                     "clalpha": clalpha,
-                    "cl": cl,
                     "reference_area": self.reference_area,
                     "reference_length": self.reference_length,
                 }

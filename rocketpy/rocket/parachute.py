@@ -34,15 +34,15 @@ class Parachute:
           so ``context`` holds the same values as any event trigger receives,
           including ``context.state``, ``context.pressure``,
           ``context.height_agl``, ``context.sensors``, ``context.time``,
-          ``context.flight``, ``context.rocket`` and ``context.environment``.
+          ``context.rocket`` and ``context.environment``.
           See :ref:`triggerdetails` for how to write a trigger and the values
           it can read. The function is called according to the specified
           sampling rate.
 
-          .. deprecated:: 1.13
+          .. deprecated:: 1.15
               Defining the trigger with positional arguments
               ``(p, h, y[, sensors][, u_dot])`` is deprecated and emits a
-              ``DeprecationWarning``; use ``trigger(context)`` instead.
+              ``FutureWarning``; use ``trigger(context)`` instead.
 
         - A float value, representing an absolute height in meters. In this
           case, the parachute will be ejected when the rocket reaches this height
@@ -164,9 +164,9 @@ class Parachute:
             - A callable function ``trigger(context)`` that returns ``True``
               when the parachute ejection system should be triggered and
               ``False`` otherwise. ``context`` holds the simulation values
-              at the moment of the check, read as ``context.pressure`` (Pa),
-              ``context.height_agl`` (m), ``context.state.vz`` (m/s),
-              ``context.previous_state`` and so on.
+              at the moment of the check, read as
+              ``context.pressure`` (Pa), ``context.height_agl`` (m),
+              ``context.state.vz`` (m/s), ``context.previous_state`` and so on.
               See :ref:`triggerdetails` for how to write a trigger and the
               values it can read.
               The legacy form ``trigger(p, h, y[, sensors][, u_dot])``,
@@ -274,7 +274,7 @@ class Parachute:
                 "The `noise` parameter on Parachute is deprecated and will be "
                 "removed in v1.16. Use a Sensor (e.g. a Barometer) with "
                 "built-in noise instead, and read the noisy measurement via "
-                "`context.sensors_by_name` in your trigger function.",
+                "`context.sensors` in your trigger function.",
                 # FutureWarning, not DeprecationWarning: Python hides the
                 # latter unless it points at the user's own script, which it
                 # does not when the parachute comes from Rocket.add_parachute.
@@ -310,7 +310,7 @@ class Parachute:
         self._last_noise = alpha * self._last_noise + beta * self._rng.normal(
             self.noise_bias, self.noise_deviation
         )
-        pressure = context["pressure"] + self._last_noise
+        pressure = context.pressure + self._last_noise
         environment = context["environment"]
         height = environment.barometric_height.get_value_opt(pressure)
         return pressure, height - environment.elevation
@@ -342,8 +342,8 @@ class Parachute:
                     "`context.pressure`, `context.height_agl`, `context.state` "
                     "and `context.state_dot`. See the Event documentation for "
                     "the full list of available values.",
-                    DeprecationWarning,
-                    stacklevel=2,
+                    FutureWarning,
+                    stacklevel=3,
                 )
                 self.triggerfunc = self.__legacy_triggerfunc(
                     trigger, parameters, positional_param_count, accepts_var_positional
@@ -482,7 +482,7 @@ class Parachute:
                 if self._has_noise:
                     pressure, height = self._noisy_pressure_and_height(context)
                 else:
-                    pressure, height = context["pressure"], context["height_agl"]
+                    pressure, height = context.pressure, context["height_agl"]
                 u_dot = (
                     context["canonical_state_dot"]
                     if self.triggerfunc._expects_udot
@@ -492,28 +492,15 @@ class Parachute:
                     pressure,
                     height,
                     context["canonical_state"],
-                    context["sensors"],
+                    [sensor for sensor, _ in context["sensors"].values()],
                     u_dot,
                 )
         else:
             trigger_event_wrapper = self.triggerfunc
 
         def trigger_callback(context):
-            time = context["time"]
-            flight = context["flight"]
-
-            if len(flight.tip_off_end_state) == 1:
-                # A rail button is still on the rail, until the lower one
-                # leaves it at the end of tip-off. Deploying here would drop
-                # the rail, so the rocket would sink into the ground or lose
-                # the parachute at rail exit.
-                raise ValueError(
-                    f"Parachute '{self.name}' is set to deploy at "
-                    f"{round(time, 3):g} s, while the rocket is still on the rail."
-                )
-
-            flight.parachute_events.append([time, self])
-
+            # The flight notes the deployment in its parachute_events when it
+            # applies this command
             context["event"].commands.set_dynamics(PARACHUTE_DYNAMICS, parachute=self)
             context["event"].commands.start_flight_phase(
                 f"{self.name}_parachute_descent",
