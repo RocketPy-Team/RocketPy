@@ -159,12 +159,28 @@ You can also continue a simulation from where another flight ended:
     continued_flight = Flight(
         rocket=rocket,
         environment=env,
-        rail_length=0,  # Set to 0 when continuing from free flight
+        rail_length=5,  # unused here, but it must still be a positive length
         initial_solution=flight  # Use previous Flight object
     )
 
+The rocket is already off the rail in the state it is continuing from, so the
+rail plays no part in the new simulation. ``rail_length`` is still required to
+be positive.
+
 This is particularly useful for multi-stage simulations or when analyzing
 different scenarios from a specific flight condition.
+
+.. note::
+
+    Events, sensors and controllers start again in the new flight: an event
+    that fired in the previous flight may fire again, and a controller's
+    ``memory`` is back to its initial value.
+
+    The control inputs and the states of the rocket's controllables (see
+    :ref:`controllers`) are carried over instead: an air brake left half open
+    stays half open, and a fin that was still moving toward its command keeps
+    moving from where it was. Only the control inputs the new flight's rocket
+    also has are carried over, each kept within that rocket's limits.
 
 Simulation Control Parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -199,8 +215,19 @@ Simulation Control Parameters
 Accessing Simulation Results
 ----------------------------
 
-Once a Flight simulation is complete, you can access a wealth of data about
-the rocket's trajectory and performance.
+Once a Flight simulation is complete, every result is read from the ``flight``
+object by its name. The same result can be read in two forms:
+
+- ``flight.z`` is a :class:`rocketpy.Function` of time. It can be evaluated at
+  any time, ``flight.z(10)``, plotted, ``flight.z.plot()``, and combined with
+  other Functions (see :ref:`Function Class Usage <functionusage>`). This is
+  the form to use for most analyses.
+- ``flight.solution.z`` is the same result as the numbers the simulation
+  stored: an array with one ``(time, value)`` row per time step. See
+  :ref:`flight_solution`.
+
+The next sections go through the results as Functions, and
+:ref:`flight_solution` covers the stored numbers.
 
 Trajectory Data
 ~~~~~~~~~~~~~~~
@@ -262,9 +289,9 @@ The Flight object provides access to all forces and accelerations acting on the 
     R3 = flight.R3                   # Z-axis aerodynamic force (drag)
 
     # Aerodynamic moments in body frame (N⋅m)
-    M1 = flight.M1                   # Roll moment
-    M2 = flight.M2                   # Pitch moment
-    M3 = flight.M3                   # Yaw moment
+    M1 = flight.M1                   # Moment about the body x-axis (pitch)
+    M2 = flight.M2                   # Moment about the body y-axis (yaw)
+    M3 = flight.M3                   # Moment about the body z-axis (roll)
 
 Rail Button Forces and Bending Moments
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -274,7 +301,7 @@ During the rail launch phase, RocketPy calculates reaction forces and internal b
 **Rail Button Forces (N):**
 
 - ``rail_button1_normal_force`` : Normal reaction force at upper rail button
-- ``rail_button1_shear_force`` : Shear (tangential) reaction force at upper rail button  
+- ``rail_button1_shear_force`` : Shear (tangential) reaction force at upper rail button
 - ``rail_button2_normal_force`` : Normal reaction force at lower rail button
 - ``rail_button2_shear_force`` : Shear (tangential) reaction force at lower rail button
 
@@ -282,7 +309,7 @@ During the rail launch phase, RocketPy calculates reaction forces and internal b
 
 - ``rail_button1_bending_moment`` : Time-dependent bending moment at upper rail button attachment
 - ``max_rail_button1_bending_moment`` : Maximum absolute bending moment at upper rail button
-- ``rail_button2_bending_moment`` : Time-dependent bending moment at lower rail button attachment  
+- ``rail_button2_bending_moment`` : Time-dependent bending moment at lower rail button attachment
 - ``max_rail_button2_bending_moment`` : Maximum absolute bending moment at lower rail button
 
 **Calculation Method:**
@@ -310,9 +337,9 @@ Rocket orientation throughout the flight:
     e0, e1, e2, e3 = flight.e0, flight.e1, flight.e2, flight.e3
 
     # Angular velocities in body frame (rad/s)
-    w1 = flight.w1                   # Roll rate
-    w2 = flight.w2                   # Pitch rate
-    w3 = flight.w3                   # Yaw rate
+    w1 = flight.w1                   # About the body x-axis (pitch rate)
+    w2 = flight.w2                   # About the body y-axis (yaw rate)
+    w3 = flight.w3                   # About the body z-axis (roll rate)
 
     # Derived attitude angles
     attitude_angle = flight.attitude_angle
@@ -333,93 +360,158 @@ Key performance indicators:
     static_margin = flight.static_margin
     stability_margin = flight.stability_margin
 
-Accessing Raw Simulation Data
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. _flight_solution:
 
-For users who need direct access to the raw numerical simulation results,
-the Flight object provides the complete solution array through the ``solution``
-and ``solution_array`` attributes.
+The Flight Solution
+~~~~~~~~~~~~~~~~~~~
 
-**Flight.solution**
+``flight.solution`` holds everything the simulation stored over time, as plain
+numbers: one row for each time step the solver took. It is a
+:class:`rocketpy.simulation.solution.Solution`. Use it when you want the values
+exactly as the simulation stored them, with nothing interpolated between time
+steps.
 
-The ``Flight.solution`` attribute contains the raw simulation data as a list of
-state vectors, where each row represents the rocket's complete state at a specific time:
+**One result over the whole flight**
 
-.. jupyter-execute::
-
-    # Access the raw solution list
-    raw_solution = flight.solution
-
-    # Each element is a 14-element state vector:
-    # [time, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3]
-    initial_state = flight.solution[0]  # First time step
-    final_state = flight.solution[-1]   # Last time step
-
-    print(f"Initial state: {initial_state}")
-    print(f"Final state: {final_state}")
-
-**Flight.solution_array**
-
-For easier numerical analysis, use ``solution_array`` which provides the same data
-as a NumPy array:
+Every result is read by its name, as an attribute or as a key. Both give the
+same array, with one row per time step and two columns, time and value:
 
 .. jupyter-execute::
 
-    import numpy as np
+    vz = flight.solution.vz          # the same as flight.solution["vz"]
 
-    # Get solution as NumPy array for easier manipulation
-    solution_array = flight.solution_array  # Shape: (n_time_steps, 14)
+    print(vz.shape)                  # (number of time steps, 2)
+    print(vz[:3])                    # the first rows: [time (s), vz (m/s)]
 
-    # Extract specific columns (state variables)
-    time_array = solution_array[:, 0]        # Time values
-    position_data = solution_array[:, 1:4]   # X, Y, Z positions
-    velocity_data = solution_array[:, 4:7]   # Vx, Vy, Vz velocities
-    quaternions = solution_array[:, 7:11]    # e0, e1, e2, e3
-    angular_velocities = solution_array[:, 11:14]  # w1, w2, w3
+The time steps alone are in ``flight.solution.time``, and
+``flight.solution.names`` lists every name the flight holds:
 
-    # Example: Calculate velocity magnitude manually
-    velocity_magnitude = np.sqrt(np.sum(velocity_data**2, axis=1))
+.. jupyter-execute::
 
-**State Vector Format**
+    print(flight.solution.names)
 
-Each row in the solution array follows this 14-element format:
+These names are:
+
+- **The 13 states the simulation integrates**: the position ``x``, ``y``,
+  ``z`` (m), the velocity ``vx``, ``vy``, ``vz`` (m/s), the attitude ``e0``,
+  ``e1``, ``e2``, ``e3`` (Euler parameters) and the angular velocity ``w1``,
+  ``w2``, ``w3`` (rad/s, in the rocket's body frame).
+- **The variables calculated from the states at each time step**: the
+  accelerations ``ax``, ``ay``, ``az`` (m/s²), the angular accelerations
+  ``alpha1``, ``alpha2``, ``alpha3`` (rad/s²), the aerodynamic forces ``R1``,
+  ``R2``, ``R3`` (N) and moments ``M1``, ``M2``, ``M3`` (N⋅m) and the
+  ``net_thrust`` (N).
+- **The control inputs and the states of the rocket's controllables**, for a
+  rocket with air brakes, control fins or controllers (see :ref:`controllers`).
+
+``flight.vz`` is this same array wrapped in a :class:`rocketpy.Function`.
+
+.. note::
+
+    The calculated variables are worked out from the stored states the first
+    time one of them is read, so that first read takes longer. A flight loaded
+    from a file holds the states but cannot work these variables out again.
+
+**Everything at one time**
+
+``flight.solution.at(t)`` gives every result at the stored time step nearest to
+``t``, as a dictionary of name to value:
+
+.. jupyter-execute::
+
+    at_apogee = flight.solution.at(flight.apogee_time)
+
+    print(f"Altitude: {at_apogee['z']:.1f} m")
+    print(f"Vertical velocity: {at_apogee['vz']:.3f} m/s")
+    print(f"Vertical acceleration: {at_apogee['az']:.2f} m/s²")
+
+No value is interpolated: if the nearest time step is more than ``atol``
+seconds away from ``t`` (1e-3 by default), a warning tells which time was used.
+For a value at any time, interpolated between the time steps, call the Function
+instead, as in ``flight.z(10)``.
+
+The dictionary holds the variables the flight phase at that time calculates,
+so under a parachute it has no moments, angular accelerations or thrust.
+
+``flight.solution.at_index(i)`` gives the states and the control inputs of
+time step ``i``, counted from the start of the flight, or from its end when
+negative: ``flight.solution.at_index(-1)`` is the last one.
+
+**The states as a table**
+
+``flight.solution.canonical_array`` is the 13 states of the whole flight as a
+NumPy array, one row per time step and 14 columns:
 
 .. code-block:: python
 
     [time, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3]
 
-Where:
-    - ``time``: Simulation time in seconds
-    - ``x, y, z``: Position coordinates in meters (East, North, Up)
-    - ``vx, vy, vz``: Velocity components in m/s (East, North, Up)
-    - ``e0, e1, e2, e3``: Euler parameters (quaternions) for attitude
-    - ``w1, w2, w3``: Angular velocities in rad/s (body frame: roll, pitch, yaw rates)
+.. jupyter-execute::
 
-**Getting State at Specific Time**
+    import numpy as np
 
-You can extract the rocket's state at any specific time during the flight:
+    table = flight.solution.canonical_array  # Shape: (number of time steps, 14)
+
+    time = table[:, 0]                # Time (s)
+    position = table[:, 1:4]          # x, y, z (m)
+    velocity = table[:, 4:7]          # vx, vy, vz (m/s)
+    attitude = table[:, 7:11]         # e0, e1, e2, e3
+    angular_velocity = table[:, 11:]  # w1, w2, w3 (rad/s)
+
+    # Example: the speed at every time step
+    speed = np.sqrt(np.sum(velocity**2, axis=1))
+
+This table cannot be written to. For a copy of your own to change, use
+``np.array(flight.solution)``.
+
+The solution also reads like a list of these rows: ``flight.solution[0]`` is
+the first time step, ``flight.solution[-1]`` the last, ``len(flight.solution)``
+the number of time steps, and slicing or looping gives the rows in order. A row
+always has these 14 values, also in a flight phase that integrates fewer
+states.
+
+**The flight phases**
+
+A flight is simulated as a sequence of phases, each with its own equations of
+motion: on the rail, in free flight, under each parachute.
+``flight.solution.phases`` lists them in the order they were flown, and
+``flight.solution.phase_span`` gives the first row of a phase and one past its
+last row:
 
 .. jupyter-execute::
 
-    # Get complete state vector at t=10 seconds
-    state_at_10s = flight.get_solution_at_time(10.0)
+    for index, phase in enumerate(flight.solution.phases):
+        start, stop = flight.solution.phase_span(index)
+        print(f"{phase.name}: starts at {phase.t_start:.2f} s, {stop - start} rows")
 
-    print(f"State at t=10s: {state_at_10s}")
+With these two positions, ``flight.solution.vz[start:stop]`` and
+``flight.solution.canonical_array[start:stop]`` read that phase alone.
 
-    # Extract specific values from the state vector
-    time_10s = state_at_10s[0]
-    altitude_10s = state_at_10s[3]  # Z coordinate
-    speed_10s = np.sqrt(state_at_10s[4]**2 + state_at_10s[5]**2 + state_at_10s[6]**2)
+**Control inputs and sensor readings**
 
-    print(f"At t={time_10s}s: altitude={altitude_10s:.1f}m, speed={speed_10s:.1f}m/s")
+A rocket with controllers or sensors keeps their results in the solution too:
 
-This raw data access is particularly useful for:
+- ``flight.solution.controls.air_brakes.deployment_level`` is a control input
+  over the flight (see :ref:`controllers`).
+- ``flight.solution.sensors.barometer.pressure`` is what a sensor read, at the
+  sensor's own sampling times (see :ref:`sensors_flight_data`).
 
-- Custom post-processing and analysis
-- Exporting data to external tools
-- Implementing custom flight metrics
-- Monte Carlo analysis and statistical studies
-- Integration with other simulation frameworks
+Both are arrays of time and value. ``flight.controls`` and
+``flight.sensor_history`` give the same results as Functions of time.
+
+.. note::
+
+    ``flight.solution_array`` and ``flight.get_solution_at_time(t)`` are
+    deprecated. Use ``flight.solution.canonical_array`` for the table of
+    states, and ``flight.solution.at(t)`` for the results at one time, which
+    gives a dictionary by name where ``get_solution_at_time`` gave a row of
+    14 values.
+
+.. seealso::
+
+    :class:`rocketpy.simulation.solution.Solution` in the API reference lists
+    every method of the solution. To write results to a file, see
+    ``flight.exports`` in :doc:`First Simulation </user/first_simulation>`.
 
 
 Plotting Flight Data
@@ -453,6 +545,374 @@ Flight Data Plots
 
     # Flight path and orientation
     flight.plots.flight_path_angle_data()
+
+3D Flight Animation
+~~~~~~~~~~~~~~~~~~~
+
+RocketPy can produce real-time interactive 3D animations of the simulated
+flight using `PyVista <https://pyvista.org/>`_, a scientific visualization
+library built on top of VTK. Two complementary animation modes are provided:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Method
+     - What it shows
+   * - ``flight.plots.animate_trajectory()``
+     - The rocket 3D model moves through space following the simulated
+       trajectory. The scene includes the simulated and flown paths, live
+       telemetry, velocity and wind vectors, and flight-event markers.
+   * - ``flight.plots.animate_rotate()``
+     - The rocket 3D model stays centred in the scene; only its attitude
+       is animated. A reference sphere, inertial horizon, body axes and live
+       attitude/rate telemetry make the quaternion solution easier to inspect.
+       Inertial velocity and wind directions are shown alongside the body axes.
+
+.. note::
+
+    The animation normally opens in an interactive VTK window. A local desktop
+    Python or Jupyter environment provides the best experience. A compatible
+    PyVista Jupyter backend is required for inline notebook rendering.
+
+**Installation**
+
+The ``pyvista`` dependency is not installed by default. Add the optional extra
+before calling either animation method:
+
+.. code-block:: bash
+
+    pip install rocketpy[animation]
+
+If ``pyvista`` is not available when an animation method is called, RocketPy
+raises an :class:`ImportError` with the above install command embedded in the
+message.
+
+**animate_trajectory — full 6-DOF trajectory animation**
+
+.. code-block:: python
+
+    # Quickstart: uses RocketPy's built-in default STL rocket model
+    flight.plots.animate_trajectory()
+
+    # Customise the time window and frame rate
+    flight.plots.animate_trajectory(
+        start=0.0,                    # start time in seconds (default: 0)
+        stop=flight.t_final,          # end time in seconds (default: t_final)
+        time_step=0.05,               # seconds per frame (default: 0.1)
+        playback_speed=2.0,           # twice real-time playback (default: 1)
+        background_color="#A8CBE0",   # optional launch-background override
+        color_by="dynamic_pressure",   # speed, Mach, q, acceleration or altitude
+        show_kinematic_plots=True,      # altitude, speed and acceleration
+        camera_mode="follow",           # static, follow, ground or body
+        trajectory_line_width=8,      # flown-path width (default: 4)
+        show_subrocket_point=True,  # ground projection (default: True)
+    )
+
+    # Provide your own 3D model (any STL file)
+    flight.plots.animate_trajectory(
+        file_name="my_rocket.stl",
+        start=0.0,
+        stop=flight.t_final,
+        time_step=0.05,
+    )
+
+**animate_rotate — attitude-only animation**
+
+Useful for inspecting roll, pitch, and yaw behaviour without the distraction of
+the trajectory translation. The rocket mesh remains centred and rotates in an
+East-North-Up inertial reference scene according to the quaternion solution.
+
+.. code-block:: python
+
+    flight.plots.animate_rotate(
+        start=0.0,
+        stop=flight.t_final,
+        time_step=0.05,
+        show_attitude_plots=True,
+        show_cp_cm=True,
+    )
+
+Deterministic export uses a fixed simulation-time grid derived from the output
+frame rate and ``playback_speed``:
+
+.. code-block:: python
+
+    flight.plots.animate_trajectory(
+        export_file="flight.mp4",
+        export_fps=30,
+        export_resolution=(1920, 1080),
+        camera_mode="follow",
+    )
+
+**Parameters**
+
+Both methods share the same signature:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Parameter
+     - Default
+     - Description
+   * - ``file_name``
+     - ``None``
+     - Path to a ``.stl`` model file.  When ``None``, the built-in default
+       rocket shape packaged with RocketPy is used.
+   * - ``start``
+     - ``0``
+     - Animation start time in seconds.  Must be within
+       ``[0, flight.t_final]``.
+   * - ``stop``
+     - ``None``
+     - Animation end time in seconds.  ``None`` defaults to
+       ``flight.t_final``.
+   * - ``time_step``
+     - ``0.1``
+     - Simulation-time interval between frames, in seconds. Smaller values produce
+       smoother interactive playback at the cost of more rendering work. Must
+       be > 0.
+   * - ``playback_speed``
+     - ``1.0``
+     - Ratio of simulation time to wall-clock time. For example, ``2`` plays at
+       twice real time. Must be > 0. The animation control strip always provides
+       ``0.5x``, ``1x``, ``2x`` and ``3x`` choices.
+   * - ``**kwargs``
+     - —
+     - RocketPy visualization options listed below, plus arguments forwarded to
+       :class:`pyvista.Plotter`, such as ``window_size``, ``notebook`` or
+       ``off_screen``.
+
+The following RocketPy-specific options are supplied through ``**kwargs`` and
+are removed before the remaining arguments are forwarded to PyVista:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 15 57
+
+   * - Keyword
+     - Default
+     - Description
+   * - ``background_color``
+     - ``None``
+     - Color-like launch-background override, such as ``"#A8CBE0"``,
+       ``"lightblue"`` or an RGB tuple. ``None`` selects daylight or night
+       colors from the environment's local launch time.
+   * - ``playback_controls``
+     - ``True``
+     - Show the play/pause button, draggable flight-time bar and playback-speed
+       selector.
+   * - ``show_subrocket_point``
+     - ``True``
+     - In the trajectory view, show the rocket's vertical projection onto the
+       ground plane.
+   * - ``ground_image``
+     - ``None``
+     - Path, :class:`pyvista.Texture`, or mapping with ``image``, ``bounds``,
+       ``coordinates`` and optional ``flip_y`` entries. Explicit bounds place
+       the image geographically instead of fitting it to the trajectory.
+   * - ``ground_image_bounds``
+     - ``None``
+     - Image bounds ``(west, east, south, north)`` in ENU metres or longitude
+       and latitude, according to ``ground_image_coordinates``.
+   * - ``ground_image_coordinates``
+     - ``"enu"``
+     - Ground-bound coordinate system: ``"enu"`` or ``"latlon"``. Latitude
+       and longitude bounds use a local equirectangular conversion around the
+       environment launch coordinates.
+   * - ``ground_image_flip_y``
+     - ``False``
+     - Flip the texture vertically when required by the source image's row
+       orientation.
+   * - ``color_by``
+     - ``"speed"``
+     - Color the trajectory by ``"speed"``, ``"mach"``,
+       ``"dynamic_pressure"``, ``"acceleration"`` or ``"altitude"``. Use
+       ``False`` or ``None`` for fixed path colors.
+   * - ``show_kinematic_plots``
+     - ``False``
+     - Show synchronized altitude AGL, speed and acceleration histories in SI
+       units in either animation.
+   * - ``camera_mode``
+     - ``"static"``
+     - Camera preset: ``"static"``, ``"follow"``, ``"ground"`` or ``"body"``.
+       ``True`` selects ``"follow"`` and ``False`` selects ``"static"``.
+   * - ``camera_path``
+     - ``None``
+     - Callable receiving flight time and returning a PyVista camera position,
+       or two or more camera positions interpolated uniformly over the selected
+       time interval. Overrides ``camera_mode``.
+   * - ``show_attitude_plots``
+     - ``False``
+     - In ``animate_rotate``, show synchronized angle-of-attack and sideslip,
+       3-1-3 Euler-angle, and body-angular-rate histories.
+   * - ``show_cp_cm``
+     - ``False``
+     - In ``animate_rotate``, show dynamic center-of-mass and center-of-pressure
+       markers plus their physical stations and static margin in telemetry.
+   * - ``export_file``
+     - ``None``
+     - Deterministically export to a ``.gif`` or ``.mp4`` instead of opening an
+       interactive animation.
+   * - ``export_fps``
+     - ``30``
+     - Export frame rate. Simulation time advances by ``playback_speed / fps``
+       between output frames.
+   * - ``export_resolution``
+     - ``None``
+     - Output ``(width, height)`` in pixels. The normal window size is used when
+       omitted.
+   * - ``transparent_background``
+     - ``False``
+     - Request an alpha background for GIF export. MP4 does not support this
+       option.
+   * - ``color_scheme``
+     - ``None``
+     - Mapping of keys from ``_animation_color_scheme()`` to replacement colors
+       or colormap names. Overrides are merged into the default scheme.
+   * - ``backend``
+     - ``"auto"``
+     - Visualization backend: ``"auto"``, ``"none"``, ``"trame"`` or
+       ``"client"``.
+   * - ``force_external``
+     - ``False``
+     - Force an external rendering window. This sets the plotter's ``notebook``
+       and ``off_screen`` options to ``False`` and overrides ``backend`` with
+       ``"none"``.
+   * - ``shadows``
+     - ``False``
+     - Enable scene shadows. Colored paths, event points and direction vectors
+       remain unlit so their colors do not darken as the camera moves.
+   * - ``trajectory_line_width``
+     - ``7``
+     - Width of the flown trajectory line. The simulated-path width scales
+       proportionally from this value.
+
+**Tips**
+
+- A ``time_step`` of ``0.05`` (20 fps) is a good balance between smoothness
+  and performance for flights lasting tens of seconds.
+- Use the mouse to orbit, pan and zoom; press **q** or close the PyVista window
+  to exit.
+- Use **PLAY / PAUSE** to stop or resume the animation, drag **FLIGHT TIME** to
+  inspect any simulated instant, and use the speed selector to change playback
+  between ``0.5x``, ``1x``, ``2x`` and ``3x``. Replaying after the end restarts
+  at ``start``.
+- The trajectory view display-scales the rocket so it remains visible while all
+  coordinates, paths and telemetry retain their physical SI values.
+- Scalar trajectory coloring uses one fixed color range over the selected time
+  interval, so colors remain comparable while scrubbing and exporting.
+- Fixed-size markers identify the selected interval's start and end, motor
+  burnout, apogee, and each parachute trigger and fully-open time when present.
+- The cyan ground-projection point tracks the rocket's horizontal position;
+  set ``show_subrocket_point=False`` to hide it.
+- Wind arrows point toward the direction in which the air mass is moving.
+- With no background override, launch times from 06:00 through 19:59 local time
+  use a light sky palette and other launch times use a night palette. If the
+  environment has no launch date, RocketPy assumes daylight. The background
+  blends linearly toward near-space navy between launch altitude and 50 km AGL;
+  this is a visual cue rather than an atmospheric or solar model.
+- Telemetry and legends use compact bordered annotation boxes so their values
+  remain readable over both daylight and night backgrounds.
+- Center-of-mass and center-of-pressure markers preserve their physical axial
+  ordering and separation but are mapped onto the display model, whose geometry
+  may not match the simulated rocket exactly.
+- Both methods validate ``start``, ``stop``, ``time_step``, and the STL path
+  before any rendering begins, raising a :class:`ValueError` with a descriptive
+  message on invalid input.
+
+Interactive Trajectory Map
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``flight.plots.trajectory_on_map()`` renders the flight **ground track** on a
+real-world interactive map using `Folium
+<https://python-visualization.github.io/folium/>`_. Unlike the 3D trajectory
+plot, this one answers a range-safety question: *where on the actual terrain
+did the rocket fly over, and where did it come down?*
+
+The map ships with two selectable backgrounds — OpenStreetMap for roads and
+place names, and Esri World Imagery for satellite view, which is what usually
+matters when assessing a recovery field. Launch, apogee and landing sites are
+marked automatically.
+
+.. figure:: ../static/flight/trajectory_on_map.jpg
+   :align: center
+   :alt: Ground track of a simulated flight over satellite imagery
+
+   The ground track of a Calisto flight, with the launch site (green), the
+   apogee ground position (blue) and the landing site (red).
+
+**Installation**
+
+The ``folium`` dependency is not installed by default. Add the optional extra
+before calling the method:
+
+.. code-block:: bash
+
+    pip install rocketpy[maps]
+
+If ``folium`` is not available when the method is called, RocketPy raises an
+:class:`ImportError` with the above install command embedded in the message.
+
+**Usage**
+
+.. code-block:: python
+
+    # Quickstart: returns a folium.Map, which renders inline in Jupyter
+    flight.plots.trajectory_on_map()
+
+    # Save a self-contained HTML file you can open in any browser
+    flight.plots.trajectory_on_map(filename="trajectory.html")
+
+    # Range safety check with distance rings around the launch pad
+    flight.plots.trajectory_on_map(
+        filename="trajectory.html",
+        time_step=0.5,                 # resample the track to keep the file small
+        color="#ff7f0e",               # ground track color, any CSS color
+        safety_radii=[2500, 5000],     # circles in meters, centred on the pad
+        title="Calisto — Flight 01",   # overlay title on top of the map
+    )
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Parameter
+     - Description
+   * - ``filename``
+     - Path of the HTML file to write. If None, nothing is saved and the map is
+       only returned. Default is None.
+   * - ``time_step``
+     - Sampling interval in seconds. If None, every integration step is drawn.
+       Otherwise the track is linearly interpolated over a uniform time grid,
+       mirroring ``Flight.export_kml``. Default is None.
+   * - ``color``
+     - Ground track color, as any CSS color string. Default is ``"#1f77b4"``.
+   * - ``safety_radii``
+     - Sequence of radii in meters, drawn as circles centred on the launch
+       site. Default is None.
+   * - ``title``
+     - Title rendered as an overlay on top of the map. Default is None.
+
+.. figure:: ../static/flight/trajectory_on_map_safety_radii.jpg
+   :align: center
+   :alt: Range safety circles drawn around the launch site
+
+   ``safety_radii=[2500, 5000]`` draws range safety circles around the launch
+   pad. The initial viewport widens so that the outermost circle stays in
+   frame, and the circles sit in their own layer so they can be toggled off.
+
+.. note::
+
+    The apogee marker is omitted when the simulation never detected an apogee,
+    for example when the flight terminated on the rail.
+
+.. seealso::
+
+    :ref:`flightusage` also offers ``flight.exports.kml()`` for viewing the
+    full 3D trajectory in Google Earth, including altitude, which an
+    interactive 2D map cannot show.
 
 Forces and Moments
 ~~~~~~~~~~~~~~~~~~

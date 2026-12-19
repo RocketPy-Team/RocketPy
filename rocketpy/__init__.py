@@ -1,6 +1,17 @@
-from ._logging import enable_logging, logger, set_log_level
-from .control import _Controller
+from .control import (
+    ContinuousController,
+    Controller,
+    ForceEffector,
+    ThrustEffector,
+)
 from .environment import Environment, EnvironmentAnalysis
+from .exceptions import (
+    InvalidInertiaError,
+    InvalidParameterError,
+    StochasticTypeError,
+    StochasticValueError,
+    UnstableRocketWarning,
+)
 from .mathutils import (
     Function,
     PiecewiseFunction,
@@ -19,6 +30,7 @@ from .motors import (
     MassFlowRateBasedTank,
     Motor,
     PointMassMotor,
+    RingClusterMotor,
     SolidMotor,
     SphericalTank,
     Tank,
@@ -27,11 +39,12 @@ from .motors import (
 )
 from .plots.compare import Compare, CompareFlights
 from .rocket import (
+    AeroCoefficient,
     AeroSurface,
     AirBrakes,
     BodyTube,
     Components,
-    ControllableGenericSurface,
+    ControlFins,
     EllipticalFin,
     EllipticalFins,
     Fin,
@@ -48,12 +61,14 @@ from .rocket import (
     Tail,
     TrapezoidalFin,
     TrapezoidalFins,
+    TubeFins,
 )
 
 from .sensitivity import SensitivityModel
 from .sensors import Accelerometer, Barometer, GnssReceiver, Gyroscope
 from .simulation import (
     Event,
+    EventContext,
     Flight,
     MonteCarlo,
     MultivariateRejectionSampler,
@@ -64,6 +79,7 @@ from .stochastic import (
     StochasticEllipticalFins,
     StochasticEnvironment,
     StochasticFlight,
+    StochasticFreeFormFins,
     StochasticNoseCone,
     StochasticParachute,
     StochasticRocket,
@@ -71,3 +87,6 @@ from .stochastic import (
     StochasticTail,
     StochasticTrapezoidalFins,
 )
+
+# Last: utilities reads most of the package
+from . import utilities

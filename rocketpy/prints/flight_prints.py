@@ -11,6 +11,8 @@ Notes
 - The _FlightPrints is a private class, it is subjected to change without notice.
 """
 
+from rocketpy.tools import unique_names
+
 
 class _FlightPrints:
     """Class that holds prints methods for Flight class.
@@ -164,6 +166,30 @@ class _FlightPrints:
             "Rail Departure Reynolds Number: "
             f"{self.flight.reynolds_number(self.flight.out_of_rail_time):.3e}"
         )
+        self.tip_off_conditions()
+
+    def tip_off_conditions(self):
+        """Prints out the tip-off window, i.e. the interval during which the
+        rocket pivots about the lower rail button after the upper one has left
+        the rail. Nothing is printed when the tip-off phase did not run.
+
+        Returns
+        -------
+        None
+        """
+        if self.flight.tip_off_duration <= 0:
+            return
+        print("\nTip-Off State\n")
+        print(f"Tip-Off Duration: {self.flight.tip_off_duration:.3f} s")
+        print(f"Lower Button Departure Time: {self.flight.tip_off_end_time:.3f} s")
+        print(
+            "Lower Button Departure Velocity: "
+            f"{self.flight.tip_off_end_velocity:.3f} m/s"
+        )
+        print(
+            "Tip-Off Angle of Attack: "
+            f"{self.flight.angle_of_attack(self.flight.tip_off_end_time):.3f}°"
+        )
 
     def burn_out_conditions(self):
         """Prints out the Burn Out Conditions available about the flight,
@@ -246,6 +272,9 @@ class _FlightPrints:
             name = parachute.name.title()
             print(f"Parachute: {name}")
             print(f"\tEjection time: {trigger_time:.3f} s")
+            if open_time > self.flight.t_final:
+                print("\tNot inflated: the flight ended first.")
+                continue
             print(f"\tInflation time: {open_time:.3f} s")
             print(f"\tFreestream speed at inflation: {speed:.3f} m/s")
             print(
@@ -254,7 +283,10 @@ class _FlightPrints:
             )
 
     def sensors(self):
-        """Prints details about sensors registered in the flight.
+        """Prints the sensors of the flight: the name its readings go by in
+        ``flight.sensor_history`` (as given, and in snake_case), its type,
+        sampling rate and number of readings, then the smallest, largest and
+        final reading of each channel.
 
         Returns
         -------
@@ -262,27 +294,36 @@ class _FlightPrints:
         """
         print("\nSensors\n")
 
-        if len(self.flight.sensors) == 0:
+        entries = self.flight._sensors_by_key
+        if not entries:
             print("No sensors were registered.")
             return
 
-        # A flight loaded from a file without being re-simulated has no recorded
-        # measurements, so fall back to an empty mapping instead of raising.
-        sensor_data = getattr(self.flight, "sensor_data", None) or {}
-
-        for sensor in self.flight.sensors:
-            sensor_name = sensor.name if sensor.name else "Unnamed Sensor"
-            print(f"Sensor: {sensor_name}")
+        history = self.flight.sensor_history
+        series = {}
+        for key, (sensor, event) in entries.items():
+            name = event._position_name
+            readings = history[name] if name in history else {}
+            for channel in readings:
+                series[f"{name}.{channel}"] = readings[channel].y_array
+            first = series.get(f"{name}.{sensor.channels[0][0]}")
+            print(f"Sensor: {name} ({key})")
             print(f"\tType: {sensor.__class__.__name__}")
             print(f"\tSampling Rate: {sensor.sampling_rate:.3f} Hz")
-            measured_data = sensor_data.get(sensor)
-            if not measured_data:
-                print("\tNo measurement data available (flight was not simulated).")
-                print()
-                continue
-            print(f"\tMeasurements Recorded: {len(measured_data)}")
-            sensor.prints.data_summary(data=measured_data)
-            print()
+            print(f"\tReadings: {0 if first is None else len(first)}")
+        print()
+        if not series:
+            print("No readings were recorded.")
+            return
+        width = max(len(name) for name in series)
+        # Seven significant digits, so a GNSS latitude or longitude still
+        # shows a movement of a few meters
+        print(f"{'Reading':{width}s}  {'Min':>12s}  {'Max':>12s}  {'Final':>12s}")
+        for name, values in series.items():
+            print(
+                f"{name:{width}s}  {min(values):12.7g}  "
+                f"{max(values):12.7g}  {values[-1]:12.7g}"
+            )
 
     def sensor_events(self):
         """Prints details about sensor-generated events in the flight.
@@ -298,17 +339,11 @@ class _FlightPrints:
             print("No sensor events were registered.")
             return
 
-        for event in sensor_events:
+        for sensor, event in sensor_events:
             event_name = event.name if event.name else "Unnamed Sensor Event"
             print(f"Sensor Event: {event_name}")
             print(f"\tEnabled at end of simulation: {event.enabled}")
-            parent_sensor = (
-                event.context.get("sensor") if isinstance(event.context, dict) else None
-            )
-            parent_name = (
-                parent_sensor.name if parent_sensor is not None else event_name
-            )
-            print(f"\tParent Sensor: {parent_name}")
+            print(f"\tParent Sensor: {sensor.name}")
 
             if event.sampling_rate is None:
                 print("\tSampling: Continuous")
@@ -328,11 +363,6 @@ class _FlightPrints:
                 print(f"\tFirst Trigger Time: {event.triggered_times[0]:.3f} s")
                 print(f"\tLast Trigger Time: {event.triggered_times[-1]:.3f} s")
 
-            if len(event.callback_log) > 0:
-                print(f"\tCallback Log Entries: {len(event.callback_log)}")
-
-            if isinstance(event.context, dict):
-                print(f"\tContext Keys: {list(event.context.keys())}")
             print()
 
     def custom_events(self):
@@ -375,15 +405,15 @@ class _FlightPrints:
                 print(f"\tFirst Trigger Time: {event.triggered_times[0]:.3f} s")
                 print(f"\tLast Trigger Time: {event.triggered_times[-1]:.3f} s")
 
-            if len(event.callback_log) > 0:
-                print(f"\tCallback Log Entries: {len(event.callback_log)}")
+            if event._records:  # pylint: disable=protected-access
+                print(f"\tRecords: {', '.join(event._records)}")
 
-            if isinstance(event.context, dict):
-                print(f"\tContext Keys: {list(event.context.keys())}")
+            if isinstance(event.memory, dict):
+                print(f"\tMemory Keys: {list(event.memory.keys())}")
             print()
 
     def controllers(self):
-        """Prints details about controllers registered in the flight.
+        """Prints details about the controllers that flew with the rocket.
 
         Returns
         -------
@@ -391,48 +421,39 @@ class _FlightPrints:
         """
         print("\nControllers\n")
 
-        if len(self.flight._controllers) == 0:
+        continuous = self.flight.rocket.continuous_controllers
+        if len(self.flight.controllers) == 0 and not continuous:
             print("No controllers were registered.")
             return
 
-        for controller in self.flight._controllers:
-            print(f"Controller: {controller.name}")
-            print(f"\tSampling Rate: {controller.sampling_rate:.3f} Hz")
+        # Named as flight.records names them: repeats numbered from 2
+        events = list(getattr(self.flight, "events", ())) or self.flight.controllers
+        keys = dict(zip(map(id, events), unique_names([e.name for e in events])))
+        for controller in self.flight.controllers:
+            print(f"Controller: {keys.get(id(controller), controller.name)}")
+            if controller.is_continuous:
+                print("\tSampling Rate: every solver step")
+            else:
+                print(f"\tSampling Rate: {controller.sampling_rate:.3f} Hz")
             print(f"\tEnabled at end of simulation: {controller.enabled}")
-            print(f"\tController Log Entries: {len(controller.log)}")
+            print(f"\tRun Count: {len(controller.triggered_times)}")
+            if controller.triggered_times:
+                print(f"\tFirst Run Time: {controller.triggered_times[0]:.3f} s")
+                print(f"\tLast Run Time: {controller.triggered_times[-1]:.3f} s")
+            records = list(controller._records)
+            if records:
+                print(f"\tRecords: {', '.join(records)}")
+            if controller.outputs:
+                print(f"\tOutputs: {', '.join(controller.outputs)}")
             print()
 
-    def controller_events(self):
-        """Prints details about events generated by controllers.
-
-        Returns
-        -------
-        None
-        """
-        print("\nController Events\n")
-
-        if len(self.flight._controllers) == 0:
-            print("No controller events were registered.")
-            return
-
-        for controller in self.flight._controllers:
-            event = controller.event
-            event_name = event.name if event.name else "Unnamed Controller Event"
-
-            print(f"Controller Event: {event_name}")
-            print(f"\tParent Controller: {controller.name}")
-
-            if event.sampling_rate is None:
-                print("\tSampling: Continuous")
-            else:
-                print(f"\tSampling Rate: {event.sampling_rate:.3f} Hz")
-
-            print(f"\tTriggered Count: {len(event.triggered_times)}")
-            if len(event.triggered_times) > 0:
-                print(f"\tFirst Activation Time: {event.triggered_times[0]:.3f} s")
-                print(f"\tLast Activation Time: {event.triggered_times[-1]:.3f} s")
-
-            print(f"\tCallback Log Entries: {len(event.callback_log)}")
+        states = self.flight.state_history
+        for controller in continuous:
+            print(f"Continuous Controller: {controller.name}")
+            print("\tRuns with the equations of motion, at every instant")
+            for state in controller.states:
+                final = states[controller.name][state].y_array[-1]
+                print(f"\tState {state}: {final:.4g} at the end of the flight")
             print()
 
     def impact_conditions(self):
@@ -624,7 +645,7 @@ class _FlightPrints:
         # a defined overall length, also as a percentage of that length (the
         # convention often used in hobby rocketry). See Rocket.length.
         rocket = self.flight.rocket
-        length = rocket.length if rocket.aerodynamic_surfaces else 0
+        length = rocket.length or 0
         to_percent = 2 * rocket.radius / length * 100 if length > 0 else None
 
         def _margin(value):
@@ -653,23 +674,19 @@ class _FlightPrints:
             f"at {self.flight.min_stability_margin_time:.2f} s"
         )
 
-        out_of_rail_time = self.flight.out_of_rail_time
-        # The margins above describe the pitch plane. For a non-axisymmetric
-        # rocket, also report the yaw-plane margin at rail departure.
-        if not self.flight.rocket.is_axisymmetric:
-            print(
-                "Out of Rail Stability Margin - yaw: "
-                f"{_margin(self.flight.stability_margin_yaw.get_value_opt(out_of_rail_time))}"
-            )
+        # The margins above describe the pitch plane
+        print(
+            "Out of Rail Stability Margin - yaw: "
+            f"{_margin(self.flight.out_of_rail_stability_margin_yaw)}"
+        )
 
     def dynamic_stability(self):
         """Prints the rocket's dynamic-stability quantities at the key instants
         of the ascent.
 
         For rail departure and motor burnout it reports the attitude
-        oscillation's natural frequency and damping ratio (pitch, and yaw as
-        well for a non-axisymmetric rocket), and it reports the roll rate at
-        burnout. Companion summary to ``Flight.plots.dynamic_stability_data``.
+        oscillation's natural frequency and damping ratio in the pitch and yaw
+        planes, and it reports the roll rate at burnout. Companion summary to ``Flight.plots.dynamic_stability_data``.
 
         Notes
         -----
@@ -679,30 +696,35 @@ class _FlightPrints:
         where the roll rate crosses the natural frequency: the
         ``dynamic_stability_data`` plot overlays the two so those crossings can
         be read off directly. Frequencies are given in Hz.
+
+        ``N/A`` is printed where the rocket has no oscillation to describe:
+        for a point mass rocket, and where the rocket has no restoring moment
+        (a negative stability margin).
         """
         two_pi = 6.283185307179586
         flight = self.flight
-        asymmetric = not flight.rocket.is_axisymmetric
+
+        # The flight reports both as 0 where the rocket has no oscillation: a
+        # real frequency is above 0 and a real damping ratio is never exactly 0
+        def frequency(function, time):
+            value = function.get_value_opt(time) / two_pi
+            return f"{value:.2f} Hz" if value > 0 else "N/A"
+
+        def ratio(function, time):
+            value = function.get_value_opt(time)
+            return f"{value:.3f}" if value != 0 else "N/A"
 
         def report(label, time):
-            natural_frequency = (
-                flight.pitch_natural_frequency.get_value_opt(time) / two_pi
-            )
-            damping_ratio = flight.pitch_damping_ratio.get_value_opt(time)
-            plane = "Pitch " if asymmetric else ""
             print(
-                f"{label} (t = {time:.2f} s): {plane}natural frequency = "
-                f"{natural_frequency:.2f} Hz, damping ratio = {damping_ratio:.3f}"
+                f"{label} (t = {time:.2f} s): Pitch natural frequency = "
+                f"{frequency(flight.pitch_natural_frequency, time)}, "
+                f"damping ratio = {ratio(flight.pitch_damping_ratio, time)}"
             )
-            if asymmetric:
-                yaw_frequency = (
-                    flight.yaw_natural_frequency.get_value_opt(time) / two_pi
-                )
-                yaw_damping = flight.yaw_damping_ratio.get_value_opt(time)
-                print(
-                    f"    Yaw natural frequency = {yaw_frequency:.2f} Hz, "
-                    f"damping ratio = {yaw_damping:.3f}"
-                )
+            print(
+                "    Yaw natural frequency = "
+                f"{frequency(flight.yaw_natural_frequency, time)}, "
+                f"damping ratio = {ratio(flight.yaw_damping_ratio, time)}"
+            )
 
         burn_out_time = flight.rocket.motor.burn_out_time
 
@@ -711,6 +733,32 @@ class _FlightPrints:
         report("Burnout", burn_out_time)
         roll_rate = abs(flight.w3.get_value_opt(burn_out_time)) / two_pi
         print(f"Roll Rate at Burnout: {roll_rate:.2f} Hz")
+
+    def controls(self):
+        """Prints the smallest, largest and final value of each control input
+        over the flight.
+
+        Returns
+        -------
+        None
+        """
+        controls = self.flight.controls
+        print("\nControl Inputs\n")
+        if not controls:
+            print("This flight has no controls.")
+            return
+        series = {
+            f"{name}.{control}": controls[name][control].y_array
+            for name in controls
+            for control in controls[name]
+        }
+        width = max(len(name) for name in series)
+        print(f"{'Control':{width}s}  {'Min':>10s}  {'Max':>10s}  {'Final':>10s}")
+        for name, values in series.items():
+            print(
+                f"{name:{width}s}  {min(values):10.4g}  "
+                f"{max(values):10.4g}  {values[-1]:10.4g}"
+            )
 
     def all(self):
         """Prints out all data available about the Flight. This method invokes
@@ -758,11 +806,8 @@ class _FlightPrints:
         self.rail_button_bending_moments()
         print()
 
-        if self.flight._controllers:
+        if self.flight.controllers or self.flight.rocket.continuous_controllers:
             self.controllers()
-            print()
-
-            self.controller_events()
             print()
 
         if self.flight.sensors:
@@ -775,6 +820,10 @@ class _FlightPrints:
 
         if self.flight.custom_events:
             self.custom_events()
+            print()
+
+        if self.flight.solution.control_names:
+            self.controls()
             print()
 
         self.numerical_integration_settings()

@@ -1,0 +1,37 @@
+coverage:
+  status:
+    project:
+      default:
+        # basic
+        target: auto
+        threshold: 1%
+        base: auto
+        # No `flags:` on purpose. This used to scope the status to a `unit` flag
+        # that no upload has ever tagged, so Codecov resolved it over an empty
+        # flag set and the gate measured nothing. The reports test_pytest.yaml
+        # sends are unit + doctest + integration + acceptance combined, so there
+        # is no honest flag to name here.
+        paths:
+          - "rocketpy"
+        # advanced settings
+        branches:
+          - master
+          - develop
+        if_ci_failed: error # success, failure, error, ignore
+        informational: false
+        only_pulls: false
+    patch:  # Computes only the changes introduced in the PR
+      default:
+        # basic
+        target: auto
+        threshold: 5%
+        base: auto
+        # advanced
+        branches:
+          - master
+          - develop
+        if_ci_failed: error # success, failure, error, ignore
+        only_pulls: false
+        # See the note on project.default above: no upload tags a `unit` flag.
+        paths:
+          - "rocketpy"

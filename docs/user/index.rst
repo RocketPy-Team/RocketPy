@@ -19,14 +19,20 @@ RocketPy's User Guide
    Environment <environment.rst>
    Flight <flight.rst>
    Event Usage <event_usage.rst>
+   Controllers and Effectors <controllers.rst>
 
 .. toctree::
    :maxdepth: 2
    :caption: Special Case Simulations
 
    Compare Flights Class<compare_flights.rst>
+   Flight Comparator Class <flight_comparator.rst>
+   Parachute Triggers (Acceleration-Based) <parachute_triggers.rst>
+   Software-in-the-Loop Parachute Ejection <sil_parachute_ejection.rst>
    Deployable Payload <deployable.rst>
+   Controllers <controllers.rst>
    Air Brakes Example <airbrakes.rst>
+   Control Fins <control_fins.rst>
    Sensors <sensors_usage.rst>
    ../matlab/matlab.rst
 
@@ -46,6 +52,8 @@ RocketPy's User Guide
    :maxdepth: 2
    :caption: Further Analysis
 
+   Center of Pressure and Stability <center_of_pressure_and_stability.rst>
    Function <function.rst>
    Utilities <analysis.rst>
-   Center of Pressure and Stability <center_of_pressure_and_stability.rst>
+   Aerodynamic Surfaces <aerodynamics/surfaces.rst>
+   Logging <logging.rst>

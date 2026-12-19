@@ -3,10 +3,9 @@ import os
 import matplotlib.pyplot as plt
 import numpy as np
 
-from rocketpy.mathutils.function import Function
 from rocketpy.mathutils.vector_matrix import Vector
-from rocketpy.motors import EmptyMotor, HybridMotor, LiquidMotor, SolidMotor
-from rocketpy.rocket.aero_surface import Fin, Fins, NoseCone, Tail
+from rocketpy.motors import HybridMotor, LiquidMotor, SolidMotor
+from rocketpy.rocket.aero_surface import ControlFins, Fin, Fins, NoseCone, Tail
 from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 
 from .plot_helpers import show_or_save_fig, show_or_save_plot
@@ -65,9 +64,15 @@ class _RocketPlots:
         differ only by the constant factor ``2 * radius / length`` (times 100 for
         a percentage), so the length-percentage scale is a plain rescaling of the
         caliber scale and can be drawn as a secondary axis. See
-        :attr:`rocketpy.Rocket.length`.
+        :attr:`rocketpy.Rocket.length`. ``None`` when the rocket has no
+        length (its two ends are not known and no ``length`` was given), so
+        the secondary axis is skipped.
         """
-        factor = 2 * self.rocket.radius / self.rocket.length * 100
+        rocket = self.rocket
+        length = rocket.length
+        if not length:
+            return None
+        factor = 2 * rocket.radius / length * 100
         return (lambda calibers: calibers * factor, lambda percent: percent / factor)
 
     def static_margin(self, *, filename=None):
@@ -105,16 +110,15 @@ class _RocketPlots:
         ax.set_title(title)
         ax.grid(True)
 
-        secondary_axis = ax.secondary_yaxis(
-            "right", functions=self._caliber_to_length_percent()
-        )
-        secondary_axis.set_ylabel("Static Margin (% of length)")
+        if (functions := self._caliber_to_length_percent()) is not None:
+            secondary_axis = ax.secondary_yaxis("right", functions=functions)
+            secondary_axis.set_ylabel("Static Margin (% of length)")
 
         show_or_save_fig(fig, filename)
 
     def stability_margin(self, *, filename=None):
         """Plots the stability margin of the rocket as a function of Mach number
-        and time, at zero angle of attack (the design surface).
+        and time, at zero angle of attack.
 
         Parameters
         ----------
@@ -126,7 +130,7 @@ class _RocketPlots:
         -------
         None
         """
-        self._design_stability_margin(self.rocket.stability_margin).plot_2d(
+        self.rocket.stability_margin.plot_2d(
             lower=0,
             upper=[2, self.rocket.motor.burn_out_time],  # Mach 2 and burnout
             samples=[20, 20],
@@ -174,23 +178,13 @@ class _RocketPlots:
         -------
         None
         """
-        self._design_stability_margin(self.rocket.stability_margin_yaw).plot_2d(
+        self.rocket.stability_margin_yaw.plot_2d(
             lower=0,
             upper=[2, self.rocket.motor.burn_out_time],  # Mach 2 and burnout
             samples=[20, 20],
             disp_type="surface",
             alpha=1,
             filename=filename,
-        )
-
-    @staticmethod
-    def _design_stability_margin(margin):
-        """The zero-incidence (Mach, time) slice of an angle-of-attack-aware
-        stability margin, as a 2-D Function for surface plotting."""
-        return Function(
-            lambda mach, time: margin.get_value_opt(0.0, mach, time),
-            inputs=["Mach", "Time (s)"],
-            outputs=margin.__outputs__[0],
         )
 
     # pylint: disable=too-many-statements
@@ -256,7 +250,7 @@ class _RocketPlots:
             lower=0, upper=self.rocket.motor.burn_out_time
         )
 
-    def draw(self, vis_args=None, plane="xz", *, filename=None):
+    def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draws the rocket in a matplotlib figure.
 
         Parameters
@@ -281,15 +275,23 @@ class _RocketPlots:
             A full list of color names can be found at: \
             https://matplotlib.org/stable/gallery/color/named_colors
         plane : str, optional
-            Plane in which the rocket will be drawn. Default is 'xz'. Other
-            options is 'yz'. Used only for sensors representation.
+            Plane of the rocket's own axes in which it is drawn: ``"xz"``,
+            also accepted as ``"yaw"``, or ``"yz"``, also accepted as
+            ``"pitch"``. By default (``None``) the rocket is drawn in the
+            ``"xz"`` plane, and a rocket that does not look the same in both
+            planes (canards on a single axis, a single fin) is drawn in both,
+            one figure each.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
             eps, jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg, svgz, tif, tiff
-            and webp (these are the formats supported by matplotlib).
+            and webp (these are the formats supported by matplotlib). When
+            both planes are drawn, each is saved to its own file, with ``_xz``
+            and ``_yz`` added before the file ending.
         """
 
+        # The angle of attack is measured in the yz plane, the sideslip in xz
+        plane = {"pitch": "yz", "yaw": "xz"}.get(plane, plane)
         self.__validate_aerodynamic_surfaces(plane)
 
         if vis_args is None:
@@ -305,9 +307,15 @@ class _RocketPlots:
             }
 
         # A non-axisymmetric rocket looks different in the xz and yz planes
-        # (e.g. canards or fins present in one plane only), so draw both for
-        # comparison; an axisymmetric rocket looks the same in either plane.
-        planes = [plane] if self.rocket.is_axisymmetric else ["xz", "yz"]
+        # (e.g. canards or fins present in one plane only), so both are drawn
+        # for comparison unless one was asked for; an axisymmetric rocket
+        # looks the same in either plane.
+        if plane is not None:
+            planes = [plane]
+        elif self.rocket.is_axisymmetric:
+            planes = ["xz"]
+        else:
+            planes = ["xz", "yz"]
 
         # Each plane is drawn in its own figure so the projections can be read
         # and saved independently. When saving multiple planes, the plane name
@@ -343,7 +351,7 @@ class _RocketPlots:
         last_radius, last_x = self._draw_tubes(ax, drawn_surfaces, vis_args)
         self._draw_motor(last_radius, last_x, ax, vis_args)
         self._draw_rail_buttons(ax, vis_args)
-        self._draw_center_of_mass_and_pressure(ax, plane)
+        self._draw_center_of_mass_and_pressure(ax)
         self._draw_sensors(ax, self.rocket.sensors, plane)
 
         title = "Rocket Representation"
@@ -360,8 +368,11 @@ class _RocketPlots:
             raise ValueError(
                 "The rocket must have at least one aerodynamic surface to be drawn."
             )
-        if plane not in ("xz", "yz"):
-            raise ValueError("The plane must be 'xz' or 'yz'. The default is 'xz'.")
+        if plane not in (None, "xz", "yz"):
+            raise ValueError(
+                "The plane must be 'xz' (or 'yaw') or 'yz' (or 'pitch'), "
+                f"got {plane!r}."
+            )
 
     def _draw_aerodynamic_surfaces(self, ax, vis_args, plane, surfaces):
         """Draws the aerodynamic surfaces and saves the position of the points
@@ -387,6 +398,9 @@ class _RocketPlots:
                 )
             elif isinstance(surface, Fin):
                 self._draw_fin(ax, surface, position, drawn_surfaces, vis_args, plane)
+            elif isinstance(surface, ControlFins):
+                for fin in surface.fins:
+                    self._draw_fin(ax, fin, position, drawn_surfaces, vis_args, plane)
             elif isinstance(surface, GenericSurface):
                 self._draw_generic_surface(
                     ax, surface, position, drawn_surfaces, vis_args, plane
@@ -480,6 +494,8 @@ class _RocketPlots:
 
     def _draw_fin(self, ax, surface, position, drawn_surfaces, vis_args, plane):
         """Draws individual fins."""
+        # The fin's own frame sits at its root leading edge, cant applied
+        position = self.rocket._surface_origin(surface, position)
 
         # Get shape vec
         xs = surface.shape_vec[0]
@@ -605,57 +621,82 @@ class _RocketPlots:
     def _draw_motor(self, last_radius, last_x, ax, vis_args):
         """Draws the motor from motor patches"""
         total_csys = self.rocket._csys * self.rocket.motor._csys
-        nozzle_position = (
-            self.rocket.motor_position + self.rocket.motor.nozzle_position * total_csys
-        )
+        is_cluster = hasattr(self.rocket.motor, "number")
+        base_motor = self.rocket.motor.motor if is_cluster else self.rocket.motor
 
+        if is_cluster:
+            angles = np.linspace(0, 2 * np.pi, self.rocket.motor.number, endpoint=False)
+            y_offsets = self.rocket.motor.radius * np.cos(angles)
+        else:
+            y_offsets = [0]
+        nozzle_position = (
+            self.rocket.motor_position + base_motor.nozzle_position * total_csys
+        )
         # Get motor patches translated to the correct position
         motor_patches = self._generate_motor_patches(total_csys, ax)
-
         # Draw patches
-        if not isinstance(self.rocket.motor, EmptyMotor):
-            # Add nozzle last so it is in front of the other patches
-            nozzle = self.rocket.motor.plots._generate_nozzle(
-                translate=(nozzle_position, 0), csys=self.rocket._csys
-            )
-            motor_patches += [nozzle]
+        if type(self.rocket.motor).__name__ != "EmptyMotor":
+            for y_off in y_offsets:
+                nozzle = base_motor.plots._generate_nozzle(
+                    translate=(nozzle_position, y_off), csys=self.rocket._csys
+                )
+                if y_off != y_offsets[0]:
+                    nozzle.set_label("_nolegend_")
+                motor_patches.append(nozzle)
 
-            outline = self.rocket.motor.plots._generate_motor_region(
+            outline = base_motor.plots._generate_motor_region(
                 list_of_patches=motor_patches
             )
-            # add outline first so it is behind the other patches
-            ax.add_patch(outline)
-            for patch in motor_patches:
-                ax.add_patch(patch)
+            if not is_cluster:
+                ax.add_patch(outline)
 
+            for patch in motor_patches:
+                if is_cluster:
+                    patch.set_alpha(0.6)
+                ax.add_patch(patch)
         self._draw_nozzle_tube(last_radius, last_x, nozzle_position, ax, vis_args)
 
     def _generate_motor_patches(self, total_csys, ax):
         """Generates motor patches for drawing"""
         motor_patches = []
 
-        if isinstance(self.rocket.motor, SolidMotor):
+        is_cluster = hasattr(self.rocket.motor, "number")
+        base_motor = self.rocket.motor.motor if is_cluster else self.rocket.motor
+
+        if isinstance(base_motor, SolidMotor):
+            y_offsets = (
+                self.rocket.motor.radius
+                * np.cos(
+                    np.linspace(0, 2 * np.pi, self.rocket.motor.number, endpoint=False)
+                )
+                if is_cluster
+                else [0]
+            )
             grains_cm_position = (
                 self.rocket.motor_position
-                + self.rocket.motor.grains_center_of_mass_position * total_csys
+                + base_motor.grains_center_of_mass_position * total_csys
             )
-            ax.scatter(
-                grains_cm_position,
-                0,
-                color="brown",
-                label="Grains Center of Mass",
-                s=8,
-                zorder=10,
-            )
+            for y_off in y_offsets:
+                ax.scatter(
+                    grains_cm_position,
+                    y_off,
+                    color="brown",
+                    label="Grains Center of Mass" if y_off == y_offsets[0] else "",
+                    s=8,
+                    zorder=10,
+                )
 
-            chamber = self.rocket.motor.plots._generate_combustion_chamber(
-                translate=(grains_cm_position, 0), label=None
-            )
-            grains = self.rocket.motor.plots._generate_grains(
-                translate=(grains_cm_position, 0)
-            )
+                chamber = base_motor.plots._generate_combustion_chamber(
+                    translate=(grains_cm_position, y_off), label=None
+                )
+                grains = base_motor.plots._generate_grains(
+                    translate=(grains_cm_position, y_off)
+                )
+                if y_off != y_offsets[0]:
+                    for grain in grains:
+                        grain.set_label("_nolegend_")
 
-            motor_patches += [chamber, *grains]
+                motor_patches += [chamber, *grains]
 
         elif isinstance(self.rocket.motor, HybridMotor):
             grains_cm_position = (
@@ -765,7 +806,7 @@ class _RocketPlots:
         except IndexError:
             pass
 
-    def _draw_center_of_mass_and_pressure(self, ax, plane="xz"):
+    def _draw_center_of_mass_and_pressure(self, ax):
         """Draws the center of mass and center of pressure of the rocket.
 
         The red dot is the (linear) aerodynamic center, conventionally labeled

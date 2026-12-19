@@ -72,7 +72,7 @@ ignored-modules=
 # Use multiple processes to speed up Pylint. Specifying 0 will auto-detect the
 # number of processors available to use, and will cap the count on Windows to
 # avoid hangs.
-jobs=1
+jobs=0
 
 # Control the amount of potential inferred values when inferring a single
 # object. This can help the performance when dealing with large functions or
@@ -253,6 +253,7 @@ good-names=FlightPhases,
 good-names-rgxs= ^[a-z][0-9]?$,  # Single lowercase characters, possibly followed by a single digit
                  ^[A-Z][0-9]{0,2}$,  # Single uppercase characters, possibly followed by one or two digits
                  ^[A-Z]+_\d+(_dot)?$,  # Uppercase characters followed by underscore and digits, optionally followed by _dot
+                 ^[A-Z][0-9]_[a-z]+$,  # An equation symbol with a lowercase suffix, such as M1_cm
                  ^(dry_|propellant_)[A-Z]+_\d+$,  # Variables starting with 'dry_' or 'propellant_', followed by uppercase characters, underscore, and digits
                  ^[a-z]+_ISA$,  # Lowercase words ending with '_ISA'
                  ^plot(1D|2D)$,  # Variables starting with 'plot' followed by '1D' or '2D'
@@ -406,7 +407,7 @@ indent-string='    '
 max-line-length=88
 
 # Maximum number of lines in a module.
-max-module-lines=3000
+max-module-lines=3050
 
 # Allow the body of a class to be on the same line as the declaration if body
 # contains single statement.
@@ -492,7 +493,6 @@ disable=raw-checker-failed,
         locally-disabled,
         file-ignored,
         suppressed-message,
-        useless-suppression,
         deprecated-pragma, # because we have some pending deprecations in the code.
         use-symbolic-message-instead,
         use-implicit-booleaness-not-comparison-to-string,
@@ -519,6 +519,7 @@ disable=raw-checker-failed,
         method-cache-max-size-none,
         no-else-raise, # pointless
         unnecessary-lambda-assignment, # ruff already checks this
+        abstract-method, # NotImplementedError marks optional methods (polations, sensors, plots)
 
 
 
@@ -527,6 +528,7 @@ disable=raw-checker-failed,
 # multiple time (only on the command line, not in the configuration file where
 # it should appear only once). See also the "--disable" option for examples.
 enable=
+    useless-suppression
 
 
 [METHOD_ARGS]

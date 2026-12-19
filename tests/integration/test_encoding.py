@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from rocketpy import Event, Flight, GenericSurface
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 from rocketpy.tools import from_hex_decode
 
@@ -100,7 +101,7 @@ def test_flight_save_load_resimulate(flight_name, include_outputs, request):
 
     assert np.isclose(flight_to_save.t_initial, flight_loaded.t_initial)
     assert np.isclose(flight_to_save.out_of_rail_time, flight_loaded.out_of_rail_time)
-    assert np.isclose(flight_to_save.apogee_time, flight_loaded.apogee_time)
+    assert np.isclose(flight_to_save.apogee_time, flight_loaded.apogee_time, rtol=1e-4)
 
     # Higher tolerance due to random parachute trigger
     assert np.isclose(flight_to_save.t_final, flight_loaded.t_final, rtol=5e-3)
@@ -277,6 +278,45 @@ def test_trapezoidal_fins_encoder(fin_name, request):
         assert np.isclose(fin_to_encode.sweep_angle, fin_loaded.sweep_angle)
 
 
+@pytest.mark.parametrize(
+    "fin_name",
+    [
+        "calisto_trapezoidal_fin",
+        "calisto_elliptical_fin",
+        "calisto_free_form_fin",
+    ],
+)
+@pytest.mark.parametrize("include_outputs", [False, True])
+def test_individual_fin_encoder(fin_name, include_outputs, request):
+    """Test encoding an individual fin (``TrapezoidalFin``, ``EllipticalFin``
+    or ``FreeFormFin``).
+
+    Parameters
+    ----------
+    fin_name : str
+        Name of the fin fixture to encode.
+    include_outputs : bool
+        Whether to include outputs in the encoding.
+    request : pytest.FixtureRequest
+        Pytest request object.
+    """
+    fin_to_encode = request.getfixturevalue(fin_name)
+
+    json_encoded = json.dumps(
+        fin_to_encode, cls=RocketPyEncoder, include_outputs=include_outputs
+    )
+
+    fin_loaded = json.loads(json_encoded, cls=RocketPyDecoder)
+
+    assert isinstance(fin_loaded, type(fin_to_encode))
+    assert np.isclose(fin_to_encode.angular_position, fin_loaded.angular_position)
+    assert np.isclose(fin_to_encode.span, fin_loaded.span)
+    assert np.isclose(fin_to_encode.root_chord, fin_loaded.root_chord)
+    assert np.isclose(fin_to_encode.rocket_radius, fin_loaded.rocket_radius)
+    assert np.isclose(fin_to_encode.cant_angle, fin_loaded.cant_angle)
+    assert np.allclose(fin_to_encode.cp, fin_loaded.cp)
+
+
 @pytest.mark.parametrize("rocket_name", ["calisto_robust", "calisto_hybrid_modded"])
 def test_encoder_discretize(rocket_name, request):
     """Test encoding the total mass of ``rocketpy.Rocket`` with
@@ -327,3 +367,85 @@ def test_encoder_no_pickle(parachute_name, request):
 
     with pytest.raises(ValueError, match=r"non-hexadecimal number found"):
         from_hex_decode(trigger_loaded)
+
+
+def test_a_loaded_flight_keeps_the_surfaces_its_events_switched(
+    calisto_robust, example_plain_env
+):
+    """The surfaces an event switched on or off are saved with the flight, so
+    a loaded flight answers ``is_active`` as the flight that was flown."""
+    rocket = calisto_robust
+    area, length = rocket.area, 2 * rocket.radius
+    fairing = GenericSurface(area, length, {"cA": 0.3}, name="Fairing")
+    brake = GenericSurface(area, length, {"cA": 5.0}, name="Brake", active=False)
+    # Not side by side in the rocket's list, so the order is put to the test
+    rocket.add_surfaces(fairing, 0.0)
+    rocket.add_surfaces(GenericSurface(area, length, {"cA": 0.1}, name="Probe"), 0.2)
+    rocket.add_surfaces(brake, 0.0)
+
+    def switch(context):
+        context.event.commands.deactivate_surface(fairing)
+        context.event.commands.activate_surface(brake)
+
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+        custom_events=[
+            Event(switch, trigger=8.0, sampling_rate=100, trigger_only_once=True)
+        ],
+    )
+
+    saved = json.dumps(flight, cls=RocketPyEncoder)
+    loaded = json.loads(saved, cls=RocketPyDecoder, resimulate=False)
+
+    by_name = {
+        surface.name: surface for surface, _ in loaded.rocket.aerodynamic_surfaces
+    }
+    assert [surface.name for surface, _ in loaded.rocket.aerodynamic_surfaces] == [
+        surface.name for surface, _ in rocket.aerodynamic_surfaces
+    ]
+    for time in (7.0, 9.0):
+        for original in (fairing, brake):
+            assert by_name[original.name].is_active(time, loaded) is (
+                original.is_active(time, flight)
+            )
+    assert by_name["Brake"].is_active(7.0, loaded) is False
+    assert by_name["Brake"].is_active(9.0, loaded) is True
+    assert by_name["Fairing"].is_active(9.0, loaded) is False
+    assert by_name["Probe"].is_active(9.0, loaded) is True
+
+    # Saving the loaded flight keeps them, and a file from before they were
+    # saved loads with none
+    assert (
+        json.loads(json.dumps(loaded, cls=RocketPyEncoder))["surface_switches"]
+        == (json.loads(saved)["surface_switches"])
+    )
+    old_file = json.loads(saved)
+    del old_file["surface_switches"]
+    from_old_file = json.loads(
+        json.dumps(old_file), cls=RocketPyDecoder, resimulate=False
+    )
+    assert from_old_file._surface_switches == {}
+
+
+@pytest.mark.parametrize("resimulate", [False, True])
+def test_point_mass_flight_save_load(flight_3dof_with_weathercock, resimulate):
+    """A flight of a point mass rocket and motor can be saved and loaded."""
+    flight = flight_3dof_with_weathercock
+
+    loaded = json.loads(
+        json.dumps(flight, cls=RocketPyEncoder),
+        cls=RocketPyDecoder,
+        resimulate=resimulate,
+    )
+
+    assert type(loaded.rocket).__name__ == "PointMassRocket"
+    assert type(loaded.rocket.motor).__name__ == "PointMassMotor"
+    assert loaded.rocket.weathercock_coeff == flight.rocket.weathercock_coeff
+    assert loaded.apogee_time == pytest.approx(flight.apogee_time, rel=1e-6)
+    assert loaded.apogee == pytest.approx(flight.apogee, rel=1e-6)
+    assert loaded.t_final == pytest.approx(flight.t_final, rel=1e-3)

@@ -10,6 +10,7 @@ Motor Classes
    HybridMotor
    LiquidMotor
    GenericMotor
+   RingClusterMotor
    PointMassMotor
    EmptyMotor
    Fluid

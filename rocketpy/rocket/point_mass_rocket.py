@@ -51,12 +51,6 @@ class PointMassRocket(Rocket):
     power_on_drag : Function
         Rocket's drag coefficient as a function of Mach number when the
         motor is on. Alias for ``power_on_drag_by_mach``.
-    power_off_drag_input : int, float, callable, array, string, Function
-        Original user input for the drag coefficient with motor off.
-        Preserved for reconstruction and Monte Carlo workflows.
-    power_on_drag_input : int, float, callable, array, string, Function
-        Original user input for the drag coefficient with motor on.
-        Preserved for reconstruction and Monte Carlo workflows.
     power_off_drag_7d : AeroCoefficient
         Drag coefficient callable over seven independent variables in the order:
         alpha, beta, mach, reynolds, pitch_rate, yaw_rate, roll_rate.
@@ -138,3 +132,19 @@ class PointMassRocket(Rocket):
         self.I_13 = 0.0
         self.I_23 = 0.0
         return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def to_dict(self, **kwargs):
+        data = super().to_dict(**kwargs)
+        data["weathercock_coeff"] = self.weathercock_coeff
+        return data
+
+    @classmethod
+    def _new_from_dict(cls, data):
+        return cls(
+            radius=data["radius"],
+            mass=data["mass"],
+            center_of_mass_without_motor=data["center_of_mass_without_motor"],
+            power_off_drag=data["power_off_drag"],
+            power_on_drag=data["power_on_drag"],
+            weathercock_coeff=data.get("weathercock_coeff", 0.0),
+        )

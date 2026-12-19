@@ -1,14 +1,18 @@
+# pylint: disable=too-many-lines
+import logging
 import warnings
-from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from functools import cached_property
 
 import numpy as np
 from scipy.integrate import BDF, DOP853, LSODA, RK23, RK45, OdeSolver, Radau
 
-from rocketpy.simulation.flight_data_exporter import FlightDataExporter
+from rocketpy.simulation.flight_data_exporter import (
+    FlightDataExporter,
+    _sensor_rows,
+)
 
-from .._logging import enable_logging, logger
+from ..control._helpers import initial_controls, limited_value
 from ..mathutils.function import Function, funcify_method
 from ..mathutils.vector_matrix import Matrix
 from ..motors.solid_motor import SolidMotor
@@ -18,29 +22,34 @@ from ..tools import (
     deprecated,
     euler313_to_quaternions,
     find_closest,
+    history_function,
     inverted_haversine_array,
     quaternions_to_nutation,
     quaternions_to_precession,
     quaternions_to_spin,
+    snake_case_key,
+    unique_names,
 )
 from .events.event_builders import build_core_events
-from .helpers.event_calling import (
-    build_event_kwargs,
+from .events.event_execution import (
     call_events,
-    compute_needs_union,
-    infer_step_size,
-    process_overshootable_event,
-    update_overshootable_event_kwargs,
+    events_sampled_at,
+    run_step_events,
+    split_events,
 )
-from .helpers.flight_derivatives import (
-    u_dot,
-    u_dot_generalized,
-    u_dot_generalized_3dof,
-    u_dot_parachute,
-    udot_rail1,
-    udot_rail2,
+from .events.views import output_events, sensor_positions
+from .helpers.dynamics import (
+    PARACHUTE_DYNAMICS,
+    RAIL_DYNAMICS,
+    SIX_DOF_DYNAMICS,
+    SOLID_PROPULSION_DYNAMICS,
+    THREE_DOF_DYNAMICS,
+    TIP_OFF_DYNAMICS,
 )
-from .helpers.flight_phase import _FlightPhases, _TimeNodes
+from .helpers.flight_phase import _FlightPhases
+from .solution import Solution, _ResultsDict
+
+logger = logging.getLogger(__name__)
 
 ODE_SOLVER_MAP = {
     "RK23": RK23,
@@ -82,8 +91,9 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         the beginning of the rail.
     Flight.name: str
         Name of the flight.
-    Flight._controllers : list
-        List of controllers to be used during simulation.
+    Flight.controllers : list
+        The controllers that flew with the rocket, from
+        ``rocket.add_controller`` and ``rocket.add_air_brakes``.
     Flight.max_time : int, float
         Maximum simulation time allowed. Refers to physical time
         being simulated, not time taken to run simulation.
@@ -158,21 +168,30 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         e2_init, e3_init, w1_init, w2_init, w3_init]
     Flight.t_initial : int, float
         Initial simulation time in seconds. Usually 0.
-    Flight.solution : list
-        Solution array which keeps results from each numerical
-        integration.
+    Flight.solution : rocketpy.simulation.solution.Solution
+        The state history of the flight. It answers queries by variable name:
+        ``flight.solution["vz"]`` returns the ``[t, value]`` history of the
+        vertical velocity across the whole flight, and ``flight.solution.at(t)``
+        returns the state at a given time. ``flight.solution.phases`` gives the
+        individual flight phases.
+
+        It also behaves like a list of rows
+        ``[t, x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3]``, supporting
+        ``len()``, iteration, indexing and ``numpy.array()``. A phase that
+        integrates fewer variables stores only those, but reading a row as a
+        list always gives all 14 values: the rest are reconstructed or held at
+        their value when the phase began.
     Flight.t : float
         Current integration time.
     Flight.y : list
         Current integration state vector u.
     Flight.out_of_rail_time : int, float
-        Time, in seconds, in which the rocket completely leaves the
-        rail.
+        Time, in seconds, at which the upper rail button leaves the rail. The
+        rocket is fully off the rail at ``tip_off_end_time``.
     Flight.out_of_rail_state : list
-        State vector u corresponding to state when the rocket
-        completely leaves the rail.
+        State vector u when the upper rail button leaves the rail.
     Flight.out_of_rail_velocity : int, float
-        Velocity, in m/s, with which the rocket completely leaves the
+        Velocity, in m/s, of the rocket when the upper rail button leaves the
         rail.
     Flight.apogee_state : array
         State vector u corresponding to state when the rocket's
@@ -215,6 +234,21 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     Flight.time_steps : array
         List of time steps taking during numerical integration in
         seconds.
+    Flight.controls : dict
+        The control inputs over the flight, by controllable, each a Function
+        of time, such as ``flight.controls.air_brakes.deployment_level``.
+    Flight.state_history : dict
+        The states of the rocket's controllables over the flight, by
+        controllable, each a Function of time.
+    Flight.sensor_history : dict
+        What the sensors read during the flight, by sensor, each channel a
+        Function of time.
+    Flight.records : dict
+        What the events and controllers recorded with ``context.record``, by
+        event, each record a list of ``(time, value)`` pairs.
+    Flight.event_outputs : dict
+        What the events and controllers wrote to their outputs, by event, each
+        output a list of ``(time, value)`` pairs.
     Flight.wind_velocity_x : Function
         Wind velocity X (East) experienced by the rocket as a
         function of time.
@@ -365,28 +399,32 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         as array.
     Flight.rail_button1_normal_force : Function
         Upper rail button normal force in N as a function
-        of time.
+        of time. Zero once the upper button has left the rail.
     Flight.max_rail_button1_normal_force : float
         Maximum upper rail button normal force experienced
         during rail flight phase in N.
     Flight.rail_button1_shear_force : Function
         Upper rail button shear force in N as a function
-        of time.
+        of time. Zero once the upper button has left the rail.
     Flight.max_rail_button1_shear_force : float
         Maximum upper rail button shear force experienced
         during rail flight phase in N.
     Flight.rail_button2_normal_force : Function
         Lower rail button normal force in N as a function
-        of time.
+        of time. While both buttons are on the rail it counts the
+        aerodynamic loads only. During the tip-off phase, when the lower
+        button holds the rocket alone, it is the full force between the
+        button and the rail, which also carries the weight of the rocket.
     Flight.max_rail_button2_normal_force : float
         Maximum lower rail button normal force experienced
-        during rail flight phase in N.
+        on the rail, tip-off phase included, in N.
     Flight.rail_button2_shear_force : Function
         Lower rail button shear force in N as a function
-        of time.
+        of time. See ``Flight.rail_button2_normal_force`` for what it
+        counts in each phase.
     Flight.max_rail_button2_shear_force : float
         Maximum lower rail button shear force experienced
-        during rail flight phase in N.
+        on the rail, tip-off phase included, in N.
     Flight.rotational_energy : Function
         Rocket's rotational kinetic energy as a function of time.
         Units in J.
@@ -426,12 +464,30 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         of frequency in Hz.
     Flight.static_margin : Function
         Rocket's static margin during flight in calibers.
+    Flight.static_margin_yaw : Function
+        Rocket's static margin in the yaw plane during flight, in calibers.
+        Equals ``static_margin`` for an axisymmetric rocket.
     Flight.stability_margin : Function
-            Rocket's stability margin during flight, in calibers.
+        Rocket's stability margin during flight, in calibers.
+    Flight.stability_margin_yaw : Function
+        Rocket's stability margin in the yaw plane during flight, in calibers.
+        Equals ``stability_margin`` for an axisymmetric rocket built from nose
+        cones, fins and tails.
     Flight.initial_stability_margin : float
         Rocket's initial stability margin in calibers.
     Flight.out_of_rail_stability_margin : float
-        Rocket's stability margin in calibers when it leaves the rail.
+        Rocket's stability margin in calibers when the upper rail button
+        leaves the rail.
+    Flight.initial_stability_margin_yaw : float
+        Rocket's initial stability margin in the yaw plane, in calibers.
+    Flight.out_of_rail_stability_margin_yaw : float
+        Rocket's stability margin in the yaw plane when the upper rail button
+        leaves the rail, in calibers.
+    Flight.max_stability_margin_yaw, Flight.min_stability_margin_yaw : float
+        Largest and smallest stability margin in the yaw plane, in calibers,
+        reached at ``max_stability_margin_yaw_time`` and
+        ``min_stability_margin_yaw_time``. The yaw values equal the pitch ones
+        for an axisymmetric rocket linear in the angle of attack.
     Flight.stream_velocity_x : Function
         Freestream velocity x (East) component, in m/s, as a function of
         time.
@@ -483,6 +539,21 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         array.
     Flight.simulation_mode : str
         Simulation mode for the flight. Can be "6DOF" or "3DOF".
+    Flight.tip_off_end_time : float
+        Time at which the lower rail button leaves the rail, ending the tip-off
+        phase, in seconds. Equal to ``out_of_rail_time`` when the tip-off phase
+        does not run: a rocket with fewer than two rail buttons, a flight with
+        ``simulation_mode="3 DOF"`` or with
+        ``equations_of_motion="solid_propulsion"``, or a flight started off the
+        rail from an ``initial_solution``.
+    Flight.tip_off_end_velocity : float
+        Rocket velocity magnitude when the lower rail button leaves the rail,
+        in m/s.
+    Flight.tip_off_end_state : list
+        State vector at the moment the lower rail button leaves the rail.
+    Flight.tip_off_duration : float
+        Time the rocket spends pivoting about the lower rail button, in
+        seconds. Zero when the tip-off phase does not run.
     Flight.rail_button1_bending_moment : Function
         Internal bending moment at upper rail button attachment point in N·m
         as a function of time. Calculated using beam theory during rail phase.
@@ -552,10 +623,14 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                     w1_init, w2_init, w3_init
                 ]
 
-            If a Flight object is used, the last state vector will be
-            used as initial solution. If None, the initial solution will start
-            with all null values, except for the euler parameters which will be
-            calculated based on given values of inclination and heading.
+            If a Flight object is used, the flight goes on from where that one
+            ended: its last state is the initial solution, and the control
+            inputs and the controllables' states (an air brake's deployment
+            level, a fin's angle...) keep the values they had at its end.
+            Controllers, events and sensors start fresh. If None, the initial
+            solution will start with all null values, except for the euler
+            parameters which will be calculated based on given values of
+            inclination and heading.
             Default is None.
         terminate_on_apogee : boolean, optional
             Whether to terminate simulation when rocket reaches apogee.
@@ -584,21 +659,17 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             necessary trigger function evaluation points and then interpolation
             is used to calculate them and feed the triggers. Can greatly improve
             run time in some cases. Default is True.
-        verbose : bool or str, optional
-            If truthy, shows a live readout of the current simulation time and
-            enables console logging for milestones such as phase transitions and
-            completion. ``True`` uses the ``INFO`` level; pass a level name
-            instead (e.g. ``"debug"``, ``"warning"``) to control how much detail
-            is shown. This is a convenience wrapper around
-            :func:`rocketpy.enable_logging`; for finer control configure the
-            ``"rocketpy"`` logger directly (e.g. via
-            :func:`rocketpy.set_log_level`). Default is False.
+        verbose : bool, optional
+            If true, verbose mode is activated: the current simulation time is
+            shown as the simulation runs, and the final time when it ends. For
+            the messages RocketPy logs, see
+            :func:`rocketpy.utilities.enable_logging`. Default is False.
         name : str, optional
             Name of the flight. Default is "Flight".
         equations_of_motion : str, optional
             Type of equations of motion to use. Can be "standard" or
             "solid_propulsion". Default is "standard". Solid propulsion is a
-            more restricted set of equations of motion that only works for
+            more restricted set of equations of motion that is only valid for
             solid propulsion rockets. Solid motors are automatically mapped to
             "solid_propulsion".
         ode_solver : str, ``scipy.integrate.OdeSolver``, optional
@@ -640,6 +711,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.rtol = rtol
         self.atol = atol or 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3]
         self.initial_solution = initial_solution
+        self._initial_solution_given = initial_solution is not None
         self.time_overshoot = time_overshoot
         self.terminate_on_apogee = terminate_on_apogee
         self.name = name
@@ -647,22 +719,23 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.simulation_mode = simulation_mode
         self.ode_solver = ode_solver
         self.verbose = verbose
-        if verbose:
-            # Convenience: route progress/diagnostics to the console. ``verbose``
-            # may also be a logging level name (e.g. "debug") to control how much
-            # detail is shown; True maps to "INFO". Users who manage logging
-            # themselves can leave verbose=False and configure the "rocketpy"
-            # logger directly.
-            enable_logging("INFO" if verbose is True else verbose)
-        self.custom_events = [] if custom_events is None else custom_events
+        # A list of the flight's own: events added during the flight are appended
+        # to it, and the list the user passed must not change
+        if custom_events is None:
+            custom_events = []
+        elif not isinstance(custom_events, (list, tuple)):
+            custom_events = [custom_events]
+        self.custom_events = list(custom_events)
 
         # Flight initialization
+        self.rocket._refresh_aerodynamics()
         self.__init_events()
         self.__init_solution_monitors()
         self.__init_equations_of_motion()
         self.__init_solver_monitors()
 
         # Simulate flight
+        self.rocket.warn_if_unstable()
         self.__simulate()
 
         # Initialize data exporter object
@@ -686,18 +759,13 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         """Initialize events and event triggers. The order of the list is the
         order that the events will be called. Core events should be first, then
         sensors, then parachutes, then controllers, then user defined events."""
-        self.__init_eventful_objects()
+        self.__init_eventful_objects(self.custom_events)
 
-        user_events = (
-            self.custom_events
-            if isinstance(self.custom_events, list)
-            else [self.custom_events]
-        )
-        self.events = [*build_core_events()]
+        self.events = [*build_core_events(self)]
 
         # Sensor events (position-specific, created when sensors added to rocket)
-        if hasattr(self.rocket, "_sensor_events"):
-            self.events.extend(self.rocket._sensor_events)
+        for _, event in getattr(self.rocket, "_sensor_events", ()):
+            self.events.append(event)
 
         # Parachute events
         for parachute in self.parachutes:
@@ -705,54 +773,62 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             self.events.append(parachute.event)
 
         # Controller events
-        for controller in self._controllers:
-            self.events.append(controller.event)
+        self.events.extend(self.controllers)
 
         # User-defined events are appended last
-        self.events.extend(user_events)
+        self.events.extend(self.custom_events)
 
-        self._overshootable_events = []
-        self._non_overshootable_events = []
-        self._has_change_dynamics_events = False
         for event in self.events:
-            # Separate time overshootable and non overshootable events
-            if (
-                self.time_overshoot
-                and event.sampling_rate is not None
-                and event.time_overshootable
-            ):
-                self._overshootable_events.append(event)
-            else:
-                self._non_overshootable_events.append(event)
-
-            self._has_change_dynamics_events |= event.changes_dynamics
-
             event.reset()  # Reset event state (commands/logs/enabled flag)
 
-        # Sort by canonical order (lower priority runs first)
-        self._overshootable_events.sort(key=lambda x: x.priority)
-        self._non_overshootable_events.sort(key=lambda x: x.priority)
+        # The order events due at the same time run in (lower priority first)
+        self._events_by_priority = sorted(self.events, key=lambda x: x.priority)
 
-    def __init_eventful_objects(self):
-        """Initialize controllers and sensors"""
-        self._controllers = self.rocket._controllers[:]
+        # The solver stops at the motor's burn times, so that integration
+        # always happens during the burn
+        motor = self.rocket.motor
+        self._burn_times = [motor.max_thrust_time]
+        if motor.burn_start_time > 0:
+            self._burn_times += [motor.burn_start_time, motor.burn_out_time]
+
+    def __init_eventful_objects(self, user_events):
+        """Initialize the control inputs, controllers and sensors.
+        ``user_events`` are the events given to the flight."""
+        # Everything with control inputs in this flight
+        self._control_owners = self.rocket.controllables
+        # The events that share values with the others, by their name in
+        # snake_case: what context.outputs reads and writes
+        self._output_events = output_events((*self.rocket.controllers, *user_events))
+        # The control inputs of this flight: name to value, every one
+        # at its default. A new dictionary for every flight, so no
+        # flight inherits another's controls and the rocket itself is never
+        # changed by flying.
+        (
+            self._controls,
+            self._control_names,
+            self._control_limits,
+        ) = initial_controls(self._control_owners)
+        self.controllers = list(self.rocket.controllers)
         self.sensors = self.rocket.sensors.get_components()
         self.sensors_by_name = self.rocket.sensors_by_name
-
-        # reset controllable object to initial state (only airbrakes for now)
-        for air_brakes in self.rocket.air_brakes:
-            air_brakes._reset()
-
-        self.sensor_data = {}
         for sensor in self.sensors:
             sensor._reset(self.rocket)  # resets noise and measurement list
-            self.sensor_data[sensor] = []
+        # Each sensor position by its key (the sensor's name in snake_case,
+        # numbered from 2 at the positions after the first of a sensor added
+        # in several positions), with its event: what context.sensors reads,
+        # and how the results find the positions
+        self._sensors_by_key = sensor_positions(
+            getattr(self.rocket, "_sensor_events", ())
+        )
 
     def __init_solution_monitors(self):
         # Initialize solution monitors
         self.out_of_rail_time = 0
         self.out_of_rail_time_index = 0
         self.out_of_rail_state = np.array([0])
+        self.tip_off_end_time = 0
+        self.tip_off_end_time_index = 0
+        self.tip_off_end_state = np.array([0])
         self.apogee_state = np.array([0])
         self.apogee_x = 0
         self.apogee_y = 0
@@ -764,30 +840,26 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.impact_velocity = 0
         self.impact_state = np.array([0])
         self.parachute_events = []
-        self._active_parachute = None
-        self.__post_processed_variables = []
 
     def __init_equations_of_motion(self):
         """Initialize equations of motion."""
-        # set all derivative functions
-        self.u_dot = lambda t, u, post_processing=False: u_dot(
-            self, t, u, post_processing
-        )
-        self.u_dot_generalized = lambda t, u, post_processing=False: u_dot_generalized(
-            self, t, u, post_processing
-        )
-        self.u_dot_generalized_3dof = lambda t, u, post_processing=False: (
-            u_dot_generalized_3dof(self, t, u, post_processing)
-        )
-        self.u_dot_parachute = lambda t, u, post_processing=False: u_dot_parachute(
-            self, t, u, post_processing
-        )
-        self.udot_rail1 = lambda t, u, post_processing=False: udot_rail1(
-            self, t, u, post_processing
-        )
-        self.udot_rail2 = lambda t, u, post_processing=False: udot_rail2(
-            self, t, u, post_processing
-        )
+        # Bind each phase's dynamics (states + equations of motion) to this
+        # flight. Each bound object is callable as (t, u), with the flight's
+        # control inputs as they are, which is what the ODE solver needs.
+        self.u_dot = SOLID_PROPULSION_DYNAMICS.bind(self)
+        self.u_dot_generalized = SIX_DOF_DYNAMICS.bind(self)
+        self.u_dot_generalized_3dof = THREE_DOF_DYNAMICS.bind(self)
+        self.u_dot_parachute = PARACHUTE_DYNAMICS.bind(self)
+        self.udot_rail1 = RAIL_DYNAMICS.bind(self)
+        self.udot_rail2 = TIP_OFF_DYNAMICS.bind(self)
+
+        # The thrust acts through the nozzle exit, worked out again here in
+        # case the thrust eccentricity was set on the rocket directly
+        self.rocket.evaluate_nozzle_exit()
+        self.rocket.evaluate_nozzle_gyration_tensor()
+
+        # The switches events make during the flight: surface -> [(time, active)]
+        self._surface_switches = {}
 
         normalized_simulation_mode = "".join(self.simulation_mode.split()).upper()
         if normalized_simulation_mode == "3DOF":
@@ -844,18 +916,40 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Initialize solver monitors
         self.function_evaluations = []
         # Initialize solution state
-        self.solution = []
+        self.solution = Solution()
         self.__init_flight_state()
 
         self.t_initial = self.initial_solution[0]
-        self.solution.append(self.initial_solution)
-        self.t = self.solution[-1][0]
-        self.y_sol = self.solution[-1][1:]
+        self.initial_dynamics = self.initial_dynamics.started_from(
+            tuple(self.initial_solution[1:])
+        )
+        self.solution._start_phase(
+            self.initial_dynamics,
+            start_canonical=tuple(self.initial_solution[1:]),
+            t_start=self.t_initial,
+            name="initial_phase",  # the same name _FlightPhases gives it
+        )
+        # The first row: the phase's states seeded from the given initial
+        # solution, then the controllables' states, from the flight this one
+        # continues when it has them, else from their starting values
+        self.solution._append(
+            [
+                self.t_initial,
+                *self.initial_dynamics.initial_state(
+                    self.t_initial, self.initial_solution[1:], self._previous_states
+                ),
+            ]
+        )
+        self.__save_controls_to_last_row()
+        self.t, *self.y_sol = self.solution.raw_row(-1)
 
         self.__set_ode_solver(self.ode_solver)
 
     def __init_flight_state(self):
         """Initialize flight state variables."""
+        # The states of the flight this one continues, by name, for the
+        # controllables' states; empty when the flight starts on its own
+        self._previous_states = {}
         if self.initial_solution is None:
             # Initialize time and state variables
             self.t_initial = 0
@@ -903,19 +997,38 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 w3_init,
             ]
             # Set initial derivative for rail phase
-            self.initial_derivative = self.udot_rail1
+            self.initial_dynamics = self.udot_rail1
         elif isinstance(self.initial_solution, Flight):
             # Initialize time and state variables based on last solution of
-            # previous flight
-            self.t_initial = self.initial_solution.solution[-1][0]
-            self.initial_solution = self.initial_solution.solution[-1]
-            # Set unused monitors
-            self.out_of_rail_state = self.initial_solution[1:]
-            self.out_of_rail_time = self.initial_solution[0]
-            self.out_of_rail_time_index = 0
+            # previous flight. Its final state is canonicalized in case that
+            # flight ended in a phase integrating fewer than the 13 states.
+            previous_flight = self.initial_solution
+            self.t_initial = previous_flight.solution.raw_row(-1)[0]
+            self.initial_solution = previous_flight.solution.canonical_row(-1)
+            # The controllables go on from where that flight left them: its
+            # last control inputs, for the ones this flight also has and
+            # inside this flight's limits, and its last states, which the
+            # first phase takes by name
+            previous_controls = previous_flight.solution._controls[-1] or {}
+            for name, value in previous_controls.items():
+                if name in self._controls:
+                    self._controls[name] = limited_value(
+                        value, self._control_limits[name], name
+                    )
+            self._previous_states = previous_flight.solution.phases[-1].state_dict(
+                previous_flight.solution.raw_row(-1)[1:]
+            )
+            # Set unused monitors: both rail phases are skipped
+            self.__start_off_the_rail()
             # Set initial derivative for 6-DOF flight phase
-            self.initial_derivative = self.u_dot_generalized
+            self.initial_dynamics = self.u_dot_generalized
         else:
+            if len(self.initial_solution) != 14:
+                raise ValueError(
+                    f"initial_solution must have 14 values, [t, x, y, z, vx, "
+                    f"vy, vz, e0, e1, e2, e3, w1, w2, w3], but "
+                    f"{len(self.initial_solution)} were given."
+                )
             self.t_initial = self.initial_solution[0]
             is_initial_state_out_of_rail = (
                 self.initial_solution[1] ** 2
@@ -924,16 +1037,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 >= self.effective_1rl**2
             )
             if is_initial_state_out_of_rail:
-                self.out_of_rail_state = self.initial_solution[1:]
-                self.out_of_rail_time = self.initial_solution[0]
-                self.out_of_rail_time_index = 0
-                self.initial_derivative = self.u_dot_generalized
+                self.__start_off_the_rail()
+                self.initial_dynamics = self.u_dot_generalized
             else:
-                self.initial_derivative = self.udot_rail1
-        # Get initial state derivative
-        self.initial_derivative(
-            self.t_initial, self.initial_solution[1:], post_processing=True
-        )
+                self.initial_dynamics = self.udot_rail1
+
+    def __start_off_the_rail(self):
+        """Record the starting state as the exit of both rail buttons, for a
+        flight that starts off the rail and so skips both rail phases."""
+        self.out_of_rail_state = self.initial_solution[1:]
+        self.out_of_rail_time = self.initial_solution[0]
+        self.out_of_rail_time_index = 0
+        self.tip_off_end_state = self.initial_solution[1:]
+        self.tip_off_end_time = self.initial_solution[0]
+        self.tip_off_end_time_index = 0
 
     def __set_ode_solver(self, solver):
         """Sets the ODE solver to be used in the simulation.
@@ -977,118 +1094,147 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         """Initialize phase container for simulation execution."""
         self.flight_phases = _FlightPhases(
             t_initial=self.t_initial,
-            initial_derivative=self.initial_derivative,
+            initial_dynamics=self.initial_dynamics,
             max_time=self.max_time,
             verbose=self.verbose,
         )
+        # The last node whose events were run (see ``__run_node_events``)
+        self._last_node_run = None
 
     def __simulate_phase(self, phase, phase_index):
-        """Run one Flight phase across all time nodes."""
+        """Fly one flight phase, from its start to its end."""
+        if phase_index > 0:
+            # A new phase begins. Seed its raw state from the state that ended
+            # the previous phase and open a fresh one in the solution.
+            previous_canonical = self.solution.canonical_row(-1)[1:]
+            previous = self.solution.phases[-1].state_dict(
+                self.solution.raw_row(-1)[1:]
+            )
+            # A phase that does not integrate every canonical state holds the
+            # others at the values it began with
+            phase.dynamics = phase.dynamics.started_from(previous_canonical)
+            y0 = phase.dynamics.initial_state(phase.t, previous_canonical, previous)
+            self.solution._start_phase(
+                phase.dynamics,
+                start_canonical=tuple(previous_canonical),
+                t_start=phase.t,
+                name=phase.name,
+            )
+            self.t = phase.t
+            self.y_sol = y0
+        else:
+            # The solution's first phase was already opened during setup.
+            y0 = self.solution.raw_row(-1)[1:]
+
         phase.solver = self._solver(
-            phase.derivative,
+            phase.dynamics,
             t0=phase.t,
-            y0=self.solution[-1][1:],
+            y0=y0,
             t_bound=phase.time_bound,
             rtol=self.rtol,
-            atol=self.atol,
+            atol=phase.dynamics.dynamics.select_atol(self.atol),
             max_step=self.max_time_step,
             min_step=self.min_time_step,
         )
         # Store baseline function evaluations
         self.function_evaluations.append(0)
 
-        # Initialize phase time nodes
-        self.__setup_phase_time_nodes(phase)
-        self.__simulate_phase_nodes(phase, phase_index)
+        if phase_index == 0:
+            # Every sensor reads once on the pad, as a flight computer has
+            # readings before launch, so no event or controller ever finds a
+            # sensor without one. The schedule never samples the start itself.
+            sensor_events = [
+                event for _, event in getattr(self.rocket, "_sensor_events", ())
+            ]
+            call_events(self, sensor_events, phase, phase_index, phase.t, y0)
+        self.__fly_phase(phase, phase_index)
 
-    def __setup_phase_time_nodes(self, phase):
-        """Set up time nodes for the current phase.
+    def __fly_phase(self, phase, phase_index):
+        """Fly a phase to its end, from one time node to the next: the times
+        the solver must stop at (see ``__next_node``)."""
+        phase.node = phase.t
+        if not phase.clear:
+            self.__run_node_events(phase, phase_index)
+        while not phase.over:
+            node = self.__next_node(phase)
+            if node is None:
+                break
+            self.__set_solver_bound(phase, node)
+            phase.solver.status = "running"
+            while phase.solver.status == "running":
+                self.__execute_solver_step(phase)
+                self.__process_events(phase, phase_index)
+                self.__save_controls_to_last_row()
+            if phase.over:
+                break
+            # The node the solver ran to, which an event may have moved
+            phase.node = phase.solver.t_bound
+            # Run the node's events. A node exactly on the phase's end is left
+            # for the next phase to run, unless this is the last phase
+            last_phase = phase_index == len(self.flight_phases) - 2
+            if phase.node < phase.time_bound or last_phase:
+                self.__run_node_events(phase, phase_index)
 
-        Parameters
-        ----------
-        phase : _FlightPhase
-            The current flight phase.
+    def __next_node(self, phase):
+        """Return the next time node of ``phase``, the next time the solver
+        must stop at, or ``None`` once the phase's end was reached.
+
+        The solver stops at the phase's end, at the sampling times of the
+        events it may not step over, and at the motor's burn times. Times
+        within a rounding error of each other are one node, at the earliest
+        of them. Nothing is stored: the nodes are worked out from the events
+        as they are now, so an event turned on or off needs no bookkeeping.
         """
-        phase.time_nodes = _TimeNodes()
+        end = phase.time_bound
+        last = round(phase.node, 7)
+        if round(end, 7) <= last:
+            return None
+        times = [time for time in self._burn_times if phase.t < time < end]
+        for event in split_events(self)[2]:
+            time = event._next_sampling_time(phase.node)
+            if time <= self.t:
+                # Turned on after its sampling time went by
+                time = event._next_sampling_time(self.t)
+            times.append(time)
+        end_node = round(end, 7)
+        times = [
+            time
+            for time in times
+            if last < round(time, 7) <= end_node and time > self.t
+        ]
+        return min(times + [end])
 
-        # Add first time node
-        phase.time_nodes.add_node(phase.t, [])
+    def __run_node_events(self, phase, phase_index):
+        """Run the events sampled at the node the solver just stopped at.
 
-        # Add last time node
-        phase.time_nodes.add_node(phase.time_bound, [])
+        A node is run once. When one of its events starts a new phase right
+        there, that phase begins at the same node, whose events already ran.
+        Nodes are a rounding error apart at the least, so they are told apart
+        by their rounded times.
+        """
+        node = round(phase.node, 7)
+        if node == self._last_node_run:
+            return
+        self._last_node_run = node
+        events = events_sampled_at(split_events(self)[2], phase.node)
+        if events:
+            call_events(self, events, phase, phase_index, phase.node, self.y_sol)
+            self.__save_controls_to_last_row()
 
-        # Add non-overshootable events as time nodes
-        phase.time_nodes.add_event_list(
-            self._non_overshootable_events, phase.t, phase.time_bound
-        )
-
-        # Organize time nodes
-        phase.time_nodes.sort()
-        phase.time_nodes.merge()
-
-        # Clear first node events if phase is configured to do so
-        if phase.clear:
-            phase.time_nodes[0].events = []
-
-    def __simulate_phase_nodes(self, phase, phase_index):
-        """Run all nodes for a phase until completion."""
-        for node_index, node in phase.time_nodes:
-            self.__prepare_node_solver(phase, node, node_index)
-            if self.__evaluate_node_events(phase, phase_index, node, node_index):
-                self.__sync_node_solver_bound(phase, node, node_index)
-            self.__run_node_solver_loop(phase, phase_index, node_index)
-
-    def __prepare_node_solver(self, phase, node, node_index):
-        """Update solver bounds/state before processing a node."""
-        next_node = phase.time_nodes[node_index + 1]
-        # Determine time bound for this time node
-        node.time_bound = next_node.t
-        # Update solver time bound and status to run until next node
-        phase.solver.t_bound = node.time_bound
+    def __set_solver_bound(self, phase, t_bound):
+        """Set the time the phase's solver runs to."""
+        phase.solver.t_bound = t_bound
         if self.__is_lsoda:
             phase.solver._lsoda_solver._integrator.rwork[0] = phase.solver.t_bound
             phase.solver._lsoda_solver._integrator.call_args[4] = (
                 phase.solver._lsoda_solver._integrator.rwork
             )
-        phase.solver.status = "running"
-
-    def __evaluate_node_events(self, phase, phase_index, node, node_index):
-        """Node boundary event evaluation is handled by the scheduler loop."""
-        return call_events(
-            flight=self,
-            events=node.events,
-            phase=phase,
-            phase_index=phase_index,
-            node_index=node_index,
-            time=node.t,
-            state=self.solution[-1][1:],
-            step_size=infer_step_size(self, node.t),
-            needs=compute_needs_union(node.events),
-        )
-
-    def __sync_node_solver_bound(self, phase, node, node_index):
-        """Re-synchronize solver t_bound after node events modified the schedule."""
-        next_node = phase.time_nodes[node_index + 1]
-        node.time_bound = next_node.t
-        phase.solver.t_bound = node.time_bound
-        if self.__is_lsoda:
-            phase.solver._lsoda_solver._integrator.rwork[0] = phase.solver.t_bound
-            phase.solver._lsoda_solver._integrator.call_args[4] = (
-                phase.solver._lsoda_solver._integrator.rwork
-            )
-
-    def __run_node_solver_loop(self, phase, phase_index, node_index):
-        """Advance solver for node interval while it remains running."""
-        while phase.solver.status == "running":
-            self.__execute_solver_step(phase)
-            self.__process_events(phase, phase_index, node_index)
-            self.__post_process_step(phase)
 
     def __execute_solver_step(self, phase):
         """Execute one solver step and update simulation history."""
         # Execute solver step, log solution and function evaluations
         phase.solver.step()
-        self.solution += [[phase.solver.t, *phase.solver.y]]
+        self.solution._append_step([phase.solver.t, *phase.solver.y])
         self.function_evaluations.append(phase.solver.nfev)
 
         # Update time and state
@@ -1100,116 +1246,43 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         if self.verbose:
             print(f"Current Simulation Time: {self.t:3.4f} s", end="\r")
 
-    def __process_events(self, phase, phase_index, node_index):
-        # 1. Determine if we must rollback
-        time, state, events_to_evaluate, rolled_back = (
-            self.__process_overshootable_nodes(phase, phase_index, node_index)
-        )
+    def __process_events(self, phase, phase_index):
+        # 1. The step's events, in the order of the moments they happen at,
+        # which may cut the step
+        run_step_events(self, phase, phase_index)
+        if phase.over:
+            return
 
-        # 2. Add continuous events to the pool and order based on priority
-        events_to_evaluate.extend(phase.time_nodes.continuous_events)
-        events_to_evaluate.sort(key=lambda event: event.priority)
+        # 2. Line the solver up with what the events did
+        node = self.__next_node(phase)
+        if node is None:
+            return
+        if round(self.t, 7) < round(phase.solver.t, 7) and self.t < node:
+            # An event cut the step, so the solver is ahead of the flight:
+            # start it again from the flight's current time and state. Not
+            # for a cut a rounding error before the step's end, which leaves
+            # the solver nothing to integrate
+            self.__restart_phase_solver(phase, node)
+        elif phase.solver.status == "running" and phase.solver.t_bound != node:
+            # The step stands, but an event moved the next node (it turned an
+            # event on, or started a phase that begins after a lag): give the
+            # solver the new time to run to
+            self.__set_solver_bound(phase, node)
 
-        # 3. Evaluate combined events in sequence ordered by priority
-        call_events(
-            flight=self,
-            events=events_to_evaluate,
-            phase=phase,
-            phase_index=phase_index,
-            node_index=node_index,
-            time=time,
-            state=state,
-            step_size=infer_step_size(self, time),
-            needs=compute_needs_union(events_to_evaluate),
-        )
+    def __restart_phase_solver(self, phase, t_bound):
+        """Rebuild the phase's solver from the flight's current time and state,
+        to run to ``t_bound``.
 
-        # 4. If overshoot processing rolled back the state but no command
-        # changed phase/derivative, restart solver from the rolled back state
-        if rolled_back and phase.solver.status == "running":
-            self.__restart_phase_from_rollback(phase, phase_index, node_index)
-
-    def __process_overshootable_nodes(self, phase, phase_index, node_index):
-        """Checks for overshootable node triggers without executing state
-        changes, rolls back if needed."""
-        # Construct nodes considering all events discrete call times
-        overshootable_nodes = self.__build_overshootable_nodes()
-
-        if len(overshootable_nodes) < 2:
-            return self.t, self.y_sol, [], False  # Early exit
-
-        # Evaluate common kwargs parameters for event triggers.
-        # Use needs from all currently-enabled overshootable events.
-        step_needs = compute_needs_union(self._overshootable_events)
-        event_kwargs = build_event_kwargs(
-            self,
-            self.t,
-            self.y_sol,
-            phase.solver.step_size,
-            phase,
-            rollback=True,
-            needs=step_needs,
-        )
-
-        # Feed overshootable time nodes trigger
-        events_to_evaluate = []
-        interpolator = phase.solver.dense_output()
-        for _, overshootable_node in overshootable_nodes:
-            interpolated_state = interpolator(overshootable_node.t)
-            interpolated_time = overshootable_node.t
-
-            # Per-node needs: only enabled events scheduled at this node.
-            node_needs = compute_needs_union(overshootable_node.events)
-            event_kwargs = update_overshootable_event_kwargs(
-                flight=self,
-                phase=phase,
-                event_kwargs=event_kwargs,
-                interpolated_time=interpolated_time,
-                interpolated_state=interpolated_state,
-                needs=node_needs,
-            )
-
-            # Check events for current node
-            rolled_back = False
-            for event in overshootable_node.events:
-                rolled_back, should_recall = process_overshootable_event(
-                    flight=self,
-                    event=event,
-                    event_kwargs=event_kwargs,
-                    phase=phase,
-                    phase_index=phase_index,
-                    node_index=node_index,
-                    rolled_back=rolled_back,
-                )
-                if should_recall:
-                    events_to_evaluate.append(event)
-
-            if rolled_back:
-                return interpolated_time, interpolated_state, events_to_evaluate, True
-
-        return self.t, self.y_sol, events_to_evaluate, False
-
-    def __restart_phase_from_rollback(self, phase, _phase_index, node_index):
-        """Restart integration from rollback state.
-
-        If the rollback did not change the flight phase or derivative, prefer a
-        lightweight in-place solver reinitialization instead of creating a new
-        phase. This keeps `dense_output()` and solution history coherent while
-        avoiding the overhead of creating a separate phase object.
+        Used when the state the solver holds is no longer the flight's, after
+        a step was cut. The phase and its equations are kept.
         """
-
-        # Trim future nodes and insert a node at the rollback time.
-        phase.time_nodes.flush_after(node_index)
-        phase.time_nodes.add_node(self.t, [])
-
-        # Reinitialize the solver in-place so integration continues from the
-        # rolled-back time/state using the same derivative and solver settings.
         phase.solver = self._solver(
-            phase.derivative,
+            phase.dynamics,
             t0=self.t,
             y0=self.y_sol,
-            t_bound=phase.time_bound,
+            t_bound=t_bound,
             rtol=self.rtol,
-            atol=self.atol,
+            atol=phase.dynamics.dynamics.select_atol(self.atol),
             max_step=self.max_time_step,
             min_step=self.min_time_step,
         )
@@ -1217,68 +1290,35 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Align function-evaluation tracking with a fresh solver lifecycle.
         self.function_evaluations.append(0)
 
-        # Ensure the solver is marked running so the node loop continues.
+        # Ensure the solver is marked running so the loop continues.
         phase.solver.status = "running"
 
-    def __build_overshootable_nodes(self):
-        """Build the overshootable node list for the current solver step."""
-        overshootable_nodes = _TimeNodes()
-        overshootable_nodes.add_event_list(
-            self._overshootable_events,
-            self.solution[-2][0],
-            self.t,
-        )
+    def __save_controls_to_last_row(self):
+        """Store a copy of the control inputs with the last row.
 
-        # Add last time node (always skipped).
-        overshootable_nodes.add_node(self.t, [])
-
-        overshootable_nodes.sort()
-        overshootable_nodes.merge()
-
-        # Remove first node if it is the same as current time.
-        if overshootable_nodes and overshootable_nodes[0].t == self.solution[-2][0]:
-            del overshootable_nodes.list[0]
-
-        return overshootable_nodes
-
-    def __post_process_step(self, phase):
-        """Run derivative post-processing to capture parameter changes made by controllers.
-
-        This method recalculates derivatives with post_processing=True flag to capture
-        any aerodynamic or other parameter changes that resulted from controller actions.
-        The post_processing flag in the derivative ensures that forces, moments, and
-        other derived quantities are properly recorded for later analysis.
-
-        Notes
-        -----
-        This is critical for accurate post-processing variable tracking when controllers
-        modify rocket parameters (e.g., cant angle, air brake deflection) that affect
-        aerodynamic forces and moments.
+        Called with the flight's first row, after the events of each solver
+        step and after the events of each time node, so a row carries what its
+        events wrote. A row an event inserts at its exact time gets its
+        controls when it is inserted.
         """
-        if self._has_change_dynamics_events:
-            phase.derivative(self.t, self.y_sol, post_processing=True)
+        if self.solution._controls[-1] != self._controls:
+            self.solution._set_controls(-1, dict(self._controls))
 
     def __finalize_simulation(self):
         """Finalize and cache simulation outputs."""
         self.t_final = self.t
-        if self._has_change_dynamics_events:
-            # cache post process variables
-            self.__evaluate_post_process = np.array(self.__post_processed_variables)
-        if self.sensors:
-            self.__cache_sensor_data()
+        # Copied, since the events are reset if the rocket flies again
+        self._records = self.records
+        self._event_outputs = self.event_outputs
+        if self.verbose:
+            print(f"\n>>> Simulation Completed at Time: {self.t:3.4f} s")
         logger.info("Simulation completed at time: %.4f s", self.t)
 
-    def __cache_sensor_data(self):
-        """Cache sensor data for simulations with sensors."""
-        sensor_data = {}
-        sensors = []
-        for sensor in self.sensors:
-            # skip sensors that are used more then once in the rocket
-            if sensor not in sensors:
-                sensors.append(sensor)
-                sensor_data[sensor] = sensor.measured_data[:]
-        self.sensor_data = sensor_data
-
+    @deprecated(
+        reason="Flight.get_solution_at_time is deprecated",
+        version="v1.16",
+        alternative="flight.solution.at(t)",
+    )
     def get_solution_at_time(self, t, atol=1e-3):
         """Returns the solution state vector at a given time. If the time is
         not found in the solution, the closest time is used and a warning is
@@ -1308,7 +1348,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 f"{self.time[time_index]}. Using closest time.",
                 UserWarning,
             )
-        return self.solution_array[time_index, :]
+        return self.solution.canonical_array[time_index, :].copy()
 
     @cached_property
     def effective_1rl(self):
@@ -1373,6 +1413,12 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         return -wind_u * np.cos(heading_rad) + wind_v * np.sin(heading_rad)
 
     @cached_property
+    @deprecated(
+        reason="Flight.solution_array is deprecated",
+        version="v1.16",
+        alternative="flight.solution['name'] for a single variable, or "
+        "flight.solution.canonical_array for the full 14-column table",
+    )
     def solution_array(self):
         """Returns solution array of the rocket flight."""
         return np.array(self.solution)
@@ -1393,7 +1439,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     @cached_property
     def time(self):
         """Returns time array from solution."""
-        return self.solution_array[:, 0]
+        return self.solution.time
 
     @cached_property
     def time_steps(self):
@@ -1406,19 +1452,19 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     def x(self):
         """Rocket x position relative to the launch pad as a Function of
         time."""
-        return self.solution_array[:, [0, 1]]
+        return self.solution["x"]
 
     @funcify_method("Time (s)", "Y (m)", "spline", "constant")
     def y(self):
         """Rocket y position relative to the launch pad as a Function of
         time."""
-        return self.solution_array[:, [0, 2]]
+        return self.solution["y"]
 
     @funcify_method("Time (s)", "Z (m)", "spline", "constant")
     def z(self):
         """Rocket z position relative to the launch pad as a Function of
         time."""
-        return self.solution_array[:, [0, 3]]
+        return self.solution["z"]
 
     @funcify_method("Time (s)", "Altitude AGL (m)", "spline", "constant")
     def altitude(self):
@@ -1430,176 +1476,144 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     def vx(self):
         """Velocity of the rocket's center of dry mass in the X (East) direction
         of the inertial frame as a function of time."""
-        return self.solution_array[:, [0, 4]]
+        return self.solution["vx"]
 
     @funcify_method("Time (s)", "Vy (m/s)", "spline", "zero")
     def vy(self):
         """Velocity of the rocket's center of dry mass in the Y (North)
         direction of the inertial frame as a function of time."""
-        return self.solution_array[:, [0, 5]]
+        return self.solution["vy"]
 
     @funcify_method("Time (s)", "Vz (m/s)", "spline", "zero")
     def vz(self):
         """Velocity of the rocket's center of dry mass in the Z (Up) direction of
         the inertial frame as a function of time."""
-        return self.solution_array[:, [0, 6]]
+        return self.solution["vz"]
 
     @funcify_method("Time (s)", "e0", "spline", "constant")
     def e0(self):
         """Rocket quaternion e0 as a Function of time."""
-        return self.solution_array[:, [0, 7]]
+        return self.solution["e0"]
 
     @funcify_method("Time (s)", "e1", "spline", "constant")
     def e1(self):
         """Rocket quaternion e1 as a Function of time."""
-        return self.solution_array[:, [0, 8]]
+        return self.solution["e1"]
 
     @funcify_method("Time (s)", "e2", "spline", "constant")
     def e2(self):
         """Rocket quaternion e2 as a Function of time."""
-        return self.solution_array[:, [0, 9]]
+        return self.solution["e2"]
 
     @funcify_method("Time (s)", "e3", "spline", "constant")
     def e3(self):
         """Rocket quaternion e3 as a Function of time."""
-        return self.solution_array[:, [0, 10]]
+        return self.solution["e3"]
 
     @funcify_method("Time (s)", "ω1 (rad/s)", "spline", "zero")
     def w1(self):
         """Angular velocity of the rocket in the x direction of the rocket's
         body frame as a function of time, in rad/s. Sometimes referred to as
         pitch rate (q)."""
-        return self.solution_array[:, [0, 11]]
+        return self.solution["w1"]
 
     @funcify_method("Time (s)", "ω2 (rad/s)", "spline", "zero")
     def w2(self):
         """Angular velocity of the rocket in the y direction of the rocket's
         body frame as a function of time, in rad/s. Sometimes referred to as
         yaw rate (r)."""
-        return self.solution_array[:, [0, 12]]
+        return self.solution["w2"]
 
     @funcify_method("Time (s)", "ω3 (rad/s)", "spline", "zero")
     def w3(self):
         """Angular velocity of the rocket in the z direction of the rocket's
         body frame as a function of time, in rad/s. Sometimes referred to as
         roll rate (p)."""
-        return self.solution_array[:, [0, 13]]
+        return self.solution["w3"]
 
     # Process second type of outputs - accelerations components
-    @cached_property
-    def __evaluate_post_process(self):
-        """Evaluate all post-processing variables by running the simulation
-        again but with the post-processing flag set to True.
-
-        Returns
-        -------
-        np.array
-            An array containing all post-processed variables evaluated at each
-            time step. Each element of the array is a list containing:
-            [t, ax, ay, az, alpha1, alpha2, alpha3, R1, R2, R3, M1, M2, M3, net_thrust]
-        """
-        self.__post_processed_variables = []
-        step_times = [step[0] for step in self.solution]
-        for phase_index, phase in self.flight_phases:
-            init_time = phase.t
-            final_time = self.flight_phases[phase_index + 1].t
-            current_derivative = phase.derivative
-            self._active_parachute = phase.parachute
-            # Select the steps with init_time < t <= final_time. The first
-            # phase also includes the step at exactly t_initial, which the
-            # strict lower bound would otherwise drop.
-            if init_time == self.t_initial:
-                start = bisect_left(step_times, init_time)
-            else:
-                start = bisect_right(step_times, init_time)
-            end = bisect_right(step_times, final_time)
-            for step in self.solution[start:end]:
-                current_derivative(step[0], step[1:], post_processing=True)
-
-        return np.array(self.__post_processed_variables)
-
     @funcify_method("Time (s)", "Ax (m/s²)", "spline", "zero")
     def ax(self):
         """Acceleration of the rocket's center of dry mass along the X (East)
         axis in the inertial frame as a function of time."""
-        return self.__evaluate_post_process[:, [0, 1]]
+        return self.solution.ax
 
     @funcify_method("Time (s)", "Ay (m/s²)", "spline", "zero")
     def ay(self):
         """Acceleration of the rocket's center of dry mass along the Y (North)
         axis in the inertial frame as a function of time."""
-        return self.__evaluate_post_process[:, [0, 2]]
+        return self.solution.ay
 
     @funcify_method("Time (s)", "Az (m/s²)", "spline", "zero")
     def az(self):
         """Acceleration of the rocket's center of dry mass along the Z (Up)
         axis in the inertial frame as a function of time."""
-        return self.__evaluate_post_process[:, [0, 3]]
+        return self.solution.az
 
     @funcify_method("Time (s)", "α1 (rad/s²)", "spline", "zero")
     def alpha1(self):
         """Angular acceleration of the rocket in the x direction of the rocket's
         body frame as a function of time, in rad/s. Sometimes referred to as
         pitch acceleration."""
-        return self.__evaluate_post_process[:, [0, 4]]
+        return self.solution.alpha1
 
     @funcify_method("Time (s)", "α2 (rad/s²)", "spline", "zero")
     def alpha2(self):
         """Angular acceleration of the rocket in the y direction of the rocket's
         body frame as a function of time, in rad/s. Sometimes referred to as
         yaw acceleration."""
-        return self.__evaluate_post_process[:, [0, 5]]
+        return self.solution.alpha2
 
     @funcify_method("Time (s)", "α3 (rad/s²)", "spline", "zero")
     def alpha3(self):
         """Angular acceleration of the rocket in the z direction of the rocket's
         body frame as a function of time, in rad/s. Sometimes referred to as
         roll acceleration."""
-        return self.__evaluate_post_process[:, [0, 6]]
+        return self.solution.alpha3
 
     # Process third type of outputs - Temporary values
     @funcify_method("Time (s)", "R1 (N)", "spline", "zero")
     def R1(self):
         """Aerodynamic force acting along the x-axis of the rocket's body frame
         as a function of time. Expressed in Newtons (N)."""
-        return self.__evaluate_post_process[:, [0, 7]]
+        return self.solution.R1
 
     @funcify_method("Time (s)", "R2 (N)", "spline", "zero")
     def R2(self):
         """Aerodynamic force acting along the y-axis of the rocket's body frame
         as a function of time. Expressed in Newtons (N)."""
-        return self.__evaluate_post_process[:, [0, 8]]
+        return self.solution.R2
 
     @funcify_method("Time (s)", "R3 (N)", "spline", "zero")
     def R3(self):
         """Aerodynamic force acting along the z-axis of the rocket's body frame
         as a function of time. Expressed in Newtons (N)."""
-        return self.__evaluate_post_process[:, [0, 9]]
+        return self.solution.R3
 
     @funcify_method("Time (s)", "M1 (Nm)", "linear", "zero")
     def M1(self):
         """Aerodynamic moment acting along the x-axis of the rocket's body
-        frame as a function of time. Expressed in Newtons (N)."""
-        return self.__evaluate_post_process[:, [0, 10]]
+        frame as a function of time. Expressed in Newton-metres (N·m)."""
+        return self.solution.M1
 
     @funcify_method("Time (s)", "M2 (Nm)", "linear", "zero")
     def M2(self):
         """Aerodynamic moment acting along the y-axis of the rocket's body
-        frame as a function of time. Expressed in Newtons (N)."""
-        return self.__evaluate_post_process[:, [0, 11]]
+        frame as a function of time. Expressed in Newton-metres (N·m)."""
+        return self.solution.M2
 
     @funcify_method("Time (s)", "M3 (Nm)", "linear", "zero")
     def M3(self):
         """Aerodynamic moment acting along the z-axis of the rocket's body
-        frame as a function of time. Expressed in Newtons (N)."""
-        return self.__evaluate_post_process[:, [0, 12]]
+        frame as a function of time. Expressed in Newton-metres (N·m)."""
+        return self.solution.M3
 
     @funcify_method("Time (s)", "Net Thrust (N)", "linear", "zero")
     def net_thrust(self):
         """Net thrust of the rocket as a Function of time. This is the
         actual thrust force experienced by the rocket. It may be corrected
         with the atmospheric pressure if a reference pressure is defined."""
-        return self.__evaluate_post_process[:, [0, 13]]
+        return self.solution.net_thrust
 
     @funcify_method("Time (s)", "Pressure (Pa)", "spline", "constant")
     def pressure(self):
@@ -1632,7 +1646,214 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         """Wind velocity in the Y direction (north) as a Function of time."""
         return [(t, self.env.wind_velocity_y.get_value_opt(z)) for t, z in self.z]
 
-    # Process fourth type of output - values calculated from previous outputs
+    # Process fourth type of outputs - the controls, the controllables' states,
+    # the sensor readings and the events' records, as the flight kept them
+    @cached_property
+    def controls(self):
+        """The control inputs over the flight, by controllable, as Functions
+        of time.
+
+        A controllable is found by its name as given, or by that name in
+        snake_case as an attribute, as a controller writes it in
+        ``context.controls``:
+
+        .. code-block:: python
+
+            flight.controls["Air Brakes"].deployment_level(5.0)
+            flight.controls.air_brakes.deployment_level(5.0)
+
+        both give the deployment level in force at 5 s. A control written by
+        sampled controllers holds its value until it was written again; one a
+        continuous controller's law wrote is known at every stored row and
+        interpolated between them. The raw numbers are
+        ``flight.solution.controls``. Looping over it gives the names of the
+        controllables. Empty for a flight without controls.
+
+        Returns
+        -------
+        dict
+            Controllable name to its control inputs.
+        """
+        owners = {
+            snake_case_key(owner.name): owner.name for owner in self._control_owners
+        }
+        data = {}
+        for name in self.solution.control_names:
+            key, _, control = name.partition(".")
+            owner = owners.get(key, key)
+            label = f"{owner} {control}"
+            history, by_law = self.solution._control_history(name)
+            if by_law:
+                function = Function(history, "Time (s)", label, "linear", "constant")
+            else:
+                function = history_function(history, label)
+            data.setdefault(owner, {})[control] = function
+        return _ResultsDict(data)
+
+    @cached_property
+    def state_history(self):
+        """The states of the rocket's controllables over the flight, by
+        controllable: the angle a lagging fin reached, the integral of a
+        continuous controller.
+
+        A controllable is found by its name as given, or by that name in
+        snake_case as an attribute, the two being the same, and each of its
+        states is a :class:`rocketpy.Function` of time:
+
+        .. code-block:: python
+
+            flight.state_history["Canards"].a1(2.0)
+            flight.state_history.canards.a1.plot()
+            flight.state_history.roll_pi.integral
+
+        Looping over it gives the names of the controllables with states.
+        Empty for a rocket whose controllables have none.
+
+        Returns
+        -------
+        dict
+            Controllable name to its states, by state name.
+        """
+        data = {}
+        rocket = self.rocket
+        for controllable in (
+            *rocket._parts_with_states,
+            *rocket._continuous_controllers,
+        ):
+            if controllable.states:
+                data[controllable.name] = {
+                    state: Function(
+                        self.solution[name],
+                        "Time (s)",
+                        f"{controllable.name} {state}",
+                        "linear",
+                        "constant",
+                    )
+                    for state, name in zip(
+                        controllable.states, controllable._state_names()
+                    )
+                }
+        return _ResultsDict(data)
+
+    @property
+    def records(self):
+        """What the events of the flight recorded with ``context.record``,
+        by event, exactly as recorded.
+
+        An event, such as a controller, is found by its name as given, or by
+        that name in snake_case as an attribute, the two being the same:
+
+        .. code-block:: python
+
+            flight.records["Roll Damper"].error
+            flight.records.roll_damper.error
+
+        Each record is the list of ``(time, value)`` pairs the event stored,
+        with ``value`` the object it passed to ``context.record``: a number, a
+        vector, a text, a dictionary. Events with the same name are numbered
+        from 2 in the order they were given to the flight (``"Event"``,
+        ``"Event 2"``). Looping over it gives the names of the events that
+        recorded something.
+
+        Returns
+        -------
+        dict
+            Event name to its records, each record name to its list of
+            ``(time, value)`` pairs.
+        """
+        # A flight that ended, or was loaded from a file, keeps its records;
+        # one still flying reads them off its events, where they are growing
+        kept = getattr(self, "_records", None)
+        if kept is not None:
+            return kept
+        events = list(getattr(self, "events", ()))
+        names = unique_names([event.name for event in events])
+        return _ResultsDict(
+            {
+                name: {
+                    record: list(values) for record, values in event._records.items()
+                }
+                for name, event in zip(names, events)
+                if event._records
+            }
+        )
+
+    @property
+    def event_outputs(self):
+        """What the events of the flight wrote to their outputs, by event.
+
+        An output is a value an event shares with the other events through
+        ``context.outputs``. An event, such as a controller, is found by its
+        name as given, or by that name in snake_case as an attribute, the two
+        being the same:
+
+        .. code-block:: python
+
+            flight.event_outputs["Guidance"].pitch_setpoint
+            flight.event_outputs.guidance.pitch_setpoint
+
+        Each output is the list of ``(time, value)`` pairs the event wrote,
+        with the value as it was when written: a number, a vector, a text, a
+        dictionary. Looping over it gives the names of the events that wrote
+        an output.
+
+        Returns
+        -------
+        dict
+            Event name to its outputs, each output name to its list of
+            ``(time, value)`` pairs.
+        """
+        # As for the records: kept once the flight ended or was loaded
+        kept = getattr(self, "_event_outputs", None)
+        if kept is not None:
+            return kept
+        return _ResultsDict(
+            {
+                event.name: {
+                    name: list(points) for name, points in event._output_history.items()
+                }
+                for event in getattr(self, "_output_events", {}).values()
+                if event._output_history
+            }
+        )
+
+    @cached_property
+    def sensor_history(self):
+        """What the sensors of the flight read, by sensor, as Functions of time.
+
+        A sensor is found by its name as given, or by that name in snake_case
+        as an attribute, the two being the same, as an event function reads
+        it in ``context.sensors``. Each channel holds each reading until the
+        next one, which is what a flight computer reading the sensor sees:
+
+        .. code-block:: python
+
+            flight.sensor_history["Barometer"].pressure(5.0)
+            flight.sensor_history.barometer.pressure(5.0)
+
+        both give the last pressure read at or before 5 s, with its noise and
+        resolution. A sensor added in several positions is numbered from 2 at
+        the positions after the first: ``"Accelerometer"``,
+        ``"Accelerometer 2"``. The readings themselves are
+        ``flight.solution.sensors``. Looping over it gives the names.
+
+        Returns
+        -------
+        dict
+            Sensor name to its channels. Empty for a flight without
+            sensors.
+        """
+        return _ResultsDict(
+            {
+                name: {
+                    channel: history_function(points, f"{name} {channel}")
+                    for channel, points in channels.items()
+                }
+                for name, channels in self.solution._sensors.items()
+            }
+        )
+
+    # Process fifth type of output - values calculated from previous outputs
     # Frame conversions
     @cached_property
     def _stacked_velocity_body_frame(self):
@@ -1721,8 +1942,28 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @property
     def out_of_rail_velocity(self):
-        """Velocity at which the rocket leaves the launch rail."""
+        """Velocity of the rocket when the upper rail button leaves the rail,
+        in m/s. The rocket is fully off the rail at :attr:`tip_off_end_time`.
+        """
         return self.speed.get_value_opt(self.out_of_rail_time)
+
+    @property
+    def tip_off_end_velocity(self):
+        """Velocity at which the lower rail button leaves the launch rail,
+        ending the tip-off phase, in m/s. Equal to :attr:`out_of_rail_velocity`
+        when the tip-off phase does not run.
+        """
+        return self.speed.get_value_opt(self.tip_off_end_time)
+
+    @property
+    def tip_off_duration(self):
+        """Duration of the tip-off window, i.e. the time the rocket spends
+        pivoting about the lower rail button between the upper button leaving
+        the rail and the lower button leaving it, in seconds. Zero when the
+        tip-off phase does not run, or when the lower button never leaves the
+        rail because the flight ends first.
+        """
+        return max(self.tip_off_end_time - self.out_of_rail_time, 0.0)
 
     @cached_property
     def max_speed_time(self):
@@ -1988,13 +2229,59 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @property
     def out_of_rail_stability_margin(self):
-        """Stability margin at the time the rocket leaves the rail.
+        """Stability margin when the upper rail button leaves the rail.
 
         Returns
         -------
         float
         """
         return self.stability_margin.get_value_opt(self.out_of_rail_time)
+
+    @cached_property
+    def max_stability_margin_yaw_time(self):
+        """Time of maximum yaw-plane stability margin."""
+        index = np.argmax(self.stability_margin_yaw[:, 1])
+        return self.stability_margin_yaw[index, 0]
+
+    @cached_property
+    def max_stability_margin_yaw(self):
+        """Maximum yaw-plane stability margin."""
+        return self.stability_margin_yaw.get_value_opt(
+            self.max_stability_margin_yaw_time
+        )
+
+    @cached_property
+    def min_stability_margin_yaw_time(self):
+        """Time of minimum yaw-plane stability margin."""
+        index = np.argmin(self.stability_margin_yaw[:, 1])
+        return self.stability_margin_yaw[index, 0]
+
+    @cached_property
+    def min_stability_margin_yaw(self):
+        """Minimum yaw-plane stability margin."""
+        return self.stability_margin_yaw.get_value_opt(
+            self.min_stability_margin_yaw_time
+        )
+
+    @property
+    def initial_stability_margin_yaw(self):
+        """Yaw-plane stability margin at time 0.
+
+        Returns
+        -------
+        float
+        """
+        return self.stability_margin_yaw.get_value_opt(self.time[0])
+
+    @property
+    def out_of_rail_stability_margin_yaw(self):
+        """Yaw-plane stability margin at the time the rocket leaves the rail.
+
+        Returns
+        -------
+        float
+        """
+        return self.stability_margin_yaw.get_value_opt(self.out_of_rail_time)
 
     # Reynolds Number
     @funcify_method("Time (s)", "Reynolds Number", "spline", "zero")
@@ -2139,18 +2426,25 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     # Potential Energy
     @funcify_method("Time (s)", "Potential Energy (J)", "spline", "constant")
     def potential_energy(self):
-        """Potential energy as a Function of time in relation to sea
-        level."""
-        # Constants
-        standard_gravitational_parameter = 3.986004418e14
-        # Redefine total_mass time grid to allow for efficient Function algebra
+        """Gravitational potential energy as a Function of time.
+
+        Computed as ``m * ∫_0^z g(h) dh``, where ``g`` is
+        ``Environment.gravity``, the same model used to integrate the
+        trajectory. The potential is zero at sea level and positive above
+        it, increasing with altitude.
+        """
         total_mass = deepcopy(self.rocket.total_mass)
         total_mass.set_discrete_based_on_model(self.z)
-        return (
-            standard_gravitational_parameter
-            * total_mass
-            * (1 / (self.z + self.env.earth_radius) - 1 / self.env.earth_radius)
+        gravity = self.env.gravity
+        potential_per_mass = [gravity.integral(0, z) for z in self.z.y_array]
+        gravitational_potential = Function(
+            np.column_stack((self.z.x_array, potential_per_mass)),
+            "Time (s)",
+            "Gravitational Potential (J/kg)",
+            interpolation=self.z.__interpolation__,
+            extrapolation="constant",
         )
+        return total_mass * gravitational_potential
 
     # Total Mechanical Energy
     @funcify_method("Time (s)", "Mechanical Energy (J)", "spline", "constant")
@@ -2304,174 +2598,213 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @cached_property
     def static_margin(self):
-        """Static margin of the rocket (linear, zero-airspeed reference)."""
+        """Static margin of the rocket, in calibers, as a function of time (s):
+        the distance from the center of mass to the center of pressure at zero
+        airspeed, divided by the rocket's diameter. Same as
+        :attr:`rocketpy.Rocket.static_margin`.
+        """
         return self.rocket.static_margin
 
-    def _incidence(self, time):
-        """Total angle of attack, in radians (unsigned), used as the incidence
-        for the stability quantities. This is exact for a crosswind in the pitch
-        plane and a close approximation for combined pitch-and-yaw incidence."""
-        return abs(np.radians(self.angle_of_attack.get_value_opt(time)))
+    @cached_property
+    def static_margin_yaw(self):
+        """Static margin of the rocket in the yaw plane, in calibers, as a
+        function of time (s). Equals :attr:`static_margin` for an axisymmetric
+        rocket.
+        """
+        return self.rocket.static_margin_yaw
+
+    def _stability_state(self):
+        """Angle of attack and sideslip angle, in radians over ``self.time``,
+        at which the margin, restoring slope and damping of *both* planes are
+        read at each instant.
+
+        The linearization of one plane depends on the angle in the other when
+        a surface is nonlinear in the angle, so both planes are read at the
+        same state. For an axisymmetric rocket that state is taken in the
+        plane of the wind, ``(total angle of attack, 0)``: the pitch plane then
+        describes a motion in the wind plane (tangent slope) and the yaw plane
+        a motion across it (secant slope, the classic ``Cm/CN`` center of
+        pressure). Otherwise the state is the rocket's actual partial angles
+        ``(alpha, beta)``. For a rocket linear in the angle the state does not
+        matter.
+
+        While the rail holds the rocket its incidence is not a free-flight
+        state (at ignition the wind alone sets it, near 90 degrees), so on the
+        rail both angles are taken as zero and the margin is the conventional
+        zero-angle value.
+        """
+        if self.rocket.is_axisymmetric:
+            alpha = np.radians(self.angle_of_attack.y_array)
+            beta = np.zeros_like(alpha)
+        else:
+            alpha = np.radians(self.partial_angle_of_attack.y_array)
+            beta = np.radians(self.angle_of_sideslip.y_array)
+        on_rail = self.time < self.out_of_rail_time
+        alpha = np.where(on_rail, 0.0, alpha)
+        beta = np.where(on_rail, 0.0, beta)
+        return alpha, beta
+
+    def _stability_stretches(self):
+        """Split the flight into stretches, a stretch being the instants at
+        which the same surfaces were active.
+
+        Which surfaces are active changes when an event switches one on or
+        off, and at motor burnout for a surface active during one motor phase
+        only.
+
+        Returns
+        -------
+        list of tuple
+            For each stretch, whether each of the rocket's aerodynamic
+            surfaces was active in it, in order, and the indices of
+            ``self.time`` it covers. A flight whose surfaces never change is
+            one stretch, given with ``None`` in place of the surfaces.
+        """
+        surfaces = [surface for surface, _ in self.rocket.aerodynamic_surfaces]
+        if not self._surface_switches and all(
+            surface.active_during == "always" for surface in surfaces
+        ):
+            return [(None, range(len(self.time)))]
+        stretches = {}
+        for index, t in enumerate(self.time):
+            active = tuple(surface.is_active(t, self) for surface in surfaces)
+            stretches.setdefault(active, []).append(index)
+        return list(stretches.items())
+
+    def _read_stability(self, read):
+        """Call ``read(index, alpha, beta)`` for every instant of the flight,
+        with the rocket describing the surfaces that were active at that
+        instant, the ones the simulation used.
+
+        ``index`` is the position of the instant in ``self.time``, and
+        ``alpha`` and ``beta`` the angles of its stability state (see
+        :meth:`_stability_state`), in radians.
+        """
+        for active, indices in self._stability_stretches():
+            # pylint: disable-next=protected-access
+            with self.rocket._reading_surfaces(active):
+                alpha, beta = self._stability_state()
+                for index in indices:
+                    read(index, alpha[index], beta[index])
+
+    def _margin_along_flight(self, plane):
+        """Stability margin of ``plane`` at every instant, at the flight's
+        stability state, Mach number and time, with the surfaces active at
+        that instant."""
+        # Imported here: the rocket package cannot be imported while this
+        # module loads (circular import through the controllers)
+        # pylint: disable-next=import-outside-toplevel
+        from ..rocket._helpers import stability_margin_and_slope
+
+        margin = np.empty(len(self.time))
+
+        def read(index, alpha, beta):
+            t = self.time[index]
+            margin[index] = stability_margin_and_slope(
+                self.rocket, alpha, beta, self.mach_number.get_value_opt(t), t, plane
+            )[0]
+
+        self._read_stability(read)
+        return margin
 
     @funcify_method("Time (s)", "Stability Margin (c)", "linear", "zero")
     def stability_margin(self):
-        """Pitch-plane stability margin along the flight, in calibers.
+        """Stability margin of the rocket along the flight, in calibers: the
+        distance from the center of mass to the neutral point, divided by the
+        rocket's diameter, at the angle of attack, Mach number and time of each
+        instant.
 
-        This samples the rocket's own :attr:`Rocket.stability_margin` along the
-        flight's realized angle of attack, Mach number and time. It therefore
-        accounts for the center-of-mass shift as propellant burns, the variation
-        of the aerodynamic center with Mach number, and, when a surface is
-        nonlinear in incidence (e.g. a Galejs body-lift
-        :class:`rocketpy.GenericSurface`), the migration of the neutral point
-        with the flight angle of attack. In that last case the margin oscillates
-        as the angle of attack oscillates; for a rocket built only from the
-        linear Barrowman surfaces the angle of attack has no effect and this
-        reduces to the Mach-and-time margin.
-
-        For non-axisymmetric rockets, this represents the pitch plane.
+        The margin of each instant counts the surfaces that were active then,
+        as the simulation did: a surface an event switched on or off counts
+        from the moment of the switch, and a surface active during one motor
+        phase only counts during that phase. The natural frequencies, the
+        damping ratios and :meth:`disturbance_response` follow the same rule.
 
         Returns
         -------
         stability : rocketpy.Function
             Stability margin in calibers as a function of time.
         """
-        rocket_margin = self.rocket.stability_margin
-        margin = np.array(
-            [
-                rocket_margin.get_value_opt(
-                    self._incidence(t), self.mach_number.get_value_opt(t), t
-                )
-                for t in self.time
-            ]
-        )
-        return np.column_stack((self.time, margin))
+        return np.column_stack((self.time, self._margin_along_flight("pitch")))
 
     @funcify_method("Time (s)", "Stability Margin - Yaw (c)", "linear", "zero")
     def stability_margin_yaw(self):
-        """Yaw-plane stability margin along the flight, in calibers.
-
-        Yaw-plane counterpart of :meth:`stability_margin`, sampling the rocket's
-        :attr:`Rocket.stability_margin_yaw` along the flight. Equals
-        :meth:`stability_margin` for an axisymmetric rocket. For a
-        non-axisymmetric rocket (e.g. single-plane canards) it differs, since the
-        pitch and yaw aerodynamic centers no longer coincide.
+        """Stability margin of the rocket in the yaw plane along the flight, in
+        calibers. Equals :meth:`stability_margin` for an axisymmetric rocket
+        built from nose cones, fins and tails.
 
         Returns
         -------
         stability : rocketpy.Function
             Yaw-plane stability margin in calibers as a function of time.
         """
-        rocket_margin = self.rocket.stability_margin_yaw
-        margin = np.array(
-            [
-                rocket_margin.get_value_opt(
-                    self._incidence(t), self.mach_number.get_value_opt(t), t
-                )
-                for t in self.time
-            ]
-        )
-        return np.column_stack((self.time, margin))
+        return np.column_stack((self.time, self._margin_along_flight("yaw")))
 
-    # Dynamic stability. The equations behind the two methods below (the lateral
-    # inertia and the linearized oscillator) are documented in
-    # docs/technical/aerodynamics/center_of_pressure_and_stability.rst.
-    def _lateral_inertia(self, dry_lateral_inertia, motor_lateral_inertia):
-        """Lateral moment of inertia about the instantaneous center of mass, as
-        an array over ``self.time``. Uses the reduced-mass formulation of the
-        equations of motion: ``I_L = I_dry + I_motor(t) + mu(t) b^2`` with
-        ``mu`` the dry/propellant reduced mass and ``b`` the (initial)
-        dry-mass-to-propellant distance."""
-        dry_mass = self.rocket.dry_mass
-        b = (
-            -(
-                self.rocket.center_of_propellant_position.get_value_opt(0)
-                - self.rocket.center_of_dry_mass_position
-            )
-            * self.rocket._csys
-        )
+    # Dynamic stability. The equations behind the two methods below are documented in
+    # docs/technical/aerodynamics/center_of_pressure_and_stability.rst
+    def _lateral_inertia(self, inertia_about_cdm):
+        """Lateral moment of inertia about the center of mass along the flight,
+        from the rocket's ``I_11`` or ``I_22``, and its rate of change, as two
+        arrays over ``self.time``. The rate is negative while propellant is
+        consumed and enters the jet damping."""
+        if not isinstance(inertia_about_cdm, Function):
+            # A point mass rocket has no inertia, and no attitude to oscillate
+            return np.zeros(len(self.time)), np.zeros(len(self.time))
+        # Imported here: the rocket package cannot be imported while this
+        # module loads (circular import through the controllers)
+        # pylint: disable-next=import-outside-toplevel
+        from ..rocket._helpers import lateral_inertia_and_rate
+
         inertia = np.empty(len(self.time))
+        rate = np.empty(len(self.time))
         for i, t in enumerate(self.time):
-            propellant_mass = self.rocket.motor.propellant_mass.get_value_opt(t)
-            total = propellant_mass + dry_mass
-            mu = (propellant_mass * dry_mass / total) if total > 0 else 0.0
-            inertia[i] = (
-                dry_lateral_inertia + motor_lateral_inertia.get_value_opt(t) + mu * b**2
+            inertia[i], rate[i] = lateral_inertia_and_rate(
+                self.rocket, inertia_about_cdm, t
             )
-        return inertia
+        return inertia, rate
 
-    def _dynamic_stability(self, plane, lateral_inertia):
-        """Linearized oscillator coefficients for one plane, as arrays over
-        ``self.time``: corrective moment coefficient ``C1`` (restoring moment
-        per radian), damping moment coefficient ``C2`` (aerodynamic + jet),
-        undamped natural frequency ``omega_n`` and damping ratio ``zeta``.
-
-        ``plane`` is ``"pitch"`` or ``"yaw"``; ``lateral_inertia`` is the array
-        from :meth:`_lateral_inertia`. The restoring moment ``C1`` is built from
-        the angle-of-attack-aware margin and force-curve slope taken from the
-        rocket (:meth:`Rocket._neutral_point_margin_slope`) at the flight angle
-        of attack, so for a rocket that is nonlinear in incidence the natural
-        frequency and damping ratio move with the angle of attack. The
-        aerodynamic damping ``C2`` uses each surface's zero-incidence slope (its
-        second-order incidence dependence is neglected).
-        """
-        rocket = self.rocket
-        area = rocket.area
-        diameter = 2 * rocket.radius
-        csys = rocket._csys
-        nozzle_position = rocket.nozzle_position
-        mass_flow_rate = rocket.motor.total_mass_flow_rate
+    def _dynamic_stability(self, plane, lateral_inertia, inertia_rate):
+        """Corrective moment coefficient, damping moment coefficient, natural
+        frequency and damping ratio of the ``"pitch"`` or ``"yaw"`` plane, as
+        arrays over ``self.time``."""
+        # Imported here: the rocket package cannot be imported while this
+        # module loads (circular import through the controllers)
+        # pylint: disable-next=import-outside-toplevel
+        from ..rocket._helpers import corrective_and_damping_moments
 
         corrective = np.empty(len(self.time))
         damping = np.empty(len(self.time))
-        for i, t in enumerate(self.time):
-            mach = self.mach_number.get_value_opt(t)
-            dynamic_pressure = self.dynamic_pressure.get_value_opt(t)
-            speed = self.speed.get_value_opt(t)
-            density = self.density.get_value_opt(t)
-            center_of_mass = self.rocket.center_of_mass.get_value_opt(t)
 
-            # Angle-of-attack-aware margin and local restoring-force slope, from
-            # the rocket, at this instant's incidence, Mach and time.
-            margin, force_slope = rocket._neutral_point_margin_slope(
-                self._incidence(t), mach, t, plane
+        def read(index, alpha, beta):
+            # From the rocket at this instant's state, Mach and time
+            t = self.time[index]
+            corrective[index], damping[index] = corrective_and_damping_moments(
+                self.rocket,
+                alpha,
+                beta,
+                self.mach_number.get_value_opt(t),
+                t,
+                self.free_stream_speed.get_value_opt(t),
+                self.density.get_value_opt(t),
+                self.dynamic_pressure.get_value_opt(t),
+                inertia_rate[index],
+                plane,
             )
 
-            # Corrective moment per radian: q A C_Nalpha (x_cm - x_np).
-            corrective[i] = dynamic_pressure * area * force_slope * margin * diameter
+        self._read_stability(read)
 
-            # Aerodynamic damping: 0.5 rho V A sum_i (A_i/A) C_Nalpha_i arm_i^2.
-            damping_aero = 0.0
-            for surface, position in self.rocket.aerodynamic_surfaces:
-                slope = surface.cN_alpha.get_value_opt(
-                    0.0, 0.0, mach, 0.0, 0.0, 0.0, 0.0
-                )
-                cp_position = (
-                    position.z - csys * surface.center_of_pressure_z.get_value_opt(mach)
-                )
-                arm = cp_position - center_of_mass
-                ref_factor = surface.reference_area / area
-                damping_aero += ref_factor * slope * arm**2
-            damping_aero *= 0.5 * density * speed * area
-
-            # Jet (propulsive) damping: mdot (x_nozzle - x_cm)^2.
-            damping_jet = (
-                abs(mass_flow_rate.get_value_opt(t))
-                * (nozzle_position - center_of_mass) ** 2
-            )
-            damping[i] = damping_aero + damping_jet
-
+        # The rocket cannot oscillate while the rail holds it, without inertia
+        # (a point mass) or when C1 is not positive (no restoring moment). The
+        # damping ratio also divides by C1, so it is only reported where C1 is
+        # not negligible. Elsewhere both are reported as 0.
         positive_corrective = np.clip(corrective, 0.0, None)
-        # The damping ratio C2 / (2 sqrt(C1 I)) is ill-conditioned when the
-        # corrective moment C1 is ~0, i.e. at very low airspeed (on the launch
-        # rail): the propulsive (jet) part of C2 is already at full strength
-        # while C1 -> 0, so the ratio blows up even though there is no real
-        # oscillation yet. Only report it where C1 is a meaningful fraction of
-        # its flight maximum; elsewhere it is left at 0. The natural frequency
-        # sqrt(C1 / I) has C1 in the numerator, so it stays well-behaved.
+        free = (self.time >= self.out_of_rail_time) & (lateral_inertia > 0)
         max_corrective = positive_corrective.max(initial=0.0)
-        meaningful = positive_corrective > 1e-4 * max_corrective
+        meaningful = free & (positive_corrective > 1e-4 * max_corrective)
         with np.errstate(divide="ignore", invalid="ignore"):
-            natural_frequency = np.sqrt(positive_corrective / lateral_inertia)
+            natural_frequency = np.where(
+                free, np.sqrt(positive_corrective / lateral_inertia), 0.0
+            )
             denominator = 2.0 * np.sqrt(positive_corrective * lateral_inertia)
             damping_ratio = np.divide(
                 damping,
@@ -2481,57 +2814,146 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             )
         return corrective, damping, natural_frequency, damping_ratio
 
+    @cached_property
+    def _pitch_dynamics(self):
+        """Corrective and damping moment coefficients, natural frequency and
+        damping ratio of the pitch plane over ``self.time``, computed once."""
+        return self._dynamic_stability(
+            "pitch", *self._lateral_inertia(self.rocket.I_11)
+        )
+
+    @cached_property
+    def _yaw_dynamics(self):
+        """As :attr:`_pitch_dynamics`, for the yaw plane."""
+        return self._dynamic_stability("yaw", *self._lateral_inertia(self.rocket.I_22))
+
     @funcify_method("Time (s)", "Corrective Moment Coefficient (N m/rad)", "linear")
     def corrective_moment_coefficient(self):
         """Pitch-plane corrective (restoring) moment coefficient ``C1`` as a
         function of time -- the aerodynamic restoring moment per radian of angle
         of attack. Positive for a statically stable rocket."""
-        inertia = self._lateral_inertia(self.rocket.dry_I_11, self.rocket.motor.I_11)
-        corrective, _, _, _ = self._dynamic_stability("pitch", inertia)
-        return np.column_stack((self.time, corrective))
+        return np.column_stack((self.time, self._pitch_dynamics[0]))
 
     @funcify_method("Time (s)", "Damping Moment Coefficient (N m s/rad)", "linear")
     def damping_moment_coefficient(self):
         """Pitch-plane damping moment coefficient ``C2`` as a function of time --
         the moment opposing the pitch rate, summing aerodynamic damping (from
-        every surface) and propulsive (jet) damping."""
-        inertia = self._lateral_inertia(self.rocket.dry_I_11, self.rocket.motor.I_11)
-        _, damping, _, _ = self._dynamic_stability("pitch", inertia)
-        return np.column_stack((self.time, damping))
+        every surface) and propulsive (jet) damping. The jet damping is the
+        angular momentum the exhaust carries away, ``|mdot| (x_nozzle -
+        x_cm)**2``, less what the falling lateral inertia gives back,
+        ``dI_L/dt``; Thomson's ``mdot (l_n**2 - l_p**2)``."""
+        return np.column_stack((self.time, self._pitch_dynamics[1]))
 
     @funcify_method("Time (s)", "Pitch Natural Frequency (rad/s)", "linear")
     def pitch_natural_frequency(self):
         """Undamped natural frequency of the pitch oscillation,
         ``omega_n = sqrt(C1 / I_L)``, as a function of time (rad/s)."""
-        inertia = self._lateral_inertia(self.rocket.dry_I_11, self.rocket.motor.I_11)
-        _, _, natural_frequency, _ = self._dynamic_stability("pitch", inertia)
-        return np.column_stack((self.time, natural_frequency))
+        return np.column_stack((self.time, self._pitch_dynamics[2]))
 
     @funcify_method("Time (s)", "Pitch Damping Ratio", "linear")
     def pitch_damping_ratio(self):
         """Damping ratio of the pitch oscillation,
         ``zeta = C2 / (2 sqrt(C1 I_L))``, as a function of time. ``zeta < 1`` is
         underdamped (oscillatory), ``zeta > 1`` overdamped."""
-        inertia = self._lateral_inertia(self.rocket.dry_I_11, self.rocket.motor.I_11)
-        _, _, _, damping_ratio = self._dynamic_stability("pitch", inertia)
-        return np.column_stack((self.time, damping_ratio))
+        return np.column_stack((self.time, self._pitch_dynamics[3]))
 
     @funcify_method("Time (s)", "Yaw Natural Frequency (rad/s)", "linear")
     def yaw_natural_frequency(self):
         """Undamped natural frequency of the yaw oscillation as a function of
         time (rad/s). Equals :meth:`pitch_natural_frequency` for an axisymmetric
-        rocket."""
-        inertia = self._lateral_inertia(self.rocket.dry_I_22, self.rocket.motor.I_22)
-        _, _, natural_frequency, _ = self._dynamic_stability("yaw", inertia)
-        return np.column_stack((self.time, natural_frequency))
+        rocket linear in the angle of attack; for an axisymmetric rocket
+        nonlinear in the angle it is the frequency of a motion across the
+        wind."""
+        return np.column_stack((self.time, self._yaw_dynamics[2]))
 
     @funcify_method("Time (s)", "Yaw Damping Ratio", "linear")
     def yaw_damping_ratio(self):
         """Damping ratio of the yaw oscillation as a function of time. Equals
-        :meth:`pitch_damping_ratio` for an axisymmetric rocket."""
-        inertia = self._lateral_inertia(self.rocket.dry_I_22, self.rocket.motor.I_22)
-        _, _, _, damping_ratio = self._dynamic_stability("yaw", inertia)
-        return np.column_stack((self.time, damping_ratio))
+        :meth:`pitch_damping_ratio` for an axisymmetric rocket linear in the
+        angle of attack."""
+        return np.column_stack((self.time, self._yaw_dynamics[3]))
+
+    def disturbance_response(self, time, disturbance=5.0, plane="pitch", duration=None):
+        """Compute how the rocket would swing back after a sudden disturbance
+        at one instant of this flight.
+
+        The rocket is tilted by ``disturbance`` away from its flight direction
+        and released. The result shows how its angle swings back: how fast it
+        oscillates and how quickly the oscillation dies out. The airspeed, air
+        density and rocket mass are the ones of this flight at ``time`` and are
+        held fixed, so this is a snapshot of that instant: during the motor
+        burn the real conditions change while the rocket swings. It is valid
+        for small angles.
+
+        Parameters
+        ----------
+        time : float
+            Instant of the flight, in seconds, at which the disturbance
+            happens. Must be after the rocket leaves the rail, for example
+            ``flight.out_of_rail_time``, and no later than the end of the
+            flight.
+        disturbance : float, optional
+            Angle the rocket is tilted by, in degrees. Default is 5.
+        plane : str, optional
+            ``"pitch"`` or ``"yaw"``. The two only differ for a rocket that is
+            not axisymmetric. Default is ``"pitch"``.
+        duration : float, optional
+            How long to follow the response, in seconds. By default, long
+            enough for the oscillation to settle.
+
+        Returns
+        -------
+        rocketpy.Function
+            Angle of the rocket, in degrees, as a function of the time since
+            the disturbance, in seconds. Call ``.plot()`` on it to see the
+            curve; its title shows the natural frequency and damping ratio.
+
+        Raises
+        ------
+        ValueError
+            If ``time`` is before the rocket leaves the rail, where it cannot
+            swing, or after the end of the flight; if ``plane`` is neither
+            ``"pitch"`` nor ``"yaw"``; or for a point mass rocket.
+
+        See Also
+        --------
+        rocketpy.Rocket.disturbance_response : The same response at a flight
+            condition you choose, without running a flight.
+
+        Examples
+        --------
+        >>> response = flight.disturbance_response(flight.out_of_rail_time)  # doctest: +SKIP
+        >>> response.plot()  # doctest: +SKIP
+        """
+        # pylint: disable-next=import-outside-toplevel
+        from ..rocket._helpers import disturbance_response, lateral_inertia_and_rate
+
+        if time < self.out_of_rail_time:
+            raise ValueError(
+                f"At {time} s the rocket is still on the rail (it leaves at "
+                f"{self.out_of_rail_time:.3f} s) and cannot swing."
+            )
+        if time > self.t_final:
+            raise ValueError(
+                f"time {time} s is after the end of the flight ({self.t_final:.3f} s)."
+            )
+        if plane not in ("pitch", "yaw"):
+            raise ValueError(f"plane must be 'pitch' or 'yaw', got {plane!r}.")
+        if plane == "yaw":
+            dynamics, inertia_about_cdm = self._yaw_dynamics, self.rocket.I_22
+        else:
+            dynamics, inertia_about_cdm = self._pitch_dynamics, self.rocket.I_11
+        if not isinstance(inertia_about_cdm, Function):
+            inertia = 0.0  # a point mass rocket
+        else:
+            inertia, _ = lateral_inertia_and_rate(self.rocket, inertia_about_cdm, time)
+        return disturbance_response(
+            np.interp(time, self.time, dynamics[0]),
+            np.interp(time, self.time, dynamics[1]),
+            inertia,
+            disturbance,
+            duration,
+        )
 
     # Rail Button Forces
 
@@ -2539,7 +2961,9 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     def __calculate_rail_button_forces(self):
         """Calculate the forces applied to the rail buttons while rocket is
         still on the launch rail. It will return 0 if no rail buttons are
-        defined.
+        defined. While both buttons are on the rail only the aerodynamic loads
+        are shared between them. During the tip-off phase the lower button
+        takes the force found in ``udot_rail2`` and the upper button none.
 
         Returns
         -------
@@ -2593,8 +3017,11 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         F22 = (self.R2 * D1 - self.M1) / (D1 + D2)
         F22.set_outputs("Lower button force direction 2 (m)")
 
+        # Points up to the upper button exit. Selected by time, since flights
+        # with controllers do not store one point per solution step.
+        on_rail = F11.get_source()
         model = Function(
-            F11.get_source()[: self.out_of_rail_time_index + 1, :],
+            on_rail[on_rail[:, 0] <= self.out_of_rail_time],
             interpolation=F11.__interpolation__,
         )
 
@@ -2603,6 +3030,30 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         F12.set_discrete_based_on_model(model)
         F21.set_discrete_based_on_model(model)
         F22.set_discrete_based_on_model(model)
+
+        # During tip-off only the lower button is on the rail: it carries the
+        # force found in udot_rail2 and the upper button carries none
+        tip_off = np.array(self._tip_off_button_forces).reshape(-1, 3)
+        tip_off = tip_off[tip_off[:, 0] > self.out_of_rail_time]
+        if len(tip_off) > 0:
+            no_force = np.zeros(len(tip_off))
+            F11, F12, F21, F22 = (
+                Function(
+                    np.vstack(
+                        (force.get_source(), np.column_stack((tip_off[:, 0], values)))
+                    ),
+                    force.__inputs__,
+                    force.__outputs__,
+                    interpolation="linear",
+                    extrapolation="zero",
+                )
+                for force, values in (
+                    (F11, no_force),
+                    (F12, no_force),
+                    (F21, tip_off[:, 1]),
+                    (F22, tip_off[:, 2]),
+                )
+            )
 
         rail_button1_normal_force = F11 * np.cos(angular_position_rad) + F12 * np.sin(
             angular_position_rad
@@ -2623,6 +3074,31 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             rail_button2_normal_force,
             rail_button2_shear_force,
         )
+
+    @cached_property
+    def _tip_off_button_forces(self):
+        """Rows ``[t, force_1, force_2]`` of the force of the lower rail button
+        on the rail during the tip-off phase, along body axes 1 and 2, in N.
+        Empty when the tip-off phase did not run. A flight read back from a
+        file gets the rows it was saved with.
+        """
+        rows = []
+        solution = self.solution
+        for index, phase in enumerate(solution.phases):
+            if phase.dynamics.name != "tip_off":
+                continue
+            values = solution.phase_values(index)
+            if values is None:
+                continue
+            start, stop = solution.phase_span(index)
+            columns = phase.dynamics.post_process_index
+            force_1 = values[:, columns["lower_button_force_1"]]
+            force_2 = values[:, columns["lower_button_force_2"]]
+            rows.extend(
+                [float(t), float(f1), float(f2)]
+                for t, f1, f2 in zip(solution.time[start:stop], force_1, force_2)
+            )
+        return rows
 
     @funcify_method("Time (s)", "Upper Rail Button Normal Force (N)", "spline", "zero")
     def rail_button1_normal_force(self):
@@ -2855,6 +3331,13 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.plots.all()
 
     def to_dict(self, **kwargs):
+        # A surface is saved with the rocket, not by identity, so each switch
+        # names its surface by its place in the rocket's list of surfaces
+        surface_switches = [
+            [index, float(time), bool(active)]
+            for index, (surface, _) in enumerate(self.rocket.aerodynamic_surfaces)
+            for time, active in self._surface_switches.get(surface, ())
+        ]
         data = {
             "rocket": self.rocket,
             "env": self.env,
@@ -2877,6 +3360,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             "solution": self.solution,
             "out_of_rail_time": self.out_of_rail_time,
             "out_of_rail_time_index": self.out_of_rail_time_index,
+            "tip_off_end_time": self.tip_off_end_time,
             "apogee_time": self.apogee_time,
             "apogee": self.apogee,
             "parachute_events": self.parachute_events,
@@ -2899,6 +3383,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             "M2": self.M2,
             "M3": self.M3,
             "net_thrust": self.net_thrust,
+            "records": self.records,
+            "event_outputs": self.event_outputs,
+            "surface_switches": surface_switches,
+            "tip_off_button_forces": self._tip_off_button_forces,
         }
 
         if kwargs.get("include_outputs", False):
@@ -2907,6 +3395,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                     "time": self.time,
                     "out_of_rail_velocity": self.out_of_rail_velocity,
                     "out_of_rail_state": self.out_of_rail_state,
+                    "tip_off_end_state": self.tip_off_end_state,
                     "apogee_x": self.apogee_x,
                     "apogee_y": self.apogee_y,
                     "apogee_state": self.apogee_state,
@@ -2961,25 +3450,59 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             simulation_mode=data.get("simulation_mode", "6DOF"),
         )
 
-    # These should be deprecated on v1.13
+    @property
+    @deprecated(
+        reason="Flight.sensor_data is deprecated",
+        version="v1.16.0",
+        alternative="`flight.sensor_history` for each sensor's readings as "
+        "Functions of time, or `flight.solution.sensors` for the readings",
+    )
+    def sensor_data(self):
+        """What each sensor read over the flight, as in v1.13: a dictionary
+        from the sensor object to its list of ``(time, *reading)`` tuples, or
+        to one such list per position when the sensor was added to the rocket
+        in more than one position.
+
+        .. deprecated:: 1.15
+           Use :attr:`sensor_history`, which gives each sensor's readings by
+           name as Functions of time, or ``flight.solution.sensors`` for the
+           readings themselves.
+        """
+        return _sensor_rows(self)
+
     @deprecated(
         reason="Controller observed variables are no longer supported.",
-        version="v1.13.0",
-        alternative="Access the desired variables via controller.log",
+        version="v1.16.0",
+        alternative="Record values with `context.record(...)` in the controller "
+        "function and read them as `flight.records`",
     )
     def get_controller_observed_variables(self):
-        """Retrieve the observed variables from each controller.
+        """Retrieve the observed variables of each controller.
 
-        If there is only one controller, its log is returned directly. If
-        there are multiple controllers, a list of logs is returned.
+        For a controller function written the deprecated positional way, this
+        is its ``observed_variables`` list, as in v1.13: the
+        ``initial_observed_variables`` (if any), then every value it returned
+        other than ``None``. For any other controller, it is an empty list:
+        such a controller records values with ``context.record``, read after
+        the flight in ``flight.records``.
+
+        If there is only one controller, its list is returned directly. If
+        there are multiple controllers, a list of lists is returned.
 
         Returns
         -------
         list
-            Controller log(s) containing the return values of each
-            controller function call.
+            The observed variables of each controller.
         """
-        observed_variables = [controller.log for controller in self._controllers]
+        # pylint: disable-next=import-outside-toplevel
+        from ..control._legacy import _PositionalController
+
+        observed_variables = [
+            c.controller_function.observed_variables
+            if isinstance(c.controller_function, _PositionalController)
+            else []
+            for c in self.controllers
+        ]
         return (
             observed_variables[0]
             if len(observed_variables) == 1
@@ -2987,88 +3510,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         )
 
     @deprecated(
-        reason="Moved to FlightDataExporter.export_pressures()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_pressures",
-    )
-    def export_pressures(self, file_name, time_step):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_pressures(...)``.
-        """
-        return self.exports.export_pressures(file_name, time_step)
-
-    @deprecated(
-        reason="Moved to FlightDataExporter.export_data()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_data",
-    )
-    def export_data(self, file_name, *variables, time_step=None):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_data(...)``.
-        """
-        return self.exports.export_data(file_name, *variables, time_step=time_step)
-
-    @deprecated(
-        reason="Moved to FlightDataExporter.export_sensor_data()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_sensor_data",
-    )
-    def export_sensor_data(self, file_name, sensor=None):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_sensor_data(...)``.
-        """
-        return self.exports.export_sensor_data(file_name, sensor=sensor)
-
-    @deprecated(
-        reason="Moved to FlightDataExporter.export_kml()",
-        version="v1.12.0",
-        alternative="rocketpy.simulation.flight_data_exporter.FlightDataExporter.export_kml",
-    )
-    def export_kml(
-        self,
-        file_name="trajectory.kml",
-        time_step=None,
-        extrude=True,
-        color="641400F0",
-        altitude_mode="absolute",
-    ):
-        """
-        .. deprecated:: 1.11
-           Use :class:`rocketpy.simulation.flight_data_exporter.FlightDataExporter`
-           and call ``.export_kml(...)``.
-        """
-        return self.exports.export_kml(
-            file_name=file_name,
-            time_step=time_step,
-            extrude=extrude,
-            color=color,
-            altitude_mode=altitude_mode,
-        )
-
-    @deprecated(
-        reason="Moved to rocketpy.utilities.calculate_stall_wind_velocity",
-        version="v1.13.0",
-        alternative="rocketpy.utilities.calculate_stall_wind_velocity",
-    )
-    def calculate_stall_wind_velocity(self, stall_angle):
-        """Deprecated. See
-        :func:`rocketpy.utilities.calculate_stall_wind_velocity`."""
-        # Local import avoids a circular import (utilities imports flight).
-        from ..utilities import (  # pylint: disable=import-outside-toplevel
-            calculate_stall_wind_velocity,
-        )
-
-        return calculate_stall_wind_velocity(self, stall_angle)
-
-    @deprecated(
         reason="Prefer direct pair iteration (for example zip(seq, seq[1:]))",
-        version="v1.13.0",
+        version="v1.16.0",
         alternative="Use enumerate(zip(node_list, node_list[1:])) directly",
     )
     def time_iterator(self, node_list):
@@ -3081,7 +3524,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     @staticmethod
     def FlightPhases(*_args, **_kwargs):  # pylint: disable=invalid-name
         warnings.warn(
-            "FlightPhases is deprecated and will be removed in v1.13. "
+            "FlightPhases is deprecated and will be removed in v1.16. "
             "Use _FlightPhases class directly.",
             DeprecationWarning,
         )
@@ -3089,7 +3532,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     @staticmethod
     def FlightPhase(*_args, **_kwargs):  # pylint: disable=invalid-name
         warnings.warn(
-            "FlightPhase is deprecated and will be removed in v1.13. "
+            "FlightPhase is deprecated and will be removed in v1.16. "
             "Use the _FlightPhase class directly.",
             DeprecationWarning,
         )
@@ -3097,15 +3540,15 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
     @staticmethod
     def TimeNodes(*_args, **_kwargs):  # pylint: disable=invalid-name
         warnings.warn(
-            "TimeNodes is deprecated and will be removed in v1.13. "
-            "Use _TimeNodes class directly.",
+            "TimeNodes is deprecated and will be removed in v1.16. "
+            "The flight no longer keeps a list of time nodes.",
             DeprecationWarning,
         )
 
     @staticmethod
     def TimeNode(*_args, **_kwargs):  # pylint: disable=invalid-name
         warnings.warn(
-            "TimeNode is deprecated and will be removed in v1.13. "
-            "Use the _TimeNode class directly.",
+            "TimeNode is deprecated and will be removed in v1.16. "
+            "The flight no longer keeps a list of time nodes.",
             DeprecationWarning,
         )

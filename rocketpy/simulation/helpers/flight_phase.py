@@ -1,11 +1,11 @@
-import math
+import logging
 
-from ..._logging import logger
+logger = logging.getLogger(__name__)
 
 
 class _FlightPhases:
-    """Class to handle flight phases. It is used to store the derivatives
-    and events for each flight phase. It is also used to handle the
+    """Class to handle flight phases. It is used to store the equations of
+    motion and events for each flight phase. It is also used to handle the
     insertion of flight phases in the correct order, according to their
     initial time.
 
@@ -18,7 +18,7 @@ class _FlightPhases:
     def __init__(
         self,
         t_initial,
-        initial_derivative,
+        initial_dynamics,
         max_time,
         verbose=False,
     ):
@@ -26,7 +26,7 @@ class _FlightPhases:
 
         self.add_phase(
             t_initial,
-            initial_derivative,
+            initial_dynamics,
             name="initial_phase",
             clear=True,
         )
@@ -247,11 +247,11 @@ class _FlightPhases:
     def add_phase(
         self,
         t,
-        derivatives=None,
+        dynamics=None,
         event=None,
         index=None,
         name=None,
-        **kwargs,
+        clear=False,
     ):
         """Add a new flight phase to the list, with the specified
         characteristics. This method creates a new _FlightPhase instance and
@@ -263,9 +263,11 @@ class _FlightPhases:
         ----------
         t : float
             The initial time of the new flight phase.
-        derivatives : function, optional
-            A function representing the derivatives of the flight phase.
-            Default is None.
+        dynamics : bound _PhaseDynamics, optional
+            The equations of motion for the phase and the states it integrates,
+            already attached to a flight. Callable as ``(t, u)``, which is what
+            the solver needs. Default is None, meaning the phase is opened
+            without equations and gets them later.
         event : list of functions, optional
             A list of events to be executed during the flight
             phase. Default is None. You can also pass an empty list.
@@ -276,9 +278,9 @@ class _FlightPhases:
         name : str, optional
             A descriptive name to identify the phase in logs and
             debug output. Default is None.
-        **kwargs
-            Additional keyword arguments forwarded to the ``_FlightPhase``
-            constructor (e.g. ``parachute``).
+        clear : bool, optional
+            If True, the events sampled at the start of this phase are not
+            run there. Default is False.
 
         Returns
         -------
@@ -287,10 +289,10 @@ class _FlightPhases:
         self.add(
             _FlightPhase(
                 t,
-                derivative=derivatives,
+                dynamics=dynamics,
                 events=event,
                 name=name,
-                **kwargs,
+                clear=clear,
             ),
             index,
         )
@@ -315,7 +317,7 @@ class _FlightPhases:
 
 
 class _FlightPhase:
-    """Store a single flight phase with its time, derivatives, and events.
+    """Store a single flight phase with its equations of motion and events.
 
     This class encapsulates one discrete interval in the flight timeline.
     The `time_bound` is managed by _FlightPhases and marks the end time
@@ -325,26 +327,24 @@ class _FlightPhase:
     ----------
     t : float
         Start time (in seconds) of this flight phase.
-    derivative : callable, optional
-        Function computing state derivatives during this phase.
+    dynamics : bound _PhaseDynamics, optional
+        The equations of motion for this phase and the states it integrates,
+        already attached to a flight. Callable as ``(t, u)``.
     events : list of callable, optional
         Events to be evaluated or triggered during this phase.
     name : str, optional
         Descriptive label for logging and debug output.
     time_bound : float, optional
-        Upper time boundary of this phase (managed by _FlightPhases).
-    parachute : optional
-        Parachute reference used only in post-processing.
+        Upper time boundary of this phase.
     """
 
     def __init__(
         self,
         t,
-        derivative=None,
+        dynamics=None,
         events=None,
         name=None,
         clear=False,
-        **kwargs,
     ):
         """Initialize a flight phase.
 
@@ -352,37 +352,39 @@ class _FlightPhase:
         ----------
         t : float
             Start time of the phase.
-        derivative : callable, optional
-            State derivative function for this phase.
+        dynamics : bound _PhaseDynamics, optional
+            The equations of motion for this phase and the states it
+            integrates, already attached to a flight. Callable as ``(t, u)``.
         events : list of callable, optional
             Event hooks to evaluate during this phase.
         name : str, optional
             Human-readable phase identifier.
         clear : bool, optional
-            If True, clear events from the first time node of this phase.
-            Useful for avoiding event checks at t=0 when state is incomplete.
-            Default is False.
-        **kwargs
-            Additional attributes (e.g., parachute) used in post-processing.
+            If True, the events sampled at the start of this phase are not
+            run there. Useful for avoiding event checks at t=0 when state is
+            incomplete. Default is False.
         """
         self.t = t
-        self.derivative = derivative
+        self.dynamics = dynamics
         self.events = events
         self.name = name
         self.clear = clear
         self.time_bound = None
-        self.parachute = kwargs.get("parachute", None)
+        # The last time node the solver stopped at while flying this phase, and
+        # whether an event ended the phase before its ``time_bound``
+        self.node = t
+        self.over = False
 
     def __repr__(self):
         """Return compact machine-readable representation."""
-        derivative_name = getattr(
-            self.derivative, "__name__", self.derivative.__class__.__name__
+        dynamics_name = getattr(
+            self.dynamics, "__name__", self.dynamics.__class__.__name__
         )
         return (
             "_FlightPhase("
             f"t={self.t!r}, "
             f"name={self.name!r}, "
-            f"derivative={derivative_name!r}, "
+            f"dynamics={dynamics_name!r}, "
             f"time_bound={self.time_bound!r}"
             ")"
         )
@@ -390,299 +392,3 @@ class _FlightPhase:
     def __str__(self):
         """Return human-readable multi-line representation."""
         return self.__repr__()
-
-
-class _TimeNodes:
-    """_TimeNodes is a class that stores all the time nodes of a simulation.
-    It is meant to work like a python list, but it has some additional
-    methods that are useful for the simulation. Them items stored in are
-    _TimeNodes object are instances of the _TimeNode class.
-    """
-
-    def __init__(self, init_list=None):
-        self.list = [] if not init_list else init_list[:]
-        self.continuous_events = []
-
-    def __getitem__(self, index):
-        return self.list[index]
-
-    def __delitem__(self, key):
-        del self.list[key]
-
-    def __len__(self):
-        return len(self.list)
-
-    def __iter__(self):
-        """Iterate as (index, node) pairs excluding the last node.
-
-        This iterator checks list length dynamically at each step so items
-        appended during iteration can still be visited in the same pass.
-        """
-        index = 0
-        while index < len(self.list) - 1:
-            node = self.list[index]
-            yield index, node
-            if index < len(self.list) and self.list[index] is node:
-                index += 1
-
-    def __repr__(self):
-        return str(self.list)
-
-    def add(self, time_node):
-        """Append a pre-built time node to the list.
-
-        Parameters
-        ----------
-        time_node : _TimeNode
-            The time node to append.
-        """
-        self.list.append(time_node)
-
-    def add_node(self, t, events):
-        """Create and append a new time node.
-
-        Parameters
-        ----------
-        t : float
-            Time value for the node.
-        events : list of callable
-            Events to attach to this node.
-        """
-        self.list.append(_TimeNode(t, events))
-
-    def add_continuous_events(self, events):
-        """Register continuous events to be checked at every time step.
-
-        Continuous events (without discrete sampling) are stored separately
-        and evaluated at each time node in the simulation.
-
-        Parameters
-        ----------
-        events : list of callable
-            Continuous event hooks to add.
-        """
-        self.continuous_events += events
-
-    def add_discrete_events(self, events, t_init, t_end):
-        """Create and register time nodes for events with sampling rates.
-
-        For each enabled event with a defined sampling_rate, this method
-        creates time nodes at fixed intervals (1/sampling_rate) and adds the
-        event to each node. Only nodes within [t_init, t_end] are kept.
-
-        Parameters
-        ----------
-        events : list of callable
-            Events with sampling_rate attributes to discretize.
-        t_init : float
-            Simulation start time.
-        t_end : float
-            Simulation end time.
-        """
-        for event in events:
-            # Allow disabled events to be registered only if they provide an
-            # `enable_on` predicate. Events that are disabled and have no
-            # `enable_on` cannot become enabled again and are therefore
-            # skipped here to avoid scheduling unnecessary checks.
-            if (
-                not event.enabled and event.enable_on is None
-            ) or event.sampling_rate is None:
-                continue
-
-            sampling_interval = event.sampling_interval
-            node_list = [
-                _TimeNode(
-                    i * sampling_interval,
-                    [event],
-                )
-                for i in range(
-                    math.ceil(t_init / sampling_interval),
-                    math.floor(t_end / sampling_interval) + 1,
-                )
-            ]
-            self.list += node_list
-
-    def add_event(self, event, t_init, t_end):
-        """Register an event as continuous or discrete based on its properties.
-
-        Parameters
-        ----------
-        event : callable
-            Event object with optional sampling_rate attribute.
-        t_init : float
-            Simulation start time.
-        t_end : float
-            Simulation end time.
-        """
-        # Register the event only when it's present and either enabled or
-        # able to re-enable itself via `enable_on`.
-        if not event.enabled and event.enable_on is None:
-            return
-
-        if event.sampling_rate is None:
-            self.add_continuous_events([event])
-        else:
-            self.add_discrete_events([event], t_init, t_end)
-
-    def add_event_list(self, events, t_init, t_end):
-        """Register multiple events as continuous or discrete.
-
-        Parameters
-        ----------
-        events : list of callable
-            Event objects to register.
-        t_init : float
-            Simulation start time.
-        t_end : float
-            Simulation end time.
-        """
-        for event in events:
-            self.add_event(event, t_init, t_end)
-
-    def disable_event(self, node_index, event):
-        """Remove an event from the timeline starting at a given node index.
-
-        - For continuous events, removes from the continuous_events list.
-        - For discrete events, removes from nodes after node_index and drops
-        any now-empty future nodes.
-
-        Parameters
-        ----------
-        node_index : int
-            Index of the first node to consider for removal.
-        event : callable
-            Event to disable.
-        """
-        if event.sampling_rate is None:
-            self.continuous_events.remove(event)
-        else:
-            empty_node_indices = []
-            for node_list_index, node in enumerate(
-                self.list[node_index + 1 :], start=node_index + 1
-            ):
-                # Remove all occurrences of the event in this node
-                while event in node.events:
-                    node.events.remove(event)
-                # Keep the final sentinel node even if empty.
-                if len(node.events) == 0 and node_list_index != len(self.list) - 1:
-                    empty_node_indices.append(node_list_index)
-
-            # Delete now-empty nodes starting from the end to keep indices valid
-            for node_list_index in reversed(empty_node_indices):
-                del self.list[node_list_index]
-
-    def enable_event(self, node_index, event):
-        """Add an event to the timeline starting at a given node index.
-
-        - For continuous events, adds to the continuous_events list.
-        - For discrete events, creates and adds time nodes at sampling intervals
-          from node_index to t_end, then sorts and merges to consolidate.
-
-        Parameters
-        ----------
-        node_index : int
-            Index of the first node to enable the event for.
-        event : callable
-            Event to enable.
-        t_end : float, optional
-            End time for discrete event nodes. If not provided, uses the last
-            node's time. Default is None.
-        """
-        t_end = self.list[-1].t
-
-        if event.sampling_rate is None:
-            # Continuous event: add to continuous_events if not already present
-            if event not in self.continuous_events:
-                self.continuous_events.append(event)
-        else:
-            # Discrete event: create time nodes at sampling intervals
-            t_init = self.list[node_index].t if node_index < len(self.list) else 0
-            self.add_discrete_events([event], t_init, t_end)
-            # Consolidate: sort and merge to handle overlapping times
-            self.sort()
-            self.merge()
-
-    def sort(self):
-        """Sort time nodes by their time values in ascending order."""
-        self.list.sort()
-
-    def merge(self):
-        """Consolidate nodes that have the same rounded time value.
-
-        This prevents duplicate time node evaluations by merging events from
-        nodes with the same time (rounded to 7 decimals). The result order
-        is not guaranteed, so sort() should be called before or after if
-        a specific order is needed.
-        """
-        merged_nodes = {}
-        for node in self.list:
-            rounded_time = round(node.t, 7)
-            if rounded_time in merged_nodes:
-                # Merge events from duplicate time nodes.
-                merged_nodes[rounded_time].events += node.events
-            else:
-                # First occurrence of this time value.
-                merged_nodes[rounded_time] = node
-        self.list = list(merged_nodes.values())
-
-    def flush_after(self, index):
-        """Delete all time nodes after a given index.
-
-        Parameters
-        ----------
-        index : int
-            Nodes at index+1 and beyond are removed.
-        """
-        del self.list[index + 1 :]
-
-
-class _TimeNode:
-    """A snapshot of events to evaluate at a specific simulation time.
-
-    This class pairs a time value with the events that should be evaluated
-    (or triggered) at that moment. It is designed to work exclusively within
-    the _TimeNodes collection and should not be used independently.
-
-    Attributes
-    ----------
-    t : float
-        Time value (in seconds) at which events occur.
-    events : list of callable
-        Event hooks to evaluate at time t.
-    """
-
-    def __init__(self, t, events):
-        """Initialize a time node.
-
-        Parameters
-        ----------
-        t : float
-            Time value for this node.
-        events : list of callable, optional
-            Event hooks. A shallow copy is made to avoid external mutation.
-        """
-        self.t = t
-        # Make a shallow copy of events to prevent external mutation.
-        self.events = events[:] if events is not None else []
-
-    def __repr__(self):
-        return f"<_TimeNode(t: {self.t}, events: {len(self.events)})>"
-
-    def __lt__(self, other):
-        """Allows the comparison of two _TimeNode objects based on their
-        initial time. This is particularly useful for sorting a list of
-        _TimeNode objects.
-
-        Parameters
-        ----------
-        other : _TimeNode
-            Another _TimeNode object to compare with.
-
-        Returns
-        -------
-        bool
-            True if the initial time of the current _TimeNode is less
-            than the initial time of the other _TimeNode, False
-            otherwise.
-        """
-        return self.t < other.t

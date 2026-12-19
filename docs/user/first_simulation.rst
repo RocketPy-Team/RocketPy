@@ -355,23 +355,14 @@ All simulation information will be saved in the ``test_flight`` object.
             inclination=85, heading=0, verbose=True,
         )
 
-    ``verbose=True`` is a shortcut that enables RocketPy's logging at the
-    ``INFO`` level. You can also pass a level name directly to control the
-    amount of detail, for example ``verbose="debug"``. If you manage logging
-    yourself, leave ``verbose=False`` and configure the ``"rocketpy"`` logger
-    directly. RocketPy is silent by default (it attaches a
-    :class:`logging.NullHandler`), so nothing is printed unless you opt in:
+    RocketPy is silent by default. To also see the messages it logs, such as
+    the flight phases it enters, turn logging on (see :doc:`logging`):
 
     .. jupyter-input::
 
-        import logging
         import rocketpy
 
-        # Quick console output (attaches a handler for you):
-        rocketpy.enable_logging("DEBUG")
-
-        # Or, if you already configured logging, just set the level:
-        rocketpy.set_log_level(logging.INFO)
+        rocketpy.utilities.enable_logging(level="INFO")
 
 RocketPy has two submodules to access the results of the simulation: ``prints``
 and ``plots``. Each class has its ``prints`` and ``plots`` submodule imported as
@@ -595,12 +586,17 @@ The stability margin over the flight:
 
     test_flight.plots.stability_margin_data()
 
-The dynamic-stability quantities (natural frequency, damping ratio and the
-attitude frequency response):
+The dynamic-stability quantities (natural frequency and damping ratio):
 
 .. jupyter-execute::
 
     test_flight.plots.dynamic_stability_data()
+
+And the four of them together, next to the angles of attack they are read at:
+
+.. jupyter-execute::
+
+    test_flight.plots.stability_summary()
 
 
 Visualizing the Trajectory in Google Earth
@@ -626,7 +622,7 @@ Every ``Flight`` object exposes a ready-to-use data exporter through its
 
 .. note::
 
-    The legacy method ``Flight.export_kml`` is deprecated. Use
+    The legacy method ``Flight.export_kml`` was removed in v1.13.0. Use
     ``test_flight.exports.kml()`` instead.
 
 Manipulating results
@@ -652,6 +648,10 @@ of ``[[time, speed], ...]``:
     simulation. To see all the attributes of the ``Flight`` object, see
     :class:`rocketpy.Flight`. These attributes are usually instances of the
     :class:`rocketpy.Function` class, see the :ref:`Function Class Usage <functionusage>` for more information.
+
+    The same results are in ``test_flight.solution`` as the numbers the
+    simulation stored at each time step: ``test_flight.solution.vz``,
+    ``test_flight.solution.at(t)``. See :ref:`flight_solution`.
 
 Exporting Flight Data
 ---------------------
@@ -707,8 +707,9 @@ This exports the same data at a sampling rate of 1 second. The flight data is
 interpolated to match the new sampling rate.
 
 Finally, ``test_flight.exports.data`` also provides a convenient way to
-export the entire flight solution (see :meth:`rocketpy.Flight.solution_array`)
-by not passing any attribute names:
+export the states of the whole flight (the table in
+``test_flight.solution.canonical_array``, see :ref:`flight_solution`) by not
+passing any attribute names:
 
 .. jupyter-execute::
 
@@ -724,7 +725,7 @@ by not passing any attribute names:
 
 .. note::
 
-    The legacy method ``Flight.export_data`` is deprecated. Use
+    The legacy method ``Flight.export_data`` was removed in v1.13.0. Use
     ``test_flight.exports.data()`` instead.
 
 Saving and Storing Plots

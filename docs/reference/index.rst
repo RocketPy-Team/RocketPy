@@ -17,12 +17,19 @@ This reference manual details functions, modules, methods and attributes include
    classes/Parachute
    classes/sensors/index.rst
    classes/Flight
+   classes/Solution
+   classes/FlightDataExporter
    classes/Event
+   classes/EventContext
+   classes/Commands
+   classes/EventViews
+   Control Classes <classes/control/index>
    Utilities <classes/utils/index>
    classes/EnvironmentAnalysis
-   Monte Carlo Analysis <classes/monte_carlo/index> 
+   Monte Carlo Analysis <classes/monte_carlo/index>
    Sensitivity Analysis <classes/Sensitivity>
    Multivariate Rejection Sampler <classes/MultivariateRejectionSampler>
+   Exceptions and Warnings <classes/exceptions>
 
 .. toctree::
    :maxdepth: 2

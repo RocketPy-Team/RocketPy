@@ -72,18 +72,33 @@ gases, the drag coefficient is lower than when the motor is off.
     If you do not have a drag curve for when the motor is on, you can use the
     same drag curve for both cases.
 
-These curves are used to calculate the drag coefficient of the rocket at any
-given time.
+These curves give the rocket's drag coefficient when it flies straight into
+the air, with zero angle of attack. When the rocket flies at an angle to the
+air, the simulation applies this drag along the rocket's centerline and scales
+it by the cosine of the angle of attack. The force therefore fades to zero when
+the rocket is sideways to the air and brakes the rocket when it moves tail
+first. The extra drag at an angle comes from the forces on the nose cone, fins
+and tail, which push the rocket sideways and partly against the air. In a 3-DOF
+simulation, which does not model the rocket's attitude, the drag acts against
+the velocity instead.
 
-The drag curves can be defined in two ways:
+.. note::
+    The same scaling applies to a drag coefficient that changes with the angle
+    of attack: the value you give at each angle is multiplied by the cosine of
+    that angle and applied along the centerline.
 
-1. Passing in the path to the drag curve CSV file as a string;
-2. Passing in a function that returns the drag coefficient given the Mach
-   number.
+A drag curve can be given as:
 
-Curves defined in CSV files must have the first column as the Mach number
-and the second column as the drag coefficient.
-Here is an example of a drag curve file:
+1. a number, for a constant drag coefficient;
+2. the path to a CSV file as a string;
+3. a list of points, ``[[mach, cd], ...]``;
+4. a function that returns the drag coefficient given the Mach number, such
+   as ``lambda mach: ...``;
+5. a :class:`rocketpy.Function`.
+
+CSV files and lists of points must have the Mach number in the first column
+and the drag coefficient in the second. Here is an example of a drag curve
+file:
 
 .. code-block::
 
@@ -98,6 +113,33 @@ Here is an example of a drag curve file:
     0.8, 0.40110651
     0.9, 0.45696342
     1.0, 0.62744566
+
+.. note::
+    A drag curve may also depend on more than the Mach number. A function can
+    take any of ``alpha``, ``beta``, ``mach``, ``reynolds``, ``pitch_rate``,
+    ``yaw_rate`` and ``roll_rate`` as arguments (for example
+    ``lambda alpha, mach: ...``), and a CSV file can have a header naming its
+    columns after them, with the drag coefficient in the last column. The angles
+    are in radians, the Reynolds number is based on the rocket's diameter, and
+    the three rates are non-dimensional: the rotation rate in rad/s times the
+    rocket's diameter, divided by twice the airspeed. These are the same
+    variables used by :ref:`generic surfaces <genericsurfaces>`.
+
+    For a drag that grows with the angle between the rocket and the air, whatever
+    side the wind comes from, use the total angle of attack ``alpha_total`` (or
+    ``alpha_total_deg``), for example ``lambda alpha_total, mach: ...``. ``alpha``
+    alone is the angle in one plane only and misses a sideslip.
+
+    Fill in every combination of the values in a table of two or more
+    variables, and write each value the same way in every row. If a
+    combination is missing, a row is repeated or a value differs in any digit
+    (0.3 and 0.30000000000000004), the file still loads, but RocketPy warns
+    and interpolates between scattered points instead of along the grid, and
+    the drag coefficient changes both between and outside the points.
+
+    If what you have are the coefficients of the whole rocket (such as lift,
+    drag and pitch moment against angle of attack), use
+    :meth:`rocketpy.Rocket.add_full_body_aerodynamics` instead.
 
 .. tip::
     Getting a drag curve can be a challenging task. To get really accurate
@@ -181,9 +223,15 @@ With the motor defined, you can add it to the rocket:
 3. Adding Aerodynamic Surfaces
 ------------------------------
 
-The third step is to add aerodynamic surfaces (i.e. nose cone, fins and tail)
-to the rocket. These surfaces are used to calculate the rocket's aerodynamic
-forces and moments.
+The third step is to add aerodynamic surfaces to the rocket. These surfaces are
+used to calculate the rocket's aerodynamic forces and moments. They can be the
+rocket's parts, described by their geometry (nose cone, fins and tail, whose
+coefficients RocketPy computes), or surfaces described directly by their
+aerodynamic coefficients: a :class:`rocketpy.GenericSurface` (coefficient
+tables or functions) or a :class:`rocketpy.LinearGenericSurface` (coefficient
+slopes). Coefficients for the whole rocket, for example from a wind tunnel or
+another program, go in through :meth:`rocketpy.Rocket.add_full_body_aerodynamics`;
+see :ref:`genericsurfaces` for the details.
 
 Differently from the motor, the aerodynamic surfaces do not need to be
 defined before being added to the rocket. They can be defined and added
@@ -218,10 +266,13 @@ to the rocket in one step:
 
     For more information on adding aerodynamic surfaces, see:
 
-    - :class:`rocketpy.Rocket.add_nose`
-    - :class:`rocketpy.Rocket.add_trapezoidal_fins`
-    - :class:`rocketpy.Rocket.add_elliptical_fins`
-    - :class:`rocketpy.Rocket.add_tail`
+    - :meth:`rocketpy.Rocket.add_nose`
+    - :meth:`rocketpy.Rocket.add_trapezoidal_fins`
+    - :meth:`rocketpy.Rocket.add_elliptical_fins`
+    - :meth:`rocketpy.Rocket.add_free_form_fins`
+    - :meth:`rocketpy.Rocket.add_tail`
+    - :meth:`rocketpy.Rocket.add_surfaces` (any surface, including generic ones)
+    - :meth:`rocketpy.Rocket.add_full_body_aerodynamics`
 
 Now we can see a representation of the rocket, this will guarantee that the
 rocket has been constructed correctly:
@@ -288,7 +339,6 @@ The fourth step is to add parachutes to the rocket. For that, we need:
 Optionally, we can also define:
 
 - The parachute trigger system lag ``lag``.
-- The parachute trigger system noise ``noise``.
 
 Lets add two parachutes to the rocket, one that will be deployed at
 apogee and another that will be deployed at 800 meters above ground level:
@@ -342,25 +392,28 @@ deployed and ``False`` otherwise. Internally, the parachute is wrapped in an
 :class:`rocketpy.Event`, so the trigger receives the same information available
 to any event trigger.
 
-The trigger must be defined as a function that accepts ``**kwargs``. This allows
-you to access the values you need from it. This is the same set of keyword 
-arguments described in :ref:`eventusage`, and includes (among others):
+The trigger must be defined as a function taking one argument, ``context``,
+from which you read the values you need, such as ``context.height_agl``. The
+most used ones are listed below. For the complete list, with every value
+``context`` holds, see :ref:`eventcontext`.
 
 **Simulation time and state:**
 
 - ``time`` (float): current simulation time in seconds.
-- ``state`` (list of float): state vector
-  ``[x, y, z, vx, vy, vz, e0, e1, e2, e3, w1, w2, w3]`` where ``(x, y, z)`` is
-  position, ``(vx, vy, vz)`` is velocity, ``(e0, e1, e2, e3)`` are the
-  quaternion orientation components, and ``(w1, w2, w3)`` is angular velocity.
-- ``state_dot`` (list of float): time derivative of the state vector,
-  ``[vx, vy, vz, ax, ay, az, e0_dot, e1_dot, e2_dot, e3_dot, w1_dot, w2_dot, w3_dot]``.
-  In particular, ``(ax, ay, az)`` at indices 3, 4 and 5 are the acceleration
-  components, so ``state_dot[5]`` is the vertical acceleration.
+- ``state``: the rocket's states, read by name. ``context.state.x``, ``.y``
+  and ``.z`` are the position in meters (``z`` is the altitude above sea
+  level), ``.vx``, ``.vy`` and ``.vz`` are the velocity in m/s, ``.e0`` to
+  ``.e3`` are the quaternion orientation components, and ``.w1``, ``.w2`` and
+  ``.w3`` are the angular velocity in rad/s.
+- ``state_dot``: the derivative of each state with respect to time.
+  ``context.state_dot.ax``, ``.ay`` and ``.az`` are the acceleration components
+  in m/s², so ``context.state_dot.az`` is the vertical acceleration.
 - ``pressure`` (float): current atmospheric pressure in Pa at the rocket's
   altitude.
 - ``height_agl`` (float): height above ground level in meters.
-- ``step_size`` (float, optional): most recent solver step size in seconds.
+- ``dt`` (float or ``None``): time since this trigger was last checked, in
+  seconds. On the first check it is ``1 / sampling_rate``, or ``None`` for a
+  trigger without one.
 
 **Simulation objects:**
 
@@ -372,9 +425,9 @@ arguments described in :ref:`eventusage`, and includes (among others):
 
 **Sensor and Event data:**
 
-- ``sensors`` (dict): dictionary mapping sensor names (or class names) to sensor
-  instances, each exposing its most recent ``measurement``. If several sensors
-  share a name, the value is a list.
+- ``sensors``: the latest reading of each sensor attached to the rocket, such
+  as ``context.sensors.barometer.pressure``. Every sensor reads once on the
+  pad when the flight starts, so there is always a reading.
 - ``sampling_rate`` (float or None): the sampling rate of the parachute trigger
   in Hz (or ``None`` for a continuous trigger).
 - ``event`` (:class:`rocketpy.Event`): a reference to the wrapping Event object,
@@ -388,17 +441,17 @@ The following example shows how to define trigger functions that will
 deploy the parachute when the vertical velocity is negative
 (post-apogee) and the height above ground level is less than 800 meters:
 
-Because ``**kwargs`` exposes the full event context, you can combine any of the
+Because ``context`` exposes the full event context, you can combine any of the
 available values. For example, you can use the acceleration components from
 ``state_dot`` (and the simulation time) to gate deployment:
 
 .. jupyter-input::
 
-    def main_trigger(**kwargs):
-        vz = kwargs["state"][5]  # vertical velocity
-        az = kwargs["state_dot"][5]  # vertical acceleration
-        h = kwargs["height_agl"]
-        time = kwargs["time"]
+    def main_trigger(context):
+        vz = context.state.vz  # vertical velocity
+        az = context.state_dot.az  # vertical acceleration
+        h = context.height_agl
+        time = context.time
 
         # activate main when descending (vz < 0) and decelerating (az > 0),
         # below 800 m, and at least 5 s into the flight
@@ -413,19 +466,23 @@ Legacy positional trigger signature
 """"""""""""""""""""""""""""""""""""
 
 Older trigger functions declared the following positional arguments instead of
-reading them from ``**kwargs``:
+reading them from ``context``:
 
-- ``p`` (float): pressure in Pa **considering the parachute noise signal**.
-- ``h`` (float): height above ground level in meters, **considering the
-  parachute noise signal**.
-- ``y`` (list of float): the state vector (same content as the ``state`` kwarg).
-- ``sensors`` (dict, optional fourth argument): the same dictionary as the
-  ``sensors`` kwarg.
+- ``p`` (float): pressure in Pa, **with the parachute noise signal added**.
+- ``h`` (float): height above ground level in meters, **worked out from that
+  pressure**.
+- ``y`` (list of float): the state vector (the same thirteen values as
+  ``context.state``, in the same order).
+- ``sensors`` (list, optional fourth argument): the sensors attached to the
+  rocket, in the order they were added, each with its latest
+  ``measurement``.
 
 .. note::
     The legacy positional ``p`` and ``h`` carry the parachute noise signal,
-    whereas the ``pressure`` and ``height_agl`` keyword arguments
-    are the clean, noise-free values. For of pressure/height signals with noise,
+    whereas ``context.pressure`` and ``context.height_agl`` are the values
+    without noise. The ``noise`` argument of the parachute is deprecated and
+    will be removed in v1.16: a warning is raised when a ``noise`` different
+    from ``(0, 0, 0)`` is given. For pressure or height signals with noise,
     use Sensor objects instead.
 
 A legacy trigger therefore looked like this:
@@ -490,6 +547,19 @@ First, lets guarantee that the rocket is stable, by plotting the static margin:
     If it is unreasonably **high**, your rocket is **super stable** and the
     simulation will most likely **fail**.
 
+The stability margin at a given Mach number and time is read from
+``calisto.stability_margin(mach, time)``. It is the margin with the rocket
+flying straight into the air, at zero angle of attack.
+
+.. note::
+
+    RocketPy helps you catch this automatically: if the static margin is
+    **negative at motor ignition**, an
+    :class:`~rocketpy.exceptions.UnstableRocketWarning` is issued when the
+    rocket is used in a simulation. See
+    :doc:`/reference/classes/exceptions` for the full list of RocketPy
+    exceptions and warnings.
+
 The lets check all the information available about the rocket:
 
 .. jupyter-execute::
@@ -545,4 +615,3 @@ and ease of rotation:
 3. **Ease of Rotation**: The I\ :sub:`33` value is significantly lower than the other two. This suggests that the rocket is easier to rotate around its center axis than around the axes perpendicular to the rocket. This is an important factor when considering the rocket's stability and control.
 
 However, these conclusions are based on the assumption that the inertia tensor is calculated with respect to the rocket's center of mass and aligned with the principal axes of the rocket. If the inertia tensor is calculated with respect to a different point or not aligned with the principal axes, the conclusions may not hold.
-

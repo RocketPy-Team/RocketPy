@@ -2,11 +2,15 @@
 individual method of the Function class. The tests are made on both the
 expected behaviour and the return instances."""
 
+import weakref
+
 import matplotlib as plt
 import numpy as np
 import pytest
 
 from rocketpy import Function
+from rocketpy.mathutils._calc.polation_nd import LinearNDPolation
+from rocketpy.mathutils.function import SourceType
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -111,12 +115,386 @@ def test_differentiate_complex_step(
     )
 
 
+@pytest.mark.parametrize(
+    "interpolation", ["linear", "polynomial", "spline", "akima", "pchip"]
+)
+def test_differentiate_complex_step_1d_array_source(interpolation):
+    """Complex-step differentiation supports every 1-D interpolator."""
+    # Arrange
+    source = np.column_stack((np.arange(4.0), np.arange(4.0) ** 2))
+    func = Function(source, interpolation=interpolation, extrapolation="natural")
+    point = 1.5
+    expected_derivative = func._evaluator.derivative(point)
+
+    # Act
+    derivative = func.differentiate_complex_step(point)
+
+    # Assert
+    assert derivative == pytest.approx(expected_derivative)
+
+
 def test_get_value():
     """Tests the get_value method of the Function class.
     Both with respect to return instances and expected behaviour.
     """
     func = Function(lambda x: 2 * x)
     assert isinstance(func.get_value(1), (int, float))
+
+
+@pytest.mark.parametrize("vectorized_callable", [False, True])
+def test_get_value_1d_callable_preserves_batched_complex_values(
+    vectorized_callable,
+):
+    """Complex batches retain their imaginary component for 1-D callables."""
+    # Arrange
+    func = Function(lambda x: x**2, vectorized_callable=vectorized_callable)
+    points = np.array([1 + 2j, 2 + 3j])
+
+    # Act
+    values = func.get_value(points)
+
+    # Assert
+    assert np.iscomplexobj(values)
+    assert values == pytest.approx(points**2)
+
+
+@pytest.mark.parametrize("vectorized_callable", [False, True])
+def test_get_value_nd_callable_preserves_batched_complex_values(
+    vectorized_callable,
+):
+    """Complex batches retain their imaginary component for N-D callables."""
+    # Arrange
+    func = Function(
+        lambda x, y: x**2 + y,
+        inputs=["x", "y"],
+        vectorized_callable=vectorized_callable,
+    )
+    x_points = np.array([1 + 2j, 2 + 3j])
+    y_points = np.array([3.0, 4.0])
+
+    # Act
+    values = func.get_value(x_points, y_points)
+
+    # Assert
+    assert np.iscomplexobj(values)
+    assert values == pytest.approx(x_points**2 + y_points)
+
+
+@pytest.mark.parametrize(
+    "interpolation", ["linear", "polynomial", "spline", "akima", "pchip"]
+)
+@pytest.mark.parametrize("point_count", [2, 10])
+def test_get_value_1d_array_preserves_batched_complex_step(interpolation, point_count):
+    """All 1-D interpolators preserve short and vectorized complex batches."""
+    # Arrange
+    source = np.column_stack((np.arange(4.0), np.arange(4.0) ** 2))
+    func = Function(source, interpolation=interpolation, extrapolation="natural")
+    real_points = np.linspace(1.1, 1.9, point_count)
+    step = 1e-100
+    complex_points = real_points + step * 1j
+    expected_derivatives = func._evaluator.derivative(real_points)
+
+    # Act
+    values = func.get_value(complex_points)
+
+    # Assert
+    assert np.iscomplexobj(values)
+    assert np.imag(values) / step == pytest.approx(expected_derivatives)
+
+
+def test_get_value_1d_array_complex_batch_uses_real_part_for_interval_lookup():
+    """Scalar and vector complex queries select the same interval at a knot."""
+    # Arrange
+    func = Function(
+        [(0.0, 0.0), (1.0, 1.0), (2.0, 4.0)],
+        interpolation="linear",
+        extrapolation="natural",
+    )
+    step = 1e-100
+    points = np.full(10, 1.0 + step * 1j)
+
+    # Act
+    derivatives = np.imag(func.get_value(points)) / step
+
+    # Assert
+    assert derivatives == pytest.approx(np.ones(10))
+
+
+@pytest.mark.parametrize("interpolation", ["linear", "shepard", "rbf"])
+def test_get_value_scattered_nd_array_rejects_complex_coordinates(interpolation):
+    """Scattered N-D interpolators reject scalar and batched complex inputs."""
+    # Arrange
+    source = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 2.0],
+        ]
+    )
+    func = Function(source, interpolation=interpolation, extrapolation="natural")
+    error_message = "Complex coordinates are not supported"
+
+    # Act / Assert
+    with pytest.raises(TypeError, match=error_message):
+        func.get_value(0.25 + 1e-100j, 0.25)
+    with pytest.raises(TypeError, match=error_message):
+        func.get_value(np.array([0.25 + 1e-100j]), np.array([0.25]))
+
+
+@pytest.mark.parametrize("extrapolation", ["natural", "constant", "zero"])
+def test_get_value_regular_grid_rejects_complex_coordinates(extrapolation):
+    """Regular-grid interpolation rejects scalar and batched complex inputs."""
+    # Arrange
+    axes = [np.array([0.0, 1.0]), np.array([0.0, 1.0])]
+    grid_data = np.array([[0.0, 1.0], [1.0, 2.0]])
+    func = Function(
+        (axes, grid_data),
+        interpolation="regular_grid",
+        extrapolation=extrapolation,
+    )
+    error_message = "Complex coordinates are not supported"
+
+    # Act / Assert
+    with pytest.raises(TypeError, match=error_message):
+        func.get_value(0.25 + 1e-100j, 0.25)
+    with pytest.raises(TypeError, match=error_message):
+        func.get_value(np.array([0.25 + 1e-100j]), np.array([0.25]))
+
+
+def test_get_value_complex_constant_preserves_scalar_and_batched_values():
+    """Complex constant sources construct and evaluate without losing dtype."""
+    # Arrange
+    func = Function(1 + 2j)
+    points = np.array([0.0, 1.0])
+
+    # Act
+    scalar_value = func.get_value(0.0)
+    batch_values = func.get_value(points)
+
+    # Assert
+    assert scalar_value == 1 + 2j
+    assert np.iscomplexobj(batch_values)
+    assert batch_values == pytest.approx(np.array([1 + 2j, 1 + 2j]))
+
+
+def test_get_value_treats_zero_dimensional_numpy_arrays_as_scalars():
+    """NumPy 0-D arrays expose __iter__, but Function should treat them as scalars."""
+    func = Function([(0, 0), (1, 2), (2, 4)], interpolation="linear")
+    scalar_arg = np.array(1.0)
+
+    assert np.isclose(func.get_value(scalar_arg), 2.0)
+    assert np.isclose(func.get_value_opt(scalar_arg), 2.0)
+    assert Function(3.0).get_value(scalar_arg) == 3.0
+
+
+@pytest.mark.parametrize("shape", [(2, 2), (2, 5)])
+def test_get_value_1d_array_preserves_multidimensional_batch_shape(shape):
+    """Sampled 1-D evaluation preserves batch shape on both threshold paths."""
+    # Arrange
+    func = Function([(0.0, 1.0), (1.0, 3.0), (2.0, 5.0)], interpolation="linear")
+    points = np.linspace(0.0, 2.0, np.prod(shape)).reshape(shape)
+    expected = 2.0 * points + 1.0
+
+    # Act
+    values = func.get_value(points)
+    optimized_values = func.get_value_opt(points)
+
+    # Assert
+    assert values.shape == shape
+    assert optimized_values.shape == shape
+    assert values == pytest.approx(expected)
+    assert optimized_values == pytest.approx(expected)
+
+
+def test_get_value_1d_nonvectorized_callable_flattens_and_restores_batch_shape():
+    """Plain 1-D callables receive scalar values from multidimensional batches."""
+
+    # Arrange
+    def scalar_source(x):
+        assert np.ndim(x) == 0
+        return 2.0 * x + 1.0
+
+    func = Function(scalar_source)
+    points = np.arange(6.0).reshape(2, 3)
+
+    # Act
+    values = func.get_value(points)
+
+    # Assert
+    assert values.shape == points.shape
+    assert values == pytest.approx(2.0 * points + 1.0)
+
+
+@pytest.mark.parametrize("source_type", ["callable", "scattered", "regular_grid"])
+def test_get_value_nd_preserves_broadcast_shape(source_type):
+    """N-D callable and sampled Functions restore the broadcast input shape."""
+    # Arrange
+    if source_type == "callable":
+        func = Function(lambda x, y: x + 2.0 * y, inputs=["x", "y"])
+    elif source_type == "scattered":
+        source = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 2.0],
+                [1.0, 0.0, 1.0],
+                [1.0, 1.0, 3.0],
+            ]
+        )
+        func = Function(source, interpolation="linear", extrapolation="constant")
+    else:
+        axes = [np.array([0.0, 1.0]), np.array([0.0, 1.0])]
+        grid_data = np.array([[0.0, 2.0], [1.0, 3.0]])
+        func = Function((axes, grid_data), interpolation="regular_grid")
+
+    x_points = np.array([[0.2], [0.8]])
+    y_points = np.array([[0.1, 0.4, 0.7]])
+    expected = x_points + 2.0 * y_points
+
+    # Act
+    values = func.get_value(x_points, y_points)
+    optimized_values = func.get_value_opt(x_points, y_points)
+
+    # Assert
+    assert values.shape == expected.shape
+    assert optimized_values.shape == expected.shape
+    assert values == pytest.approx(expected)
+    assert optimized_values == pytest.approx(expected)
+
+
+def test_evaluator_exposes_cached_dispatch_closures():
+    """Function construction reuses the evaluator's cached dispatch closures."""
+    # Arrange
+    func = Function([(0.0, 0.0), (1.0, 1.0)], interpolation="linear")
+
+    # Act / Assert
+    assert func._array_evaluate is func._evaluator.expose()
+    assert func._array_evaluate_scalar is func._evaluator.expose_scalar()
+    assert func._array_evaluate_vector is func._evaluator.expose_vector()
+
+
+def test_get_value_opt_does_not_keep_function_alive():
+    """The optimized dispatch closure does not create a Function reference cycle."""
+    # Arrange
+    func = Function([(0.0, 0.0), (1.0, 1.0)], interpolation="linear")
+    function_reference = weakref.ref(func)
+
+    # Act
+    del func
+
+    # Assert
+    assert function_reference() is None
+
+
+def test_vectorized_callable_opt_in_and_arithmetic_propagation():
+    """Callable vectorization is opt-in and propagates through safe arithmetic."""
+    calls = {"count": 0}
+
+    def vectorized_source(x):
+        calls["count"] += 1
+        return np.asarray(x) * 2
+
+    vectorized = Function(vectorized_source, vectorized_callable=True)
+    plain = Function(lambda x: x * 2)
+    points = np.array([1.0, 2.0, 3.0])
+
+    assert np.array_equal(vectorized.get_value(points), np.array([2.0, 4.0, 6.0]))
+    assert calls["count"] == 1
+
+    calls["count"] = 0
+    assert np.array_equal((vectorized + 1).get_value(points), np.array([3.0, 5.0, 7.0]))
+    assert calls["count"] == 1
+
+    calls["count"] = 0
+    assert np.array_equal(
+        (vectorized + plain).get_value(points), np.array([4.0, 8.0, 12.0])
+    )
+    assert calls["count"] == len(points)
+
+    array_func = Function([(1, 10), (2, 20), (3, 30)], interpolation="linear")
+    calls["count"] = 0
+    assert np.array_equal(
+        (vectorized + array_func).get_value(points), np.array([12.0, 24.0, 36.0])
+    )
+    assert calls["count"] == 1
+
+    calls["count"] = 0
+    assert np.array_equal(
+        (vectorized + array_func).get_value(points.tolist()),
+        np.array([12.0, 24.0, 36.0]),
+    )
+    assert calls["count"] == 1
+
+
+def test_get_value_broadcasts_nd_scalar_and_vector_inputs():
+    """ND evaluation should treat any vector argument as a batch."""
+    func = Function(lambda x, y: x + y, inputs=["x", "y"])
+    result = func.get_value(1.0, np.array([2.0, 3.0]))
+
+    assert np.array_equal(result, np.array([3.0, 4.0]))
+
+
+def test_regular_grid_get_value_opt_broadcasts_scalar_and_vector_inputs():
+    """Regular-grid fast evaluation should also broadcast mixed ND inputs."""
+    grid_data = np.array([[0.0, 1.0], [10.0, 11.0]])
+    func = Function.from_grid(
+        grid_data,
+        [np.array([0.0, 1.0]), np.array([0.0, 1.0])],
+        interpolation="Regular_Grid",
+        extrapolation="Natural",
+    )
+
+    # The former name is read as the linear interpolation on the grid
+    assert func.is_regular_grid
+    assert func.get_interpolation_method() == "linear"
+    assert func.get_extrapolation_method() == "natural"
+    assert np.array_equal(
+        func.get_value(1.0, np.array([0.0, 1.0])), np.array([10.0, 11.0])
+    )
+    assert np.array_equal(
+        func.get_value_opt(1.0, np.array([0.0, 1.0])), np.array([10.0, 11.0])
+    )
+
+
+def test_interpolation_and_extrapolation_names_are_normalized():
+    """Supported method names should be case-insensitive without changing behavior."""
+    func = Function(
+        [(0, 0), (1, 1), (2, 2)],
+        interpolation="Linear",
+        extrapolation="Natural",
+    )
+
+    assert func.get_interpolation_method() == "linear"
+    assert func.get_extrapolation_method() == "natural"
+    assert np.isclose(func.get_value(-1), -1.0)
+
+
+def test_1d_array_source_internal_data_is_sorted():
+    """For 1-D array sources, source, domain and image should share sorted order."""
+    func = Function([(2, 4), (0, 0), (1, 1)], interpolation="linear")
+
+    assert np.array_equal(func.source[:, 0], np.array([0.0, 1.0, 2.0]))
+    assert np.array_equal(func._domain[:, 0], np.array([0.0, 1.0, 2.0]))
+    assert np.array_equal(func._image, np.array([0.0, 1.0, 4.0]))
+
+
+def test_nd_callable_negation_does_not_require_eval():
+    """ND callable negation should preserve behavior with a normal closure."""
+    func = Function(lambda x, y: x + 2 * y, inputs=["x", "y"])
+
+    assert (-func).get_value(1.0, 2.0) == -5.0
+
+
+def test_vectorized_constant_extrapolation_integrals():
+    """Constant extrapolation definite integrals should accept vector bounds."""
+    func = Function(
+        [(0, 0), (1, 1)],
+        interpolation="linear",
+        extrapolation="constant",
+    )
+
+    assert np.allclose(func._evaluator.integral(np.array([-2.0, -1.0])), [0.0, 0.0])
+    assert np.allclose(func._evaluator.integral(np.array([1.0, 2.0])), [0.5, 1.5])
 
 
 def test_identity_function():
@@ -271,7 +649,7 @@ clipped_array = np.array([[0, 0, 0], [0, 1, 1], [0.5, 1, 1.5]])
         (source_array, cropped_array),
     ],
 )
-def test_crop_ndarray(array3dsource, array3dcropped):  # pylint: disable=unused-argument
+def test_crop_ndarray(array3dsource, array3dcropped):
     """Tests the functionality of crop method of the Function class.
     The source is initialized as a ndarray before cropping.
     """
@@ -308,8 +686,109 @@ def test_crop_constant():
 
     assert isinstance(func, Function)
     assert isinstance(cropped_func, Function)
-    assert callable(func.source)
-    assert callable(cropped_func.source)
+    assert func._source_type is SourceType.SCALAR
+    assert func._scalar_value == 13.0
+    assert cropped_func._source_type is SourceType.SCALAR
+    assert cropped_func._scalar_value == 13.0
+
+
+@pytest.mark.parametrize(
+    "lower, upper",
+    [
+        (0.0, 3.0),
+        (-1.0, 2.0),
+    ],
+)
+def test_crop_1d_ndarray_values(lower, upper):
+    """Test crop on a 1-D ndarray source removes out-of-range rows and
+    preserves all in-range rows with correct values."""
+    source = np.array([(x, x**2) for x in range(-2, 6)])
+    func = Function(source)
+    cropped = func.crop([(lower, upper)])
+
+    assert isinstance(cropped, Function)
+    assert np.all(cropped.source[:, 0] >= lower)
+    assert np.all(cropped.source[:, 0] <= upper)
+    # Check that all source rows within bounds are present
+    expected = source[(source[:, 0] >= lower) & (source[:, 0] <= upper)]
+    assert np.array_equal(cropped.source, expected)
+
+
+@pytest.mark.parametrize(
+    "x_lim, expected_dim0_bounds",
+    [
+        ([(-1.0, 1.0)], (-1.0, 1.0)),
+        ([(0.0, 2.0)], (0.0, 2.0)),
+    ],
+)
+def test_crop_callable_records_cropped_domain_1d(x_lim, expected_dim0_bounds):
+    """Test that crop on a callable 1-D Function correctly records
+    __cropped_domain__ so that subsequent set_discrete honours the bounds."""
+    func = Function(lambda x: x**2)
+    cropped = func.crop(x_lim)
+
+    assert cropped.__cropped_domain__ is not None
+    recorded = cropped.__cropped_domain__[0]
+    assert recorded == expected_dim0_bounds
+
+
+@pytest.mark.parametrize(
+    "x_lim",
+    [
+        [(-1.0, 1.0), None],  # skip second dim
+        [None, (-2.0, 2.0)],  # skip first dim
+        [(-1.0, 1.0), (-2.0, 2.0)],  # both dims
+    ],
+)
+def test_crop_callable_nd_partial(x_lim):
+    """Test crop with None entries skips the corresponding dimension and
+    only sets __cropped_domain__ for the non-None dims."""
+    func = Function(lambda x1, x2: x1 + x2, inputs=["x1", "x2"])
+    cropped = func.crop(x_lim)
+
+    assert isinstance(cropped, Function)
+    assert callable(cropped.source)
+    domain = cropped.__cropped_domain__
+    for i, lim in enumerate(x_lim):
+        if lim is None:
+            assert domain[i] is None
+        else:
+            assert domain[i] == lim
+
+
+def test_crop_nd_ndarray_removes_out_of_range_rows():
+    """Test crop on a 3-D ndarray source keeps only rows whose inputs are
+    within all specified per-dimension ranges."""
+    rng = np.random.default_rng(42)
+    pts = rng.uniform(-3, 3, (200, 3))
+    zs = pts[:, 0] + pts[:, 1] + pts[:, 2]
+    source = np.column_stack([pts, zs])
+    func = Function(source, inputs=["x", "y", "z"])
+
+    x_lim = [(-1.0, 1.0), (-1.0, 1.0), (-1.0, 1.0)]
+    cropped = func.crop(x_lim)
+
+    assert isinstance(cropped, Function)
+    assert np.all(cropped.source[:, 0] >= -1.0)
+    assert np.all(cropped.source[:, 0] <= 1.0)
+    assert np.all(cropped.source[:, 1] >= -1.0)
+    assert np.all(cropped.source[:, 1] <= 1.0)
+    assert np.all(cropped.source[:, 2] >= -1.0)
+    assert np.all(cropped.source[:, 2] <= 1.0)
+
+
+@pytest.mark.parametrize(
+    "bad_x_lim, exc_type",
+    [
+        ((-1, 1), TypeError),  # not a list
+        ([(0, 1), (0, 1), (0, 1)], ValueError),  # too many dims for 2-D func
+    ],
+)
+def test_crop_invalid_input_raises(bad_x_lim, exc_type):
+    """Test that crop raises the appropriate error for invalid x_lim."""
+    func = Function(lambda x, y: x + y, inputs=["x", "y"])
+    with pytest.raises(exc_type):
+        func.crop(bad_x_lim)
 
 
 @pytest.mark.parametrize(
@@ -318,7 +797,7 @@ def test_crop_constant():
         (source_array, clipped_array),
     ],
 )
-def test_clip_ndarray(array3dsource, array3dclipped):  # pylint: disable=unused-argument
+def test_clip_ndarray(array3dsource, array3dclipped):
     """Tests the functionality of clip method of the Function class.
     The source is initialized as a ndarray before clipping.
     """
@@ -353,8 +832,76 @@ def test_clip_constant():
 
     assert isinstance(func, Function)
     assert isinstance(clipped_func, Function)
-    assert callable(func.source)
-    assert callable(clipped_func.source)
+    assert func._source_type is SourceType.SCALAR
+    assert func._scalar_value == 1.0
+    assert clipped_func._source_type is SourceType.SCALAR
+    assert clipped_func._scalar_value == 1.0
+
+
+@pytest.mark.parametrize(
+    "y_lo, y_hi, x_in, expected_out",
+    [
+        (-4.0, 4.0, 0.0, 0.0),  # inside range, unchanged
+        (-4.0, 4.0, 2.0, 4.0),  # inside range, unchanged
+        (-4.0, 4.0, 3.0, 4.0),  # clamped at upper bound
+        (-4.0, 4.0, -3.0, 4.0),  # clamped at upper bound (x**2)
+        (1.0, 9.0, 0.0, 1.0),  # clamped at lower bound
+        (1.0, 9.0, 4.0, 9.0),  # clamped at upper bound
+    ],
+)
+def test_clip_callable_clamps_output_values(y_lo, y_hi, x_in, expected_out):
+    """Test that clip on a callable Function clamps output values to the
+    specified range rather than removing any domain points."""
+    func = Function(lambda x: x**2, inputs="x", outputs="y")
+    clipped = func.clip([(y_lo, y_hi)])
+
+    assert np.isclose(clipped(x_in), expected_out)
+
+
+@pytest.mark.parametrize(
+    "y_lo, y_hi, n_rows_kept",
+    [
+        (-3.0, 3.0, 5),  # z=-6 and z=6 excluded; remaining 5 rows in range
+        (-10.0, 10.0, 7),  # all rows kept
+        (0.0, 0.1, 1),  # only row with z≈0
+    ],
+)
+def test_clip_ndarray_2d_removes_rows_outside_range(y_lo, y_hi, n_rows_kept):
+    """Test that clip on a 2-D ndarray source removes rows whose output
+    column falls outside the specified y_lim range."""
+    func = Function(source_array, inputs=["x1", "x2"], outputs="y")
+    clipped = func.clip([(y_lo, y_hi)])
+
+    assert isinstance(clipped, Function)
+    assert np.all(clipped.source[:, 2] >= y_lo)
+    assert np.all(clipped.source[:, 2] <= y_hi)
+    assert len(clipped.source) == n_rows_kept
+
+
+def test_clip_constant_clamps_output():
+    """Test that clipping a constant Function clamps its output to y_lim.
+
+    Function(5) stores source as a scalar, so clip clamps the value directly;
+    values are clamped to the specified range rather than raising."""
+    func = Function(5)  # constant 5, stored as SCALAR
+    clipped = func.clip([(10.0, 20.0)])  # 5 < 10, so output should be clamped to 10
+    assert clipped.get_value(0) == 10.0
+    clipped_hi = func.clip([(-1.0, 3.0)])  # 5 > 3, clamped to 3
+    assert clipped_hi.get_value(0) == 3.0
+
+
+@pytest.mark.parametrize(
+    "bad_y_lim, exc_type",
+    [
+        ((-1, 1), TypeError),  # not a list
+        ([(-1, 1), (-1, 1)], ValueError),  # wrong length for single-output func
+    ],
+)
+def test_clip_invalid_input_raises(bad_y_lim, exc_type):
+    """Test that clip raises the appropriate error for invalid y_lim."""
+    func = Function(lambda x: x**2, inputs="x", outputs="y")
+    with pytest.raises(exc_type):
+        func.clip(bad_y_lim)
 
 
 @pytest.mark.parametrize(
@@ -473,6 +1020,13 @@ class TestInterpolationMethods:
         assert linear_func.get_interpolation_method() == "akima"
         assert np.isclose(linear_func.get_value(0), 0.0, atol=1e-6)
 
+    def test_akima_two_point_interpolation(self):
+        """Akima with only two points reduces to linear interpolation and must
+        not raise (regression for a 2-point IndexError during construction)."""
+        func = Function([(0.0, 1.0), (2.0, 5.0)], interpolation="akima")
+        assert np.isclose(func.get_value(1.0), 3.0, atol=1e-6)
+        assert np.isclose(func.get_value(0.5), 2.0, atol=1e-6)
+
     def test_polynomial_interpolation(self, linear_func):
         """Tests polynomial interpolation method"""
         assert isinstance(linear_func.set_interpolation("polynomial"), Function)
@@ -548,12 +1102,21 @@ def test_multivariate_dataset(a, b):
     ]
     func = Function(source=source, inputs=["x", "y"], outputs=["z"])
 
-    # Assert interpolation and extrapolation methods
-    assert func.get_interpolation_method() == "shepard"
+    # The points cover every combination of x and y: they are read as a grid
+    assert func.is_regular_grid
+    assert func.get_interpolation_method() == "linear"
     assert func.get_extrapolation_method() == "natural"
 
     # Assert values
     assert np.isclose(func(a, b), a + b, atol=1e-6)
+
+    # Asking for an interpolation written for scattered points keeps them so
+    scattered = Function(
+        source=source, inputs=["x", "y"], outputs=["z"], interpolation="shepard"
+    )
+    assert not scattered.is_regular_grid
+    assert scattered.get_interpolation_method() == "shepard"
+    assert np.isclose(scattered(a, b), a + b, atol=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -770,6 +1333,159 @@ def test_set_discrete_based_on_2d_model(func_2d_from_csv):
     )
     assert discretized_func.__interpolation__ == func_2d_from_csv.__interpolation__
     assert discretized_func.__extrapolation__ == func_2d_from_csv.__extrapolation__
+
+
+@pytest.mark.parametrize(
+    "interpolation, extrapolation",
+    [
+        ("spline", "constant"),
+        ("linear", "natural"),
+        ("akima", "zero"),
+    ],
+)
+def test_set_discrete_1d_respects_interpolation_extrapolation(
+    interpolation, extrapolation
+):
+    """Test that set_discrete preserves the caller-specified interpolation and
+    extrapolation methods for 1-D functions after discretisation."""
+    func = Function(lambda x: x**2)
+    disc = func.set_discrete(
+        -5,
+        5,
+        50,
+        interpolation=interpolation,
+        extrapolation=extrapolation,
+        mutate_self=False,
+    )
+
+    assert disc.__interpolation__ == interpolation
+    assert disc.__extrapolation__ == extrapolation
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [3, 5, 10],
+)
+def test_set_discrete_nd_shape_and_forced_interp(samples):
+    """Test that set_discrete on an N-D (3-D) function produces a source array
+    with the correct shape (samples^3, 4), interpolated linearly on the grid
+    the samples form, with natural extrapolation."""
+    func = Function(lambda x, y, z: x + y + z, inputs=["x", "y", "z"])
+    disc = func.set_discrete(0, 2, samples, mutate_self=False)
+
+    assert isinstance(disc, Function)
+    assert disc.source.shape == (samples**3, 4)
+    assert disc.is_regular_grid
+    assert disc.__interpolation__ == "linear"
+    assert disc.__extrapolation__ == "natural"
+
+
+def test_set_discrete_nd_scalar_bounds():
+    """Test set_discrete on a 3-D function using scalar bounds, which should
+    be broadcast to all three dimensions."""
+    func = Function(lambda x, y, z: x * y * z, inputs=["x", "y", "z"])
+    disc = func.set_discrete(-1, 1, 5, mutate_self=False)
+
+    assert disc.source.shape == (125, 4)
+    assert np.isclose(disc.source[:, 0].min(), -1.0)
+    assert np.isclose(disc.source[:, 0].max(), 1.0)
+
+
+def test_set_discrete_nd_list_bounds_and_samples():
+    """Test set_discrete on a 3-D function using per-dimension bounds and
+    sample counts."""
+    func = Function(lambda x, y, z: x + y + z, inputs=["x", "y", "z"])
+    lowers = [0.0, 1.0, 2.0]
+    uppers = [1.0, 2.0, 3.0]
+    samples = [3, 4, 5]
+    disc = func.set_discrete(lowers, uppers, samples, mutate_self=False)
+
+    assert disc.source.shape == (3 * 4 * 5, 4)
+    assert np.isclose(disc.source[:, 0].min(), 0.0)
+    assert np.isclose(disc.source[:, 1].min(), 1.0)
+    assert np.isclose(disc.source[:, 2].min(), 2.0)
+
+
+@pytest.mark.parametrize("mutate_self", [True, False])
+def test_set_discrete_nd_mutate_self(mutate_self):
+    """Test that mutate_self=True replaces in-place while mutate_self=False
+    leaves the original callable untouched for N-D functions."""
+    func = Function(lambda x, y, z: x + y + z, inputs=["x", "y", "z"])
+    result = func.set_discrete(0, 1, 3, mutate_self=mutate_self)
+
+    assert isinstance(result, Function)
+    if mutate_self:
+        assert func is result
+        assert isinstance(func.source, np.ndarray)
+    else:
+        assert callable(func.source)
+
+
+def test_set_discrete_based_on_model_nd():
+    """Test that set_discrete_based_on_model works for N-D (3-D) functions,
+    evaluating the target function at all domain points of the model."""
+    pts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], dtype=float)
+    zs_model = pts.sum(axis=1)
+    model = Function(np.column_stack([pts, zs_model]), inputs=["x", "y", "z"])
+
+    target = Function(lambda x, y, z: 2 * (x + y + z), inputs=["x", "y", "z"])
+    disc = target.set_discrete_based_on_model(model, mutate_self=False)
+
+    assert isinstance(disc, Function)
+    assert disc.source.shape == (len(pts), 4)
+    # Values should be 2 * sum of coordinates
+    for i, row in enumerate(pts):
+        expected_z = 2 * row.sum()
+        assert np.isclose(disc.source[i, 3], expected_z, atol=1e-6)
+
+
+def test_set_discrete_based_on_model_keep_self_false(linear_func):
+    """Test that keep_self=False replaces interpolation and extrapolation
+    with those from the model Function."""
+    func = Function([(0, 0), (1, 1), (2, 4), (3, 9), (4, 16)], interpolation="linear")
+    disc = func.set_discrete_based_on_model(
+        linear_func, keep_self=False, mutate_self=False
+    )
+
+    assert disc.__interpolation__ == linear_func.__interpolation__
+    assert disc.__extrapolation__ == linear_func.__extrapolation__
+
+
+def test_set_discrete_based_on_model_keep_self_true(linear_func):
+    """Test that keep_self=True (default) preserves the caller's interpolation
+    and extrapolation after discretisation."""
+    # Use an ndarray-based func with a non-default (linear) interpolation so
+    # the setting is not None and can be verified after discretisation.
+    func = Function([(0, 0), (1, 1), (2, 4), (3, 9), (4, 16)], interpolation="linear")
+    original_interp = func.__interpolation__  # "linear"
+    original_extrap = func.__extrapolation__
+    disc = func.set_discrete_based_on_model(
+        linear_func, keep_self=True, mutate_self=False
+    )
+
+    assert disc.__interpolation__ == original_interp
+    assert disc.__extrapolation__ == original_extrap
+
+
+@pytest.mark.parametrize(
+    "bad_model, exc_type",
+    [
+        (Function(lambda x: x), TypeError),  # callable model
+        # ndarray model with dim=2, but func has dim=1 → mismatch
+        (
+            Function(
+                np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 2.0, 2.0]]),
+                inputs=["x1", "x2"],
+            ),
+            ValueError,
+        ),
+    ],
+)
+def test_set_discrete_based_on_model_invalid_model_raises(bad_model, exc_type):
+    """Test that set_discrete_based_on_model raises for invalid model inputs."""
+    func = Function(lambda x: x**2)
+    with pytest.raises(exc_type):
+        func.set_discrete_based_on_model(bad_model)
 
 
 @pytest.mark.parametrize("other", [1, 0.1, np.int_(1), np.float64(0.1), np.array([1])])
@@ -1308,6 +2024,12 @@ def test_short_time_fft(
             assert np.all(frequencies <= sampling_frequency / 2)
 
 
+def _grid_points(axes, data):
+    """Write data on a grid as a table of points, one row per node."""
+    mesh = np.meshgrid(*axes, indexing="ij")
+    return np.column_stack([m.ravel() for m in mesh] + [np.ravel(data)])
+
+
 @pytest.fixture
 def bilinear_grid_2d():
     """Return a 2-D regular_grid Function for f(x, y) = 2x + 3y.
@@ -1325,10 +2047,7 @@ def bilinear_grid_2d():
     X, Y = np.meshgrid(x_axis, y_axis, indexing="ij")
     data = 2.0 * X + 3.0 * Y
     return Function(
-        ([x_axis, y_axis], data),
-        inputs=["x", "y"],
-        outputs=["z"],
-        interpolation="regular_grid",
+        _grid_points([x_axis, y_axis], data), inputs=["x", "y"], outputs=["z"]
     )
 
 
@@ -1339,7 +2058,8 @@ def test_regular_grid_constructor_sets_metadata(bilinear_grid_2d):
     are all stored correctly after construction via the ``(axes, grid_data)``
     tuple form.
     """
-    assert bilinear_grid_2d.get_interpolation_method() == "regular_grid"
+    assert bilinear_grid_2d.is_regular_grid
+    assert bilinear_grid_2d.get_interpolation_method() == "linear"
     assert bilinear_grid_2d.get_extrapolation_method() == "natural"
     assert bilinear_grid_2d.get_domain_dim() == 2
     assert bilinear_grid_2d.get_inputs() == ["x", "y"]
@@ -1413,11 +2133,11 @@ def test_3d_regular_grid_interpolation(x, y, z, expected):
     X, Y, Z = np.meshgrid(x_axis, y_axis, z_axis, indexing="ij")
     data = X + 2.0 * Y + 3.0 * Z
     func = Function(
-        ([x_axis, y_axis, z_axis], data),
+        _grid_points([x_axis, y_axis, z_axis], data),
         inputs=["x", "y", "z"],
         outputs=["w"],
-        interpolation="regular_grid",
     )
+    assert func.is_regular_grid
 
     result = func(x, y, z)
     result_opt = func.get_value_opt(x, y, z)
@@ -1461,12 +2181,12 @@ def test_regular_grid_extrapolation(extrapolation, x_out, y_out, expected):
     X, Y = np.meshgrid(x_axis, y_axis, indexing="ij")
     data = 2.0 * X + 3.0 * Y
     func = Function(
-        ([x_axis, y_axis], data),
+        _grid_points([x_axis, y_axis], data),
         inputs=["x", "y"],
         outputs=["z"],
-        interpolation="regular_grid",
         extrapolation=extrapolation,
     )
+    assert func.is_regular_grid
 
     result = func(x_out, y_out)
 
@@ -1515,17 +2235,21 @@ def test_regular_grid_sorts_unsorted_axes():
     x_grid, y_grid = np.meshgrid(x_axis, y_axis, indexing="ij")
     data = 2.0 * x_grid + 3.0 * y_grid
 
-    ascending = Function(
-        ([x_axis, y_axis], data), interpolation="regular_grid", extrapolation="natural"
-    )
-    # First axis descending, data reversed along that axis to describe the SAME
-    # surface. It must be normalized to ascending and yield identical values.
-    descending = Function(
-        ([x_axis[::-1], y_axis], data[::-1, :]),
-        interpolation="regular_grid",
-        extrapolation="natural",
-    )
-    assert np.all(np.diff(descending._grid_axes[0]) > 0)
+    # The (axes, values) form is deprecated but must keep working
+    with pytest.warns(DeprecationWarning, match="regular_grid"):
+        ascending = Function(
+            ([x_axis, y_axis], data),
+            interpolation="regular_grid",
+            extrapolation="natural",
+        )
+        # First axis descending, data reversed along that axis to describe the
+        # SAME surface. It must be read in ascending order with the same values.
+        descending = Function(
+            ([x_axis[::-1], y_axis], data[::-1, :]),
+            interpolation="regular_grid",
+            extrapolation="natural",
+        )
+    assert np.all(np.diff(descending._grid.axes[0]) > 0)
     assert np.isclose(descending(1.5, 0.5), ascending(1.5, 0.5))
 
 
@@ -1539,56 +2263,224 @@ def test_regular_grid_repeated_axis_coordinate_raises():
         )
 
 
-def test_from_regular_grid_csv_falls_back_when_too_few_points(tmp_path):
-    """A smooth grid method (e.g. cubic) needs enough points per axis; when the
-    grid is too coarse, from_regular_grid_csv warns and falls back to linear."""
-    filename = tmp_path / "coarse_grid.csv"
-    # 2x2 grid: too few points for cubic (which needs 4 per axis).
-    filename.write_text("mach,alpha,cL\n0,0,0\n0,1,1\n1,0,1\n1,1,2\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="falling back to 'linear'"):
-        func = Function.from_regular_grid_csv(
-            str(filename),
-            ["mach", "alpha"],
-            "cL",
-            extrapolation="constant",
-            interpolation="cubic",
-        )
-    assert func is not None
-    assert getattr(func, "_grid_method", "linear") == "linear"
-
-
-def test_regular_grid_caches_domain_bounds(bilinear_grid_2d):
-    """The N-D hot path caches per-dimension domain bounds at source time."""
-    assert np.allclose(bilinear_grid_2d._domain_min, [0.0, 0.0])
-    assert np.allclose(bilinear_grid_2d._domain_max, [2.0, 2.0])
-
-
 def test_regular_grid_dict_round_trip(bilinear_grid_2d):
     """A regular_grid Function round-trips through to_dict/from_dict, rebuilding
     from the (axes, grid_data) structure rather than the flat scatter source."""
     restored = Function.from_dict(bilinear_grid_2d.to_dict())
 
-    assert restored.get_interpolation_method() == "regular_grid"
+    assert restored.is_regular_grid
     assert restored.get_domain_dim() == 2
     for x, y in [(0.5, 1.5), (1.25, 0.75), (2.0, 2.0)]:
         assert np.isclose(restored(x, y), bilinear_grid_2d(x, y))
 
 
-def test_regular_grid_dict_round_trip_preserves_method(tmp_path):
-    """A non-default grid method (e.g. pchip) survives to_dict/from_dict."""
-    filename = tmp_path / "grid.csv"
-    rows = ["x,y,z"]
-    for x in (0, 1, 2, 3):
-        for y in (0, 1, 2, 3):
-            rows.append(f"{x},{y},{x + 10 * y**2}")
-    filename.write_text("\n".join(rows) + "\n", encoding="utf-8")
-
-    original = Function.from_regular_grid_csv(
-        str(filename), ["x", "y"], "z", extrapolation="constant", interpolation="akima"
+def test_previous_interpolation_holds_each_value_until_the_next_point():
+    """A sampled signal keeps its value until the next sample."""
+    held = Function(
+        [[0.0, 0.0], [1.0, 0.5], [2.0, 0.2]],
+        interpolation="previous",
+        extrapolation="constant",
     )
-    assert original._grid_method == "pchip"
+    assert held.get_interpolation_method() == "previous"
+    assert held(0.5) == 0.0
+    assert held(1.0) == 0.5  # a point holds from its own time on
+    assert held(1.99) == 0.5
+    assert held(2.0) == 0.2
+    assert held(5.0) == 0.2
+    assert held(-1.0) == 0.0
+    assert list(held.get_value([0.5, 1.5])) == [0.0, 0.5]
 
-    restored = Function.from_dict(original.to_dict())
-    assert restored.get_interpolation_method() == "regular_grid"
-    assert getattr(restored, "_grid_method", "linear") == "pchip"
-    assert np.isclose(restored(0.5, 1.5), original(0.5, 1.5))
+
+def test_previous_interpolation_extrapolates_at_the_edge_values():
+    held = Function(
+        [[0.0, 1.0], [1.0, 3.0]], interpolation="previous", extrapolation="natural"
+    )
+    assert held(-2.0) == 1.0
+    assert held(4.0) == 3.0
+
+
+def test_previous_interpolation_is_integrated_and_differentiated_exactly():
+    """The area is that of the steps, and the slope between points is zero."""
+    held = Function([[0.0, 1.0], [1.0, 3.0], [3.0, 5.0]], interpolation="previous")
+    assert held.integral(0, 3) == pytest.approx(1.0 + 2 * 3.0)
+    assert held.integral(0.5, 2.0) == pytest.approx(0.5 * 1.0 + 1.0 * 3.0)
+    assert held.integral(2.0, 0.5) == pytest.approx(-3.5)
+    assert held.integral_function()(3.0) == pytest.approx(7.0)
+    assert held.average_function()(3.0) == pytest.approx(7.0 / 3)
+    assert held.derivative_function(order=2)(0.5) == 0.0
+
+
+def test_2d_linear_interpolation_no_nan_outside_convex_hull():
+    """Test that querying a point inside the bounding box but outside the
+    convex hull does not silently return NaN.
+
+    Regression test for https://github.com/RocketPy-Team/RocketPy/issues/926.
+    The point (0.3, 0.3) lies within the axis-aligned bounding box of the
+    data but outside the convex hull, so LinearNDInterpolator would return
+    NaN without proper hull detection.
+    """
+    data = [
+        [0.0, 0.0, 0.000],
+        [0.0, 0.1, 0.100],
+        [0.0, 0.4, 0.400],
+        [0.3, 0.2, 0.150],
+    ]
+    func = Function(data, interpolation="linear")
+    result = func(0.3, 0.3)
+    linear_nd = LinearNDPolation(np.array(data)[:, :-1], np.array(data)[:, -1])
+
+    assert not np.isnan(result), (
+        "f(0.3, 0.3) returned NaN. Point is outside the convex hull and "
+        "should be routed to extrapolation, not silently return NaN."
+    )
+    assert linear_nd.extrapolation_mask(np.array([[0.3, 0.3]])).item()
+
+
+def test_3d_linear_interpolation_no_nan_outside_convex_hull():
+    """Extend the convex-hull regression (issue #926) to three dimensions.
+
+    The fix in PR #969 targets N-dimensional linear interpolation, so a point
+    inside the axis-aligned bounding box but outside the convex hull must not
+    silently return NaN for 3D data either.
+    """
+    # Tetrahedron-like point cloud in the [0, 1]^3 bounding box.
+    data = [
+        [0.0, 0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.2, 0.2, 0.2, 0.6],
+    ]
+    func = Function(data, interpolation="linear")
+    # (0.9, 0.9, 0.9) is inside the bounding box but far outside the hull
+    # (its coordinates sum to 2.7, well beyond the x + y + z <= 1 face).
+    result = func(0.9, 0.9, 0.9)
+
+    assert not np.isnan(result), (
+        "f(0.9, 0.9, 0.9) returned NaN. Point is outside the 3D convex hull "
+        "and should be routed to extrapolation, not silently return NaN."
+    )
+
+
+def _doubling_function():
+    """Function f(x) = 2x on the domain [0, 10]."""
+    return Function(np.column_stack([np.linspace(0, 10, 11), np.linspace(0, 20, 11)]))
+
+
+@pytest.mark.parametrize("offset", [-1e-16, -1e-10, -9e-9])
+def test_compose_clips_values_within_domain_tolerance(offset):
+    """Inner values a roundoff below the domain are clipped, not rejected."""
+    times = np.linspace(0.0, 5.0, 6)
+    inner = Function(np.column_stack([times, np.full_like(times, offset)]))
+
+    composed = _doubling_function().compose(inner)
+
+    assert float(composed(2.0)) == pytest.approx(0.0, abs=1e-9)
+    # Clipped to the domain edge, so the result is not extrapolated below 0
+    assert float(composed(2.0)) >= 0.0
+
+
+def test_compose_clips_values_above_domain_within_tolerance():
+    times = np.linspace(0.0, 5.0, 6)
+    inner = Function(np.column_stack([times, np.full_like(times, 10.0 + 1e-10)]))
+
+    composed = _doubling_function().compose(inner)
+
+    assert float(composed(2.0)) == pytest.approx(20.0)
+    assert float(composed(2.0)) <= 20.0
+
+
+def test_compose_tolerance_is_relative_to_domain_size():
+    """The same absolute overshoot is accepted on a large domain only."""
+    overshoot = 1e-7
+    times = np.linspace(0.0, 5.0, 6)
+    inner = Function(np.column_stack([times, np.full_like(times, -overshoot)]))
+
+    wide_domain = np.linspace(0.0, 1e3, 11)
+    wide = Function(np.column_stack([wide_domain, 2 * wide_domain]))
+    narrow_domain = np.linspace(0.0, 1.0, 11)
+    narrow = Function(np.column_stack([narrow_domain, 2 * narrow_domain]))
+
+    assert float(wide.compose(inner)(2.0)) == pytest.approx(0.0, abs=1e-9)
+    with pytest.raises(ValueError, match="must be within the domain"):
+        narrow.compose(inner)
+
+
+def test_compose_tol_widens_accepted_overshoot():
+    times = np.linspace(0.0, 5.0, 6)
+    inner = Function(np.column_stack([times, np.full_like(times, -1e-6)]))
+    outer = _doubling_function()
+
+    with pytest.raises(ValueError, match="must be within the domain"):
+        outer.compose(inner)
+    assert float(outer.compose(inner, tol=1e-6)(2.0)) == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.parametrize("bad_value", [-1e-6, 10.0 + 1e-6])
+def test_compose_raises_beyond_domain_tolerance(bad_value):
+    times = np.linspace(0.0, 5.0, 6)
+    inner = Function(np.column_stack([times, np.full_like(times, bad_value)]))
+
+    with pytest.raises(ValueError, match="must be within the domain"):
+        _doubling_function().compose(inner)
+
+
+def test_compose_extrapolate_true_does_not_clip():
+    times = np.linspace(0.0, 5.0, 6)
+    inner = Function(np.column_stack([times, np.full_like(times, -1.0)]))
+    outer = _doubling_function()
+    outer.set_extrapolation("natural")
+
+    composed = outer.compose(inner, extrapolate=True)
+
+    assert float(composed(2.0)) == pytest.approx(-2.0)
+
+
+@pytest.mark.parametrize(
+    "outer_is_array, inner_is_array",
+    [(True, False), (False, True), (False, False)],
+    ids=["array-callable", "callable-array", "callable-callable"],
+)
+def test_compose_with_callable_source(outer_is_array, inner_is_array):
+    doubling = np.column_stack([np.linspace(0, 10, 11), np.linspace(0, 20, 11)])
+    outer = Function(doubling) if outer_is_array else Function(lambda v: v * 2.0)
+
+    shift = np.column_stack([np.linspace(0, 5, 6), np.linspace(1, 6, 6)])
+    inner = Function(shift) if inner_is_array else Function(lambda t: t + 1.0)
+
+    # outer(inner(3)) == (3 + 1) * 2
+    assert float(outer.compose(inner)(3.0)) == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize(
+    "interpolation, value_at_jump", [("linear", 1), ("previous", 5)]
+)
+def test_repeated_input_of_a_table_is_a_jump(interpolation, value_at_jump):
+    """A table that gives the same input twice jumps there, from the first
+    value given to the second, and stays finite everywhere. Exactly at the
+    jump, "linear" gives the first value and "previous" the second."""
+    func = Function([[0, 1], [1, 1], [1, 5], [2, 5]], "x", "y", interpolation)
+
+    assert func(0.999) == pytest.approx(1)
+    assert func(1) == pytest.approx(value_at_jump)
+    assert func(1.001) == pytest.approx(5)
+    assert np.isfinite(func(np.linspace(0, 2, 201))).all()
+
+
+@pytest.mark.parametrize(
+    "points, start, value_at_start",
+    [
+        ([[0, 0], [0, 2], [1, 4]], 0, 0),
+        ([[0, 0], [1, 4], [1, 6]], 1, 4),
+    ],
+    ids=["repeated first input", "repeated last input"],
+)
+def test_linear_table_is_finite_at_a_repeated_edge_input(points, start, value_at_start):
+    """A jump at the first or at the last input of a linear table gives a
+    number there, and a finite integral, instead of a division by zero."""
+    func = Function(points, "x", "y", "linear", "constant")
+
+    assert func(start) == pytest.approx(value_at_start)
+    # No division by the zero width of the jump either
+    with np.errstate(divide="raise", invalid="raise"):
+        assert func.integral(0, 1) == pytest.approx(3 if start == 0 else 2)

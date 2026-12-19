@@ -13,7 +13,6 @@ import pytest
 
 from rocketpy import (
     AirBrakes,
-    ControllableGenericSurface,
     EllipticalFin,
     EllipticalFins,
     FreeFormFin,
@@ -42,10 +41,11 @@ def _make_surfaces():
             reference_length=length,
             coefficients={"cN_alpha": 2.0},
         ),
-        "ControllableGenericSurface": ControllableGenericSurface(
+        "GenericSurfaceWithControls": GenericSurface(
             reference_area=area,
             reference_length=length,
             coefficients={"cL": lambda a, b, m, re, p, q, r, d: 1.0},
+            controls=("deflection",),
         ),
         "AirBrakes": AirBrakes(
             drag_coefficient_curve=lambda deployment, mach: 0.5,
@@ -142,7 +142,7 @@ def test_center_of_pressure_accessors(name):
     """Every surface exposes the pitch and yaw center-of-pressure accessors used
     by the rocket's aerodynamic-center computation."""
     surface = SURFACES[name]
-    for attr in ("center_of_pressure_z", "center_of_pressure_z_yaw"):
+    for attr in ("aerodynamic_center", "aerodynamic_center_yaw"):
         accessor = getattr(surface, attr, None)
         assert accessor is not None, f"{name} is missing {attr}"
         assert np.isfinite(accessor.get_value_opt(0.5))
@@ -154,8 +154,6 @@ _ARGS = (0.15, 0.08, 0.5, 1e6, 0.0, 0.0, 0.0)
 def test_body_input_is_recovered_by_body_accessors():
     """Coefficients supplied in the body frame are recovered by the body-frame
     accessors (they round-trip through the canonical wind-frame storage)."""
-    from rocketpy import GenericSurface
-
     surface = GenericSurface(
         reference_area=0.01,
         reference_length=0.1,
@@ -174,8 +172,6 @@ def test_body_input_is_recovered_by_body_accessors():
 def test_wind_and_body_input_agree_at_zero_angle():
     """cL == cN, cD == cA and cQ == cY at zero angle of attack and sideslip,
     regardless of the frame the coefficients were supplied in."""
-    from rocketpy import GenericSurface
-
     wind = GenericSurface(
         reference_area=0.01,
         reference_length=0.1,
@@ -196,8 +192,6 @@ def test_wind_and_body_input_agree_at_zero_angle():
 def test_mixed_frame_input_raises():
     """Supplying both wind and body force coefficients without declaring the
     frame is rejected."""
-    from rocketpy import GenericSurface
-
     with pytest.raises(ValueError, match="[Mm]ixed"):
         GenericSurface(
             reference_area=0.01,

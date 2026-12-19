@@ -1,7 +1,11 @@
+import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pytest
+
+from rocketpy import GenericSurface
 
 
 @patch("matplotlib.pyplot.show")
@@ -47,7 +51,7 @@ def test_airfoil(
 @patch("matplotlib.pyplot.show")
 def test_air_brakes_clamp_on(mock_show, calisto_air_brakes_clamp_on):  # pylint: disable=unused-argument
     """Test the air brakes class with clamp on configuration. This test checks
-    the basic attributes and the deployment_level setter. It also checks the
+    the basic attributes and the initial_deployment_level setter. It also checks the
     all_info method.
 
     Parameters
@@ -66,14 +70,14 @@ def test_air_brakes_clamp_on(mock_show, calisto_air_brakes_clamp_on):  # pylint:
         air_brakes_clamp_on.reference_area
         == calisto_air_brakes_clamp_on.radius**2 * np.pi
     )
-    air_brakes_clamp_on.deployment_level = 0.5
-    assert air_brakes_clamp_on.deployment_level == 0.5
-    air_brakes_clamp_on.deployment_level = 1.5
-    assert air_brakes_clamp_on.deployment_level == 1
-    air_brakes_clamp_on.deployment_level = -1
-    assert air_brakes_clamp_on.deployment_level == 0
-    air_brakes_clamp_on.deployment_level = 0
-    assert air_brakes_clamp_on.deployment_level == 0
+    air_brakes_clamp_on.initial_deployment_level = 0.5
+    assert air_brakes_clamp_on.initial_deployment_level == 0.5
+    air_brakes_clamp_on.initial_deployment_level = 1.5
+    assert air_brakes_clamp_on.initial_deployment_level == 1
+    air_brakes_clamp_on.initial_deployment_level = -1
+    assert air_brakes_clamp_on.initial_deployment_level == 0
+    air_brakes_clamp_on.initial_deployment_level = 0
+    assert air_brakes_clamp_on.initial_deployment_level == 0
 
     assert air_brakes_clamp_on.all_info() is None
 
@@ -83,7 +87,7 @@ def test_air_brakes_clamp_off(  # pylint: disable=unused-argument
     mock_show, calisto_air_brakes_clamp_off
 ):
     """Test the air brakes class with clamp off configuration. This test checks
-    the basic attributes and the deployment_level setter. It also checks the
+    the basic attributes and the initial_deployment_level setter. It also checks the
     all_info method.
 
     Parameters
@@ -103,14 +107,14 @@ def test_air_brakes_clamp_off(  # pylint: disable=unused-argument
         == calisto_air_brakes_clamp_off.radius**2 * np.pi
     )
 
-    air_brakes_clamp_off.deployment_level = 0.5
-    assert air_brakes_clamp_off.deployment_level == 0.5
-    air_brakes_clamp_off.deployment_level = 1.5
-    assert air_brakes_clamp_off.deployment_level == 1.5
-    air_brakes_clamp_off.deployment_level = -1
-    assert air_brakes_clamp_off.deployment_level == -1
-    air_brakes_clamp_off.deployment_level = 0
-    assert air_brakes_clamp_off.deployment_level == 0
+    air_brakes_clamp_off.initial_deployment_level = 0.5
+    assert air_brakes_clamp_off.initial_deployment_level == 0.5
+    air_brakes_clamp_off.initial_deployment_level = 1.5
+    assert air_brakes_clamp_off.initial_deployment_level == 1.5
+    air_brakes_clamp_off.initial_deployment_level = -1
+    assert air_brakes_clamp_off.initial_deployment_level == -1
+    air_brakes_clamp_off.initial_deployment_level = 0
+    assert air_brakes_clamp_off.initial_deployment_level == 0
 
     assert air_brakes_clamp_off.all_info() is None
 
@@ -169,3 +173,48 @@ def test_calisto_free_form_fins_equivalence(
         trapezoidal_value = getattr(calisto_trapezoidal_fins, attribute)
 
     assert abs(free_form_value - trapezoidal_value) < tolerance
+
+
+def _draw_and_list(rocket, tmp_path, **kwargs):
+    """Draw ``rocket`` to ``rocket.png`` in a new folder and return the names
+    of the files written."""
+    folder = Path(tempfile.mkdtemp(dir=tmp_path))
+    rocket.draw(filename=str(folder / "rocket.png"), **kwargs)
+    return sorted(path.name for path in folder.iterdir())
+
+
+def test_draw_follows_the_plane_asked_for(calisto_robust, tmp_path):
+    """Both planes are drawn only for a rocket that differs between them, and
+    only when no plane is asked for. A plane can be named by its axes or by
+    the motion it holds."""
+    rocket = calisto_robust
+    assert rocket.is_axisymmetric
+    assert _draw_and_list(rocket, tmp_path) == ["rocket.png"]
+    assert _draw_and_list(rocket, tmp_path, plane="yz") == ["rocket.png"]
+
+    canards = GenericSurface(
+        rocket.area, 2 * rocket.radius, {"cN": lambda alpha: 3.0 * alpha, "cY": 0}
+    )
+    rocket.add_surfaces(canards, 0.8)
+    assert not rocket.is_axisymmetric
+    assert _draw_and_list(rocket, tmp_path) == ["rocket_xz.png", "rocket_yz.png"]
+    for plane in ("xz", "yz", "pitch", "yaw"):
+        assert _draw_and_list(rocket, tmp_path, plane=plane) == ["rocket.png"]
+
+    with pytest.raises(ValueError, match="The plane must be"):
+        rocket.draw(plane="xy")
+
+
+def test_draw_reads_pitch_as_yz_and_yaw_as_xz(calisto_robust):
+    """The angle of attack is measured in the yz plane and the sideslip in the
+    xz plane."""
+    drawn = []
+    plots = calisto_robust.plots
+    with patch.object(
+        plots, "_draw_on_plane", lambda ax, vis_args, plane: drawn.append(plane)
+    ):
+        with patch("matplotlib.pyplot.show"):
+            for plane in ("pitch", "yaw", "yz", "xz", None):
+                calisto_robust.draw(plane=plane)
+
+    assert drawn == ["yz", "xz", "yz", "xz", "xz"]
