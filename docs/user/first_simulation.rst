@@ -310,6 +310,12 @@ We can then see if the rocket is stable by plotting the static margin:
     If it is unreasonably **high**, your rocket is **super stable** and the
     simulation will most likely **fail**.
 
+.. seealso::
+
+    For a full treatment of static margin, stability margin and dynamic
+    stability, including what these numbers mean, what values to aim for, and
+    how they play out over a real flight, see :ref:`aero_cp_stability`.
+
 
 To guarantee that the rocket is stable, the positions of all added components
 must be correct. The ``Rocket`` class can help you with the ``draw`` method:
@@ -571,15 +577,26 @@ following method:
     test_flight.plots.fluid_mechanics_data()
 
 
-Stability Margin and Frequency Response
+Stability Margin and Dynamic Stability
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The Stability margin can be checked along with the frequency response of the
-rocket:
+The stability margin over the flight:
 
 .. jupyter-execute::
 
-    test_flight.plots.stability_and_control_data()
+    test_flight.plots.stability_margin_data()
+
+The dynamic-stability quantities (natural frequency and damping ratio):
+
+.. jupyter-execute::
+
+    test_flight.plots.dynamic_stability_data()
+
+And the four of them together, next to the angles of attack they are read at:
+
+.. jupyter-execute::
+
+    test_flight.plots.stability_summary()
 
 
 Visualizing the Trajectory in Google Earth
@@ -631,6 +648,10 @@ of ``[[time, speed], ...]``:
     simulation. To see all the attributes of the ``Flight`` object, see
     :class:`rocketpy.Flight`. These attributes are usually instances of the
     :class:`rocketpy.Function` class, see the :ref:`Function Class Usage <functionusage>` for more information.
+
+    The same results are in ``test_flight.solution`` as the numbers the
+    simulation stored at each time step: ``test_flight.solution.vz``,
+    ``test_flight.solution.at(t)``. See :ref:`flight_solution`.
 
 Exporting Flight Data
 ---------------------
@@ -686,8 +707,9 @@ This exports the same data at a sampling rate of 1 second. The flight data is
 interpolated to match the new sampling rate.
 
 Finally, ``test_flight.exports.data`` also provides a convenient way to
-export the entire flight solution (see :meth:`rocketpy.Flight.solution_array`)
-by not passing any attribute names:
+export the states of the whole flight (the table in
+``test_flight.solution.canonical_array``, see :ref:`flight_solution`) by not
+passing any attribute names:
 
 .. jupyter-execute::
 

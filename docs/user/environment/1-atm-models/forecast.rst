@@ -211,6 +211,8 @@ SpacePort America coordinates used above will be reused here.
 
 .. code-block:: python
 
+.. code-block:: python
+
     env_hrrr = Environment(
         date=tomorrow,
         latitude=32.988528,

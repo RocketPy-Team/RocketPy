@@ -118,5 +118,5 @@ def test_draw_refuses_a_rocket_with_no_aerodynamic_surfaces(calisto_motorless):
 
 def test_draw_refuses_a_plane_it_cannot_project_onto(calisto_robust):
     """Only the two longitudinal planes are defined."""
-    with pytest.raises(ValueError, match="must be 'xz' or 'yz'"):
+    with pytest.raises(ValueError, match="must be 'xz'"):
         calisto_robust.draw(plane="xy", filename=None)

@@ -159,11 +159,13 @@ def test_udot_rail2_window_starts_and_ends_at_the_button_exits(
     assert flight.tip_off_duration == pytest.approx(
         flight.tip_off_end_time - flight.out_of_rail_time
     )
+    # The exits are found in time to about 4e-9 s (the root finder's relative
+    # tolerance of 1e-8), which at rail-exit speed is about 1e-7 m
     assert _distance_travelled(flight, flight.out_of_rail_state) == pytest.approx(
-        flight.effective_1rl, rel=1e-9
+        flight.effective_1rl, abs=1e-6
     )
     assert _distance_travelled(flight, flight.tip_off_end_state) == pytest.approx(
-        flight.effective_2rl, rel=1e-9
+        flight.effective_2rl, abs=1e-6
     )
 
 
