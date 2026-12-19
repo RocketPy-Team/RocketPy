@@ -272,6 +272,9 @@ class _FlightPrints:
             name = parachute.name.title()
             print(f"Parachute: {name}")
             print(f"\tEjection time: {trigger_time:.3f} s")
+            if open_time > self.flight.t_final:
+                print("\tNot inflated: the flight ended first.")
+                continue
             print(f"\tInflation time: {open_time:.3f} s")
             print(f"\tFreestream speed at inflation: {speed:.3f} m/s")
             print(

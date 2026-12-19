@@ -19,7 +19,7 @@ from rocketpy.mathutils._calc._fitting import (
     fit_polynomial,
     fit_spline,
     precompute_cubic_cumulative_integrals,
-    precompute_linear_deriv_integral,
+    precompute_linear_cumulative_integral,
 )
 from rocketpy.mathutils._calc.polation_base import PolationBase
 
@@ -131,11 +131,9 @@ class Linear1DPolation(PolationBase):
         return self._slopes[i]
 
     def _ensure_integral_cache(self):
-        """Populate linear slopes and cumulative integrals on
-        first integral use.
-        """
+        """Populate the cumulative integrals on first integral use."""
         if self._cum_int is None:
-            _, self._cum_int = precompute_linear_deriv_integral(self._x, self._y)
+            self._cum_int = precompute_linear_cumulative_integral(self._x, self._y)
 
     def evaluate(
         self, x: float | NDArray[np.float64], _is_iterable: bool | None = None

@@ -489,6 +489,31 @@ def test_an_event_that_fires_once_is_not_turned_on_again(sampling_rate):
     assert ran == [10.0, 13.0, 10.0]
 
 
+def test_an_event_that_fired_once_leaves_the_schedule():
+    """An event that fires only once is not checked again after it fired, even
+    with an ``enable_on``, so the solver no longer stops at its sampling
+    times. A command can still turn it on."""
+    event = Event(
+        lambda context: None,
+        sampling_rate=1,
+        time_overshootable=False,
+        enabled=False,
+        enable_on=10.0,
+        trigger_only_once=True,
+        name="Once",
+    )
+    flight, phase, _ = _flight_in_a_step()
+    flight.events = flight._events_by_priority = [event]
+    assert split_events(flight) == ([], [], [event])
+
+    flight.t = 10.0
+    call_events(flight, [event], phase, 0, 10.0, flight.y_sol)
+    assert split_events(flight) == ([], [], [])
+
+    event._enabled = True
+    assert split_events(flight) == ([], [], [event])
+
+
 def test_call_returns_false_when_enable_gate_is_absent_or_raises():
     """A disabled event should stay disabled when no enable gate exists, and
     gate exceptions should be handled without crashing."""
@@ -1937,6 +1962,48 @@ def test_a_phase_that_would_begin_past_the_maximum_time_is_not_flown():
         )
 
     assert _schedule(flight, phase) == before
+
+
+def test_a_parachute_triggered_before_the_flight_ends_is_noted():
+    """A parachute that would open after the flight ended is not flown, but it
+    was triggered during the flight, so the flight lists it."""
+    flight, phase, _ = _flight_in_a_step()
+
+    def deploy_too_late(commands, _flight):
+        commands.start_flight_phase("descent", lag=99)
+        commands.new_dynamics_kwargs["parachute"] = "Drogue"
+
+    with pytest.warns(UserWarning, match="'descent' would begin at .* not flown"):
+        _apply(flight, phase, 2.0, deploy_too_late)
+
+    assert flight.parachute_events == [[2.0, "Drogue"]]
+
+
+def test_a_parachute_triggered_once_the_flight_ended_is_not_noted():
+    """An event of the moment the flight ends runs after it ended. A parachute
+    triggered there was not triggered during the flight."""
+    flight, phase, _ = _flight_in_a_step()
+    _apply(flight, phase, 2.0, _end_the_flight)
+
+    with pytest.warns(UserWarning, match="'descent' would begin at .* not flown"):
+        _apply(flight, phase, 2.0, _deploy_a_parachute)
+
+    assert flight.parachute_events == []
+
+
+def test_a_phase_keeps_the_equations_of_the_one_started_at_the_same_moment():
+    """An event starts a phase, which ends the one being flown. A later event
+    of the same moment that starts a phase with no equations of its own keeps
+    those of the phase just started, not those of the phase that ended."""
+    flight, phase, _ = _flight_in_a_step()
+    phase.dynamics = "ended"
+    _apply(flight, phase, 2.0, _start_a_phase)
+    flight.flight_phases[1].dynamics = "started"
+
+    _apply(flight, phase, 2.0, lambda commands, _: commands.start_flight_phase("next"))
+
+    started = [(kept.name, kept.dynamics) for kept in flight.flight_phases[1:-1]]
+    assert started == [("new_phase", "started"), ("next", "started")]
 
 
 def test_an_event_inside_the_step_cuts_it_and_ends_the_phase():

@@ -423,7 +423,12 @@ class AeroCoefficient:
         image = getattr(self.function, "_image", None)
         if self._constant is not None or domain is None or image is None:
             return
-        if domain.shape[1] > 1 and len(np.unique(domain, axis=0)) != len(domain):
+        # A table of one input may give an input twice, as a jump, but only
+        # these two interpolations can follow a jump
+        jump_allowed = domain.shape[1] == 1 and (
+            self.function.get_interpolation_method() in ("linear", "previous")
+        )
+        if not jump_allowed and len(np.unique(domain, axis=0)) != len(domain):
             raise ValueError(
                 f"The table of {self.name} lists the same input values more "
                 "than once. Each point must appear a single time."

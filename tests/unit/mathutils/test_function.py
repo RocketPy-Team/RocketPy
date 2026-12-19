@@ -2481,4 +2481,6 @@ def test_linear_table_is_finite_at_a_repeated_edge_input(points, start, value_at
     func = Function(points, "x", "y", "linear", "constant")
 
     assert func(start) == pytest.approx(value_at_start)
-    assert func.integral(0, 1) == pytest.approx(3 if start == 0 else 2)
+    # No division by the zero width of the jump either
+    with np.errstate(divide="raise", invalid="raise"):
+        assert func.integral(0, 1) == pytest.approx(3 if start == 0 else 2)

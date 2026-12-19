@@ -1220,6 +1220,22 @@ def test_bad_inputs_are_rejected_at_construction(kwargs, error, match):
         GenericSurface(*_area_length(), **kwargs)
 
 
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_a_repeated_input_is_a_jump_only_in_a_linear_table():
+    """A table of one input that gives an input twice jumps there. Linear
+    interpolation follows the jump. A smooth interpolation cannot, so the
+    table is refused."""
+    rows = [[0, 0.3], [1, 0.4], [1, 0.5], [2, 0.6], [3, 0.7]]
+    surface = GenericSurface(*_area_length(), {"cN": (rows, ["mach"])})
+    assert surface.cN(0, 0, 1.5, 0, 0, 0, 0) == pytest.approx(0.55)
+
+    for interpolation in ("akima", "pchip"):
+        with pytest.raises(ValueError, match="same input"):
+            GenericSurface(
+                *_area_length(), {"cN": (rows, ["mach"])}, interpolation=interpolation
+            )
+
+
 def test_duplicate_csv_variable_is_rejected(tmp_path):
     path = tmp_path / "dup.csv"
     path.write_text("alpha,alpha,cN\n0,0,0\n0.1,0.1,0.2\n0.2,0.2,0.4\n")
