@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy import optimize
 
-from rocketpy import Components, Environment, Flight, Function, Rocket
+from rocketpy import Components, Environment, Flight, Function, GenericMotor, Rocket
 from rocketpy.simulation import FlightDataExporter
 
 plt.rcParams.update({"figure.max_open_warning": 0})
@@ -142,6 +142,44 @@ def test_handle_impact_event_uses_single_valid_root():
     flight.flight_phases.add_phase.assert_called_once_with(10.5)
     phase.time_nodes.flush_after.assert_called_once_with(2)
     phase.time_nodes.add_node.assert_called_once_with(10.5, [], [], [])
+
+
+def test_power_on_drag_does_not_apply_before_motor_ignition():
+    def get_vertical_velocity(power_on_drag):
+        rocket = Rocket(
+            radius=0.0635,
+            mass=10,
+            inertia=(1, 1, 1),
+            power_off_drag=0.5,
+            power_on_drag=power_on_drag,
+            center_of_mass_without_motor=0,
+        )
+        motor = GenericMotor(
+            thrust_source=0,
+            burn_time=(2.0, 3.0),
+            chamber_radius=0.05,
+            chamber_height=0.1,
+            chamber_position=0,
+            propellant_initial_mass=1,
+            nozzle_radius=0.05,
+            dry_mass=1,
+            dry_inertia=(0.1, 0.1, 0.1),
+        )
+        rocket.add_motor(motor, position=0)
+
+        flight = Flight(
+            rocket=rocket,
+            environment=Environment(),
+            rail_length=1,
+            initial_solution=[0, 0, 0, 1000, 0, 0, 150, 1, 0, 0, 0, 0, 0, 0],
+            max_time=1.5,
+            equations_of_motion="solid_propulsion",
+        )
+        return flight.vz(1.5)
+
+    assert get_vertical_velocity(0.5) == pytest.approx(
+        get_vertical_velocity(5.0), rel=1e-6
+    )
 
 
 def test_get_solution_at_time(flight_calisto):
