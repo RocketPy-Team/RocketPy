@@ -335,8 +335,16 @@ Body Tubes
 ==========
 
 A body tube is a section of the rocket's body with a constant diameter. It is
-optional: a rocket described by its nose cone, fins and tail flies as it
-always has in RocketPy. Adding a body tube adds the **body lift**.
+optional.
+
+Without a body tube, the normal force of the rocket comes from its nose cone,
+fins and tail alone, computed with the Barrowman method. The cylindrical part
+of the body produces no normal force, and only enters the simulation through
+the rocket's drag curves.
+
+With a body tube, RocketPy also computes the **body lift**: the force of the
+air that crosses the body sideways when the rocket flies at an angle of
+attack. See :ref:`body_lift` below.
 
 Parameters:
 
@@ -354,37 +362,22 @@ Parameters:
        top_radius=0.0635, bottom_radius=0.0435, length=0.060, position=-1.194656
    )
 
+The tube should start where the part ahead of it ends and end where the next
+one starts. RocketPy warns when the nose cones, body tubes and tails of a
+rocket overlap or leave a gap of more than 5 mm, since the body lift counts an
+overlap twice and a gap not at all.
+
+.. _body_lift:
+
 Body lift
 ---------
 
 When the rocket flies at an angle of attack, part of the airflow crosses the
-body sideways, and the body resists it as a cylinder resists a flow across
-it. This force is perpendicular to the rocket's axis, like the force of the
-fins. The Barrowman method, used for the nose cone, the fins and the tail,
-leaves it out, because it grows with the square of the angle and is negligible
-at small angles.
-
-For a body part with a side-view area :math:`A_p`, at an angle of attack
-:math:`\alpha`, the normal force coefficient of the body lift is
-
-.. math::
-
-   C_N = \eta \, C_{dn} \, \frac{A_p}{A_{ref}} \, \sin^2 \alpha
-
-and it acts at the centroid of the side-view area. Here :math:`A_{ref}` is the
-rocket's reference area, :math:`C_{dn}` is the drag coefficient of a long
-cylinder in a flow across it, and :math:`\eta` corrects it for the finite
-length of the body:
-
-- :math:`C_{dn}` is 1.2 at low speed. It depends on the Reynolds and Mach
-  numbers of the flow across the body: it drops to about 0.3 when that
-  Reynolds number passes about :math:`2 \times 10^5` and rises to about 2
-  when that Mach number is near 1. Most rockets stay at 1.2, since the flow
-  across the body is much slower than the rocket.
-- :math:`\eta` goes from 0.53 for a body one diameter long to 0.82 for a
-  body 40 diameters long, and to 1 above Mach 1.1. The length used is the one
-  of the whole body: from the front of the first nose cone, tube or tail to
-  the back of the last one.
+body sideways, and the body resists it as a cylinder placed across the wind
+does. This force is perpendicular to the rocket's axis, like the force of the
+fins, and acts near the middle of the body. The Barrowman method, used for the
+nose cone, the fins and the tail, leaves it out, because it grows with the
+square of the angle and is negligible at small angles.
 
 Once the rocket has a body tube, the body lift acts on the tube and on the
 rocket's nose cones and tails. Because RocketPy needs the tube to know how long
@@ -408,27 +401,13 @@ What changes in the simulation
 - **Flights that leave the rail slowly in a strong wind change the most**,
   since that is when the angle of attack is large.
 
-.. note::
-
-   :meth:`rocketpy.Rocket.center_of_pressure`,
-   :meth:`rocketpy.Rocket.neutral_point` and the rocket's stability margins
-   take no Reynolds number, so they use :math:`C_{dn} = 1.2`. The flight
-   simulation uses the Reynolds number of each instant.
-
-The method is the one of Allen and Perkins, with the coefficients of
-Jorgensen:
-
-- Allen, H. J., and Perkins, E. W., "A Study of Effects of Viscosity on Flow
-  over Slender Inclined Bodies of Revolution", NACA Report 1048, 1951.
-- Jorgensen, L. H., "Prediction of Static Aerodynamic Characteristics for
-  Space-Shuttle-Like and Other Bodies at Angles of Attack from 0° to 180°",
-  NASA TN D-6996, 1973.
-- Galejs, R., "Wind Instability: What Barrowman Left Out", 1999.
-
 .. seealso::
 
    For the class API, see :class:`rocketpy.BodyTube` and
    :meth:`rocketpy.Rocket.add_body_tube`.
+
+   For the equations, the coefficients and the limits of the model, see
+   :doc:`Body Lift </technical/aerodynamics/body_lift>`.
 
 Generic Surfaces
 ================
@@ -488,6 +467,9 @@ deeper understanding of the underlying math:
   Geometric parameters and center of pressure for elliptical fins.
 - :doc:`Roll Equations </technical/aerodynamics/roll_equations>`:
   Roll moment and damping equations for high-powered rockets.
+- :doc:`Body Lift </technical/aerodynamics/body_lift>`:
+  Equations, coefficients and limits of the body lift of a rocket with a
+  body tube.
 
 For coordinate system conventions:
 

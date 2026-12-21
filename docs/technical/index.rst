@@ -16,6 +16,7 @@ in their code.
    Elliptical Fins <aerodynamics/elliptical_fins.rst>
    Individual Fin <aerodynamics/individual_fins.rst>
    Tube Fins <aerodynamics/tube_fins.rst>
+   Body Lift <aerodynamics/body_lift.rst>
    Roll Moment <aerodynamics/roll_equations.rst>
    Sensitivity Analysis <sensitivity.rst>
    References <references.rst>
