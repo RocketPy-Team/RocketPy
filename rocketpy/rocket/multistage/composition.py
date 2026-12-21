@@ -152,14 +152,17 @@ class Part:
 
     ``motor`` is the motor it fires with, which Mission may have shifted in
     time; ``None`` for a part that rides along inert, at its full mass.
+    ``deployable`` is the Deployable a payload part stands for: two payloads
+    may share one Rocket.
     """
 
-    __slots__ = ("rocket", "offset", "motor")
+    __slots__ = ("rocket", "offset", "motor", "deployable")
 
-    def __init__(self, rocket, offset, motor=None):
+    def __init__(self, rocket, offset, motor=None, deployable=None):
         self.rocket = rocket
         self.offset = offset
         self.motor = motor
+        self.deployable = deployable
 
 
 def compose(
@@ -390,13 +393,13 @@ def _set_eccentricities(rocket, parts, payloads, lone):
         rocket.add_cp_eccentricity(source.cp_eccentricity_x, source.cp_eccentricity_y)
         return (source.thrust_eccentricity_x, source.thrust_eccentricity_y)
 
-    aboard = {id(payload.rocket) for payload in payloads}
+    aboard = [payload.deployable for payload in payloads]
     masses = [
         part.rocket.total_mass(0)
         - sum(
             deployable.rocket.total_mass(0)
             for deployable, _ in part.rocket.deployables
-            if id(deployable.rocket) not in aboard
+            if not any(deployable is other for other in aboard)
         )
         for part in parts
     ]

@@ -2459,6 +2459,39 @@ def test_mission_checks_the_names_of_payloads_put_aboard_after_the_vehicle(
         _mission(vehicle, example_plain_env)
 
 
+def test_mission_refuses_a_payload_changed_after_it_was_put_aboard(
+    example_plain_env,
+):
+    # The stage's Rocket holds the payload as it was when it went aboard: a
+    # kick motor given to the payload afterwards would be left out of it.
+    booster, sustainer = _two_stage_vehicle()
+    payload = Deployable("payload", _small_payload_rocket(), ejection=at_apogee())
+    sustainer.rocket.add_deployable(payload, 0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    payload.rocket.add_motor(
+        PointMassMotor(
+            thrust_source=50, dry_mass=0.1, propellant_initial_mass=0.2, burn_time=1
+        ),
+        position=0.0,
+    )
+
+    with pytest.raises(ValueError, match="payload.*changed after"):
+        _mission(vehicle, example_plain_env)
+
+
+def test_mission_refuses_a_payload_given_payloads_after_it_was_put_aboard(
+    example_plain_env,
+):
+    booster, sustainer = _two_stage_vehicle()
+    payload = Deployable("payload", _small_payload_rocket(), ejection=at_apogee())
+    sustainer.rocket.add_deployable(payload, 0.5)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+    payload.rocket.add_deployable(Deployable("inner", _small_payload_rocket()), 0.1)
+
+    with pytest.raises(NotImplementedError, match="payload.*payloads of its own"):
+        _mission(vehicle, example_plain_env)
+
+
 def test_one_deployable_aboard_two_stages_is_refused():
     booster, sustainer = _two_stage_vehicle()
     deployable = Deployable("payload", _small_payload_rocket())

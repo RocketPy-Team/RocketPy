@@ -12,7 +12,6 @@ from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.mission_plots import _MissionPlots
 from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
-from rocketpy.rocket.multistage.multistage_rocket import _check_stages
 from rocketpy.rocket.multistage.composition import Part, compose
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events.event import PRESETS, Event
@@ -217,7 +216,7 @@ class Mission:
                 f"Mission flies a MultiStageRocket or a Rocket, got {vehicle!r}."
             )
         # Payloads may have been put aboard after the vehicle was built
-        _check_stages(vehicle.stages)
+        vehicle._check()
         self.vehicle = vehicle
         self.environment = environment
         self.rail_length = rail_length

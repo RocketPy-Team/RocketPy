@@ -1466,6 +1466,28 @@ def test_a_stack_is_eccentric_as_the_mass_of_its_stages(payload_aboard):
     assert [stack.thrust_eccentricity_x, stack.thrust_eccentricity_y] == centered
 
 
+def test_payloads_sharing_one_rocket_leave_a_stack_one_at_a_time():
+    # Two identical payloads built on one Rocket are still two payloads: once
+    # one of them is ejected, the stage carrying them weighs one less.
+    booster, sustainer = _two_stage_vehicle()
+    booster.rocket.add_cm_eccentricity(0.002, 0.0)
+    sustainer.rocket.add_cm_eccentricity(-0.001, 0.0)
+    cubesat = _payload_rocket(1.0)
+    first, second = Deployable("first", cubesat), Deployable("second", cubesat)
+    sustainer.rocket.add_deployable(first, 1.0)
+    sustainer.rocket.add_deployable(second, 1.2)
+    vehicle = MultiStageRocket([booster, sustainer])
+
+    stack = vehicle._flight_rocket((booster, sustainer), (second,))
+
+    booster_mass = booster.rocket.total_mass(0)
+    sustainer_mass = sustainer.rocket.total_mass(0) - 1.0
+    assert stack.cm_eccentricity_x == pytest.approx(
+        (0.002 * booster_mass - 0.001 * sustainer_mass)
+        / (booster_mass + sustainer_mass)
+    )
+
+
 def test_a_stack_keeps_an_offset_of_the_thrust_from_the_center_line():
     booster, sustainer = _two_stage_vehicle()
     booster.rocket.add_cm_eccentricity(0.002, 0.0)

@@ -1,5 +1,7 @@
 """The launch vehicle that stacks stages, which carry payloads."""
 
+import math
+
 from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
 from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
@@ -69,11 +71,22 @@ class MultiStageRocket:
                     f"Every stage of a MultiStageRocket must be a Stage, got "
                     f"{stage!r}. A single Rocket flies with Mission as it is."
                 )
-        _check_stages(self.stages)
+        self._check()
         self.aerodynamics = {}
         self.name = name
         self.plots = _MultiStageRocketPlots(self)
         self.prints = _MultiStageRocketPrints(self)
+
+    def _check(self):
+        """Raise for a vehicle Mission could not fly as described.
+
+        Runs when the vehicle is built, and again when a Mission starts, for
+        stages and payloads changed since: a payload can be put aboard a
+        stage's Rocket after the vehicle is built.
+        """
+        _check_stages(self.stages)
+        for stage in self.stages:
+            _check_payloads(stage)
 
     @property
     def deployables(self):
@@ -319,7 +332,11 @@ class MultiStageRocket:
             for stage in active_stages
         ]
         payloads = [
-            Part(deployable.rocket, self._deployable_origin(deployable) - frame)
+            Part(
+                deployable.rocket,
+                self._deployable_origin(deployable) - frame,
+                deployable=deployable,
+            )
             for deployable in carried_deployables
         ]
         return compose(parts, payloads, lone=lone, **(aerodynamics or {}))
@@ -421,4 +438,43 @@ def _check_stages(stages):
         raise ValueError(
             f"Stage {stages[-1].name!r} is the top stage, so nothing sits above "
             "it to separate from; remove its separation Event."
+        )
+
+
+def _check_payloads(stage):
+    """Raise when a payload aboard ``stage`` changed after it was put aboard,
+    so that its carrier no longer holds its mass as it is now."""
+    rocket = stage.rocket
+    if not rocket.deployables:
+        return
+    for deployable, _ in rocket.deployables:
+        if deployable.rocket.deployables:
+            raise NotImplementedError(
+                f"Payload {deployable.name!r} aboard stage {stage.name!r} "
+                "carries payloads of its own, and a payload cannot carry "
+                "payloads yet."
+            )
+    # What the carrier holds was worked out when the payloads went aboard
+    mass, center_of_mass, _ = rocket._without_motor()
+    motor = rocket.motor
+    dry_mass = mass + motor.dry_mass
+    center_of_dry_mass = (
+        center_of_mass * mass
+        + rocket.motor_center_of_dry_mass_position * motor.dry_mass
+    ) / dry_mass
+    if not (
+        math.isclose(dry_mass, rocket.dry_mass, rel_tol=1e-9)
+        and math.isclose(
+            center_of_dry_mass,
+            rocket.center_of_dry_mass_position,
+            rel_tol=1e-9,
+            abs_tol=1e-12,
+        )
+    ):
+        names = [deployable.name for deployable, _ in rocket.deployables]
+        raise ValueError(
+            f"A payload aboard stage {stage.name!r} ({names}) changed after it "
+            "was put aboard, e.g. it was given a motor: the stage's Rocket "
+            "still holds it as it was. Put a payload aboard once its Rocket is "
+            "complete, as for a motor."
         )
