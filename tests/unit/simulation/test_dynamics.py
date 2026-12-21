@@ -421,9 +421,9 @@ def test_every_built_in_variable_has_a_flight_attribute(name):
 
 
 def test_each_row_stores_a_copy_of_the_controls_after_its_step():
-    """The controls in force when a step's events are done are stored with the
-    step's row (and the first row, on the first step), and replaying a row
-    reads them, not the flight's controls at the end."""
+    """The first row is stored with the controls the flight starts with, and
+    each step's row with the ones in force when its events are done. Replaying
+    a row reads them, not the flight's controls at the end."""
     flight = stub_flight_shell()
     flight._controls = {"tab.trim": 0.0}
 
@@ -435,17 +435,18 @@ def test_each_row_stores_a_copy_of_the_controls_after_its_step():
         dynamics.bind(flight), start_canonical=tuple([0.0] * 13)
     )
     flight.solution._append([0.0, *[0.0] * 6])
+    flight._Flight__save_controls_to_last_row()
     flight.solution._append([0.5, *[0.0] * 6])
     flight._controls["tab.trim"] = 0.25
-    flight._Flight__store_row_controls()
+    flight._Flight__save_controls_to_last_row()
     flight._controls["tab.trim"] = 0.5
     flight.solution._append([1.0, *[0.0] * 6])
-    flight._Flight__store_row_controls()
+    flight._Flight__save_controls_to_last_row()
     flight._controls["tab.trim"] = 0.75
 
-    assert flight.solution._controls[0] == {"tab.trim": 0.25}
+    assert flight.solution._controls[0] == {"tab.trim": 0.0}
     assert flight.solution.ax.tolist() == [
-        [0.0, 0.25],
+        [0.0, 0.0],
         [0.5, 0.25],
         [1.0, 0.5],
     ]

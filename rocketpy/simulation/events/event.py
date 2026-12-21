@@ -430,8 +430,11 @@ class Event:
         """Return ``False`` if the event is disabled and stays so. If its
         ``enable_on`` condition is met, ask the flight to enable it."""
         if not self._enabled:
-            # No enable_on function. Event stays disabled
-            if self.enable_on is None:
+            # No enable_on function, or fired already and fires only once.
+            # Event stays disabled
+            if self.enable_on is None or (
+                self.trigger_only_once and self.triggered_times
+            ):
                 self._log(triggered=False, context=context)
                 return False
             try:

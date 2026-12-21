@@ -400,9 +400,11 @@ class GenericSurface(Controllable):
         return copied
 
     def _bind_coefficients(self):
-        """Rebuild the coefficients computed from the surface itself, so that
-        they read this surface. Called on a deep copy. Nothing to do here: the
-        coefficients of a generic surface are the data it was given."""
+        """Rebuild what is computed from the surface itself, so that it reads
+        this surface. Called on a deep copy. The coefficients of a generic
+        surface are the data it was given, so only its aerodynamic centers are
+        rebuilt."""
+        self._set_stability_accessors()
 
     def _on_rocket_of(self, flight):
         """Return this surface as the rocket of ``flight`` holds it: the same
@@ -500,12 +502,14 @@ class GenericSurface(Controllable):
         surface is being built and has none yet."""
         return getattr(self, "controls", ())
 
-    def _reference_arguments(self):
-        """The arguments of every coefficient at zero angles, Mach number,
-        Reynolds number and rates, with the controls at their defaults, as a
+    def _reference_arguments(self, mach=0.0):
+        """The arguments of every coefficient at ``mach``, with zero angles,
+        Reynolds number and rates and the controls at their defaults, as a
         list to set the variables of interest in. What a surface is evaluated
         at outside a flight."""
-        return [0.0] * len(BASE_INDEPENDENT_VARS) + list(self._default_control_values())
+        args = [0.0] * len(BASE_INDEPENDENT_VARS) + list(self._default_control_values())
+        args[2] = mach
+        return args
 
     def is_active(self, t, flight):
         """Return whether the surface produces force at time ``t`` of a flight.
@@ -671,9 +675,7 @@ class GenericSurface(Controllable):
                 application_z = (
                     self._rotation_surface_to_body @ self.force_application_point
                 )[2]
-                # At zero angles and rates, the controls at their defaults
-                args = (0.0, 0.0, mach, 0.0, 0.0, 0.0, 0.0)
-                args += self._default_control_values()
+                args = self._reference_arguments(mach)
                 slope = force_coeff.get_value_opt(*args)
                 if slope == 0:
                     return application_z
@@ -1206,8 +1208,11 @@ class GenericSurface(Controllable):
         """Every name a variable can be given under, for a surface built with
         the constructor arguments ``kwargs``: the flow variables and the
         surface's controls."""
+        controls = kwargs.get("controls", ())
+        # One name given alone is one control
+        controls = (controls,) if isinstance(controls, str) else controls
         return [
-            *build_independent_vars(kwargs.get("controls", ())),
+            *build_independent_vars(controls),
             *SOURCE_ONLY_NAMES,
         ]
 

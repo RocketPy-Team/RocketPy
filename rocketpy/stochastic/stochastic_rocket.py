@@ -915,8 +915,9 @@ class StochasticRocket(StochasticModel):
         # in the order they were added
         for controller in self.obj.controllers:
             rocket.add_controller(deepcopy(controller))
+        already_added = (*self.obj.controllers, *self.obj.continuous_controllers)
         for controller in self._air_brake_controllers:
-            if controller not in self.obj.controllers:
+            if controller not in already_added:
                 rocket.add_controller(deepcopy(controller))
 
         # The sensors, each sampled rocket with its own copies. A sensor

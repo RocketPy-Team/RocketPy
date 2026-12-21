@@ -310,7 +310,7 @@ def _nodes_run(nodes, end, last_phase):
         phase.solver, "status", "finished"
     )
     flight._Flight__process_events = lambda phase, phase_index: None
-    flight._Flight__store_row_controls = lambda: None
+    flight._Flight__save_controls_to_last_row = lambda: None
     flight._Flight__run_node_events = lambda phase, phase_index: ran.append(phase.node)
     flight._Flight__fly_phase(phase, 0)
     return ran

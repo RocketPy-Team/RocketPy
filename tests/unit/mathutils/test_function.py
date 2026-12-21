@@ -2299,6 +2299,17 @@ def test_previous_interpolation_extrapolates_at_the_edge_values():
     assert held(4.0) == 3.0
 
 
+def test_previous_interpolation_is_integrated_and_differentiated_exactly():
+    """The area is that of the steps, and the slope between points is zero."""
+    held = Function([[0.0, 1.0], [1.0, 3.0], [3.0, 5.0]], interpolation="previous")
+    assert held.integral(0, 3) == pytest.approx(1.0 + 2 * 3.0)
+    assert held.integral(0.5, 2.0) == pytest.approx(0.5 * 1.0 + 1.0 * 3.0)
+    assert held.integral(2.0, 0.5) == pytest.approx(-3.5)
+    assert held.integral_function()(3.0) == pytest.approx(7.0)
+    assert held.average_function()(3.0) == pytest.approx(7.0 / 3)
+    assert held.derivative_function(order=2)(0.5) == 0.0
+
+
 def test_2d_linear_interpolation_no_nan_outside_convex_hull():
     """Test that querying a point inside the bounding box but outside the
     convex hull does not silently return NaN.
@@ -2439,3 +2450,37 @@ def test_compose_with_callable_source(outer_is_array, inner_is_array):
 
     # outer(inner(3)) == (3 + 1) * 2
     assert float(outer.compose(inner)(3.0)) == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize(
+    "interpolation, value_at_jump", [("linear", 1), ("previous", 5)]
+)
+def test_repeated_input_of_a_table_is_a_jump(interpolation, value_at_jump):
+    """A table that gives the same input twice jumps there, from the first
+    value given to the second, and stays finite everywhere. Exactly at the
+    jump, "linear" gives the first value and "previous" the second."""
+    func = Function([[0, 1], [1, 1], [1, 5], [2, 5]], "x", "y", interpolation)
+
+    assert func(0.999) == pytest.approx(1)
+    assert func(1) == pytest.approx(value_at_jump)
+    assert func(1.001) == pytest.approx(5)
+    assert np.isfinite(func(np.linspace(0, 2, 201))).all()
+
+
+@pytest.mark.parametrize(
+    "points, start, value_at_start",
+    [
+        ([[0, 0], [0, 2], [1, 4]], 0, 0),
+        ([[0, 0], [1, 4], [1, 6]], 1, 4),
+    ],
+    ids=["repeated first input", "repeated last input"],
+)
+def test_linear_table_is_finite_at_a_repeated_edge_input(points, start, value_at_start):
+    """A jump at the first or at the last input of a linear table gives a
+    number there, and a finite integral, instead of a division by zero."""
+    func = Function(points, "x", "y", "linear", "constant")
+
+    assert func(start) == pytest.approx(value_at_start)
+    # No division by the zero width of the jump either
+    with np.errstate(divide="raise", invalid="raise"):
+        assert func.integral(0, 1) == pytest.approx(3 if start == 0 else 2)

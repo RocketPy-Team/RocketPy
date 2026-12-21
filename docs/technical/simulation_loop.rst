@@ -136,8 +136,9 @@ taken into account without any bookkeeping.
 After every solver step (``__execute_solver_step``), the new row
 ``[solver.t, *solver.y]`` is appended to the solution and ``flight.t`` /
 ``flight.y_sol`` are updated. Then ``__process_events`` runs, and finally
-``__store_row_controls`` stores a copy of the control inputs with the rows the
-step wrote.
+``__save_controls_to_last_row`` stores a copy of the control inputs with the
+step's last row. It does the same for the flight's first row, and again after
+the events of a time node, which may change the controls.
 
 Checking events after a step
 ----------------------------
@@ -236,6 +237,8 @@ event queued and applies them, in this order:
    keeps flying its own equations until the new phase begins, which is where
    it now ends, and its solver is restarted from the trigger (a parachute
    keeps falling freely while it opens).
+   A phase that would begin at or after the end of the flight is not flown,
+   and a warning says so.
 4. **Termination.** ``terminate_flight`` truncates the phase list after the
    current phase and inserts a final phase at the trigger time. The current
    phase is over, so the outer loop ends there.

@@ -20,12 +20,16 @@ def split_events(flight):
         The events checked at every solver step, the sampled events whose
         sampling times the solver steps over, and the sampled events whose
         sampling times it stops at, each in order of priority. An event that
-        is off is left out, unless its ``enable_on`` can turn it on.
+        is off is left out, unless its ``enable_on`` can turn it on: it cannot
+        once an event that fires only once has fired.
     """
     every_step, stepped_over, stopped_at = [], [], []
     overshoot = flight.time_overshoot
     for event in flight._events_by_priority:
-        if not event._enabled and event.enable_on is None:
+        if not event._enabled and (
+            event.enable_on is None
+            or (event.trigger_only_once and event.triggered_times)
+        ):
             continue
         if event.sampling_rate is None:
             every_step.append(event)
@@ -564,28 +568,47 @@ def apply_new_phase_or_dynamics(flight, event_results, phase, phase_index, time)
     dynamics = event_results.new_dynamics
     if dynamics is None:
         dynamics = phase.dynamics
+        if getattr(phase, "over", False):
+            # An earlier event of this same moment ended the phase by starting
+            # another one, so the current equations are that phase's. Phases
+            # started at one moment are a rounding error apart
+            for started in flight.flight_phases[phase_index + 1 : -1]:
+                if started.t - when_time < 1e-6:
+                    dynamics = started.dynamics
     else:
         if isinstance(dynamics, _BoundDynamics):
             dynamics = dynamics.dynamics
         dynamics = dynamics.bind(flight, **event_results.new_dynamics_kwargs)
 
-    # A parachute coming out: the flight notes it, with the time it happened
     parachute = event_results.new_dynamics_kwargs.get("parachute")
-    if parachute is not None:
-        if len(flight.tip_off_end_state) == 1:
-            # A rail button is still on the rail, until the lower one leaves
-            # it at the end of tip-off. Deploying here would drop the rail, so
-            # the rocket would sink into the ground or lose the parachute at
-            # rail exit.
-            raise ValueError(
-                f"Parachute '{parachute.name}' is set to deploy at "
-                f"{round(when_time, 3):g} s, while the rocket is still on the rail."
-            )
+    if parachute is not None and len(flight.tip_off_end_state) == 1:
+        # A rail button is still on the rail, until the lower one leaves it at
+        # the end of tip-off. Deploying here would drop the rail, so the rocket
+        # would sink into the ground or lose the parachute at rail exit.
+        raise ValueError(
+            f"Parachute '{parachute.name}' is set to deploy at "
+            f"{round(when_time, 3):g} s, while the rocket is still on the rail."
+        )
+
+    # The last phase on the list only marks where the flight ends: at its
+    # maximum time, or where an event of this same moment ended it
+    start, flight_end = when_time + lag, flight.flight_phases[-1].t
+    # A parachute triggered while the flight goes on is noted, with the time it
+    # happened, even if the flight ends before it opens
+    if parachute is not None and round(when_time, 7) < round(flight_end, 7):
         flight.parachute_events.append([when_time, parachute])
+    if round(start, 7) >= round(flight_end, 7):
+        warnings.warn(
+            f"The flight phase {event_results.new_flight_phase_name!r} would begin "
+            f"at t={start:.6g} s, but the flight ends at t={flight_end:.6g} s, so "
+            "it is not flown.",
+            UserWarning,
+        )
+        return
 
     # Inserting the phase also moves the current phase's end to its start.
     flight.flight_phases.add_phase(
-        when_time + lag,
+        start,
         dynamics=dynamics,
         index=phase_index + 1,
         name=event_results.new_flight_phase_name,
