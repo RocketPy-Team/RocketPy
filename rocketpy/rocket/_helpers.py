@@ -151,7 +151,7 @@ def _is_linear_by_construction(surface):
     drag into the body frame brings in the sine and cosine of the angles."""
     if isinstance(surface, _BarrowmanSurface):
         # pylint: disable-next=protected-access
-        return not surface._has_body_lift
+        return surface._body_fineness is None
     if isinstance(surface, LinearGenericSurface) and surface.force_convention == "body":
         # pylint: disable-next=protected-access
         names = surface._get_default_coefficients()

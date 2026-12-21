@@ -10,6 +10,7 @@ import pytest
 from rocketpy import (
     BodyTube,
     Function,
+    GenericSurface,
     NoseCone,
     Rocket,
     StochasticBodyTube,
@@ -186,6 +187,27 @@ def test_tube_sum_is_close_where_the_drag_coefficient_changes(
     assert result[2:] == pytest.approx(expected[2:], abs=1e-2 * size * TUBE_LENGTH)
 
 
+@pytest.mark.parametrize("ratio", [1e-10, 1e-8, 1e-6, 1e-4, 0.9e-3, 1.1e-3, 1e-2])
+def test_tube_sum_keeps_its_precision_for_a_slow_rotation(ratio):
+    """The crossflow changes by ``ratio`` of itself from the middle of the
+    tube to its ends, along its own direction. Each slice then gives
+    ``Cdn * (c + g * s)**2``, whose sums along the tube are known."""
+    crossflow = 0.05
+    gradient = ratio * crossflow / (TUBE_LENGTH / 2)
+    direction = np.array([np.cos(0.6), np.sin(0.6)])
+    result = body_lift.crossflow_force_along_a_tube(
+        *(crossflow * direction), *(gradient * direction), TUBE_LENGTH, 0.0, 0.0
+    )
+    force = 1.2 * (crossflow**2 * TUBE_LENGTH + gradient**2 * TUBE_LENGTH**3 / 12)
+    moment = 1.2 * crossflow * gradient * TUBE_LENGTH**3 / 6
+    assert result[:2] == pytest.approx(force * direction, rel=1e-12)
+    # The slowest rotations give a moment too small, next to the force, for
+    # more than a few digits of it to be kept
+    assert result[2:] == pytest.approx(
+        moment * direction, rel=1e-6, abs=1e-13 * force * TUBE_LENGTH
+    )
+
+
 def test_rotation_alone_gives_a_moment_and_no_force():
     force_x, force_y, moment_x, moment_y = body_lift.crossflow_force_along_a_tube(
         0.0, 0.0, 0.2, 0.0, TUBE_LENGTH, 0.0, 0.0
@@ -350,6 +372,52 @@ def test_body_tube_forces_match_a_sum_over_its_slices():
         )
 
 
+@pytest.mark.parametrize("part", ["nose", "tube", "tail"])
+def test_flight_forces_match_the_coefficients(part):
+    """The simulation computes the Barrowman force and the body lift directly
+    (``compute_forces_and_moments``). It must give what the coefficients say."""
+    surface = {
+        "nose": NoseCone(NOSE_LENGTH, "vonkarman", RADIUS, rocket_radius=RADIUS),
+        "tube": BodyTube(TUBE_LENGTH, RADIUS),
+        "tail": Tail(RADIUS, 0.0435, 0.06, RADIUS),
+    }[part]
+    surface._set_body_fineness(19.94)
+    density = Function(lambda z: DENSITY)
+    viscosity = Function(lambda z: VISCOSITY)
+    rng = np.random.default_rng(7)
+    for speed, angle, rate in [
+        (20, 3, 0.3),
+        (80, 10, 3.0),
+        (250, 25, 0.3),
+        (600, 60, 3),
+    ]:
+        angle, roll = np.radians(angle), rng.uniform(0, 2 * np.pi)
+        stream = Vector(
+            [
+                -speed * np.sin(angle) * np.cos(roll),
+                -speed * np.sin(angle) * np.sin(roll),
+                -speed * np.cos(angle),
+            ]
+        )
+        state = (
+            stream,
+            speed,
+            speed / SOUND_SPEED,
+            DENSITY,
+            Vector([0.01, -0.02, 0.4]),
+            tuple(rate * rng.normal(size=3)),
+            density,
+            viscosity,
+            0.0,
+        )
+        direct = np.array(surface.compute_forces_and_moments(*state))
+        from_coefficients = np.array(
+            GenericSurface.compute_forces_and_moments(surface, *state)
+        )
+        size = np.abs(from_coefficients).max()
+        assert direct == pytest.approx(from_coefficients, abs=1e-9 * size)
+
+
 def test_body_tube_follows_its_geometry():
     tube = BodyTube(TUBE_LENGTH, RADIUS)
     alpha = np.radians(10)
@@ -360,7 +428,26 @@ def test_body_tube_follows_its_geometry():
     assert tube.cN(alpha, 0, 0, 0, 0, 0, 0) == pytest.approx(2 * before)
     tube.length = 2 * TUBE_LENGTH
     assert tube.cpz == pytest.approx(TUBE_LENGTH)
-    assert tube.cN(alpha, 0, 0, 0, 0, 0, 0) == pytest.approx(4 * before)
+    # Twice the side-view area again, and a longer body lets less air escape
+    # around its ends
+    longer = body_lift.finite_length_factor(2 * TUBE_LENGTH / (2 * RADIUS), 0)
+    shorter = body_lift.finite_length_factor(TUBE_LENGTH / (2 * RADIUS), 0)
+    assert tube.cN(alpha, 0, 0, 0, 0, 0, 0) == pytest.approx(
+        4 * before * longer / shorter
+    )
+
+
+def test_body_tube_alone_is_its_own_whole_body():
+    """Alone, a tube takes its own length over the rocket's diameter for the
+    body lift, and follows a change to either."""
+    angles = (np.radians(10), 0, 0, 0, 0, 0, 0)
+    tube = BodyTube(TUBE_LENGTH, RADIUS)
+    tube.length = 3 * TUBE_LENGTH
+    built = BodyTube(3 * TUBE_LENGTH, RADIUS)
+    assert tube.cN(*angles) == pytest.approx(built.cN(*angles))
+    tube.rocket_radius = 2 * RADIUS
+    built = BodyTube(3 * TUBE_LENGTH, RADIUS, rocket_radius=2 * RADIUS)
+    assert tube.cN(*angles) == pytest.approx(built.cN(*angles))
 
 
 @pytest.mark.parametrize("length, radius", [(0, 0.05), (-1, 0.05), (1, 0), (1, -0.05)])
@@ -437,7 +524,7 @@ def test_rocket_center_of_pressure_moves_forward_with_the_angle(angle):
     fineness = (NOSE_LENGTH + TUBE_LENGTH + 0.060) / (2 * RADIUS)
     k = body_lift.finite_length_factor(fineness, 0.0) * 1.2
     for surface, position in rocket.aerodynamic_surfaces:
-        if surface.planform_area == 0:
+        if not isinstance(surface, (NoseCone, BodyTube, Tail)):
             continue
         force = k * surface.planform_area / surface.reference_area * np.sin(alpha) ** 2
         forces += force
@@ -480,6 +567,81 @@ def test_rocket_length_counts_a_body_tube():
     assert rocket.length == pytest.approx(2.0)
 
 
+def _body(tube_position, tube_length=1.0, tube=True):
+    """A nose cone from 1.5 to 1.0, a tube, and a tail from 0.0 to -0.1."""
+    rocket = Rocket(
+        radius=RADIUS,
+        mass=10,
+        inertia=(5, 5, 0.03),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+        coordinate_system_orientation="tail_to_nose",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        rocket.add_nose(length=0.5, kind="ogive", position=1.5)
+        rocket.add_tail(top_radius=RADIUS, bottom_radius=0.04, length=0.1, position=0.0)
+        if tube:
+            rocket.add_body_tube(length=tube_length, position=tube_position)
+    return rocket
+
+
+def test_body_parts_that_fit_give_no_warning():
+    rocket = _body(tube_position=1.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rocket.static_margin(0)
+    # a few millimeters are let through
+    rocket = _body(tube_position=1.003)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rocket.static_margin(0)
+
+
+def test_overlapping_body_parts_warn():
+    rocket = _body(tube_position=1.05)
+    with pytest.warns(
+        UserWarning, match="'Nose Cone' and 'Body Tube' overlap by 0.050"
+    ):
+        rocket.static_margin(0)
+    with pytest.warns(UserWarning, match="'Body Tube' and 'Tail' overlap by 0.050"):
+        _body(tube_position=1.0, tube_length=1.05).static_margin(0)
+
+
+def test_a_gap_between_body_parts_warns():
+    rocket = _body(tube_position=0.9, tube_length=0.8)
+    with pytest.warns(UserWarning) as record:
+        rocket.static_margin(0)
+    (warning,) = [w for w in record if "do not fit together" in str(w.message)]
+    assert "a gap of 0.100 m between 'Nose Cone' and 'Body Tube'" in str(
+        warning.message
+    )
+    assert "a gap of 0.100 m between 'Body Tube' and 'Tail'" in str(warning.message)
+
+
+def test_body_parts_warning_is_given_once_and_follows_a_fix():
+    rocket = _body(tube_position=1.05)
+    with pytest.warns(UserWarning, match="overlap"):
+        rocket.static_margin(0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rocket.center_of_pressure(0.1, 0.3)
+        # a change elsewhere on the rocket does not repeat it
+        rocket.tails[0].bottom_radius = 0.045
+        rocket.static_margin(0)
+        # and the fix silences it
+        rocket.body_tubes[0].length = 1.0
+        rocket.static_margin(0)
+
+
+def test_body_parts_are_not_checked_without_a_body_tube():
+    rocket = _body(tube_position=None, tube=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        rocket.static_margin(0)
+
+
 # --------------------------------------------------------------------------
 # Monte Carlo
 # --------------------------------------------------------------------------
@@ -511,3 +673,8 @@ def test_stochastic_rocket_carries_the_body_tube():
     # the sampled rocket turns the body lift on for its own parts
     assert sample.nosecones[0]._body_fineness is not None
     assert tube._body_fineness == sample.nosecones[0]._body_fineness
+    # sampled parts never fit exactly: a sample does not warn about it
+    tube.length = TUBE_LENGTH + 0.1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sample.static_margin(0)

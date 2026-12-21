@@ -52,6 +52,11 @@ class NoseCone(_BarrowmanSurface):
         Factor that controls the bluntness of the shape for a power series
         nose cone. Must be between 0 and 1. It is ignored when other nose
         cone types are used.
+    NoseCone.planform_area : float
+        Area of the nose cone seen from the side, in square meters.
+    NoseCone.planform_centroid : float
+        Distance from the tip of the nose cone to the centroid of its
+        side-view area, in meters.
     NoseCone.name : string
         Nose cone name. Has no impact in simulation, as it is only used to
         display data in a more organized matter.
@@ -209,17 +214,6 @@ class NoseCone(_BarrowmanSurface):
 
         self.plots = _NoseConePlots(self)
         self.prints = _NoseConePrints(self)
-
-    @property
-    def planform_area(self):
-        """Area of the nose cone seen from the side, in square meters."""
-        return self._planform_area
-
-    @property
-    def planform_centroid(self):
-        """Distance from the tip of the nose cone to the centroid of its
-        side-view area, in meters."""
-        return self._planform_centroid
 
     @property
     def rocket_radius(self):
@@ -520,8 +514,8 @@ class NoseCone(_BarrowmanSurface):
             * widths
             / 3
         )
-        self._planform_area = float(areas.sum())
-        self._planform_centroid = float(moments.sum() / areas.sum())
+        self.planform_area = float(areas.sum())
+        self.planform_centroid = float(moments.sum() / areas.sum())
         if abs(nosecone_x[-1] - self.length) >= 0.001:  # 1 millimeter
             self._length = nosecone_x[-1]
             warnings.warn(

@@ -78,6 +78,11 @@ class Tail(_BarrowmanSurface):
         along the tail's slant axis. Has the unit of meters.
     Tail.surface_area : float
         Surface area of the tail. Has the unit of meters squared.
+    Tail.planform_area : float
+        Area of the tail seen from the side, in square meters.
+    Tail.planform_centroid : float
+        Distance from the top of the tail to the centroid of its side-view
+        area, in meters.
     """
 
     def __init__(self, top_radius, bottom_radius, length, rocket_radius, name="Tail"):
@@ -130,22 +135,6 @@ class Tail(_BarrowmanSurface):
         self.prints = _TailPrints(self)
 
     @property
-    def planform_area(self):
-        """Area of the tail seen from the side, in square meters."""
-        return (self.top_radius + self.bottom_radius) * self.length
-
-    @property
-    def planform_centroid(self):
-        """Distance from the top of the tail to the centroid of its side-view
-        area, in meters."""
-        return (
-            self.length
-            / 3
-            * (self.top_radius + 2 * self.bottom_radius)
-            / (self.top_radius + self.bottom_radius)
-        )
-
-    @property
     def top_radius(self):
         return self._top_radius
 
@@ -193,7 +182,8 @@ class Tail(_BarrowmanSurface):
         self._geometry_changed()
 
     def evaluate_geometrical_parameters(self):
-        """Calculates and saves tail's slant length and surface area.
+        """Calculates and saves tail's slant length, surface area, side-view
+        area and the centroid of that area.
 
         Returns
         -------
@@ -204,6 +194,13 @@ class Tail(_BarrowmanSurface):
         )
         self.surface_area = (
             np.pi * self.slant_length * (self.top_radius + self.bottom_radius)
+        )
+        self.planform_area = (self.top_radius + self.bottom_radius) * self.length
+        self.planform_centroid = (
+            self.length
+            / 3
+            * (self.top_radius + 2 * self.bottom_radius)
+            / (self.top_radius + self.bottom_radius)
         )
         self.evaluate_shape()
 

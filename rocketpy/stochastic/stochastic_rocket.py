@@ -872,6 +872,9 @@ class StochasticRocket(StochasticModel):
         rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
         rocket.stability_phase = self.obj.stability_phase
+        # Sampled lengths and positions make the body parts overlap or leave
+        # small gaps in every sample: no need to warn about each one
+        rocket._warns_about_body_parts = False
 
         if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
             cp_ecc_x, cp_ecc_y = self._create_eccentricities(

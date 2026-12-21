@@ -14,87 +14,127 @@ there and ``K = eta * Cdn``:
 - ``eta`` corrects for the finite length of the body, since the air also
   escapes around its two ends.
 
-The method is that of Allen and Perkins, as written by Jorgensen (1973), who
-also gives ``Cdn`` and ``eta``. Galejs named the effect "body lift".
+The method is that of Allen and Perkins [2], as written by Jorgensen [1], who
+also gives ``Cdn`` and ``eta``. Galejs [3] describes its effect on model
+rockets, where it is known as body lift.
 
 References
 ----------
 [1] Jorgensen, L. H. "Prediction of Static Aerodynamic Characteristics for
     Space-Shuttle-Like and Other Bodies at Angles of Attack from 0 to 180
     degrees". NASA TN D-6996, 1973.
-[2] Allen, H. J., and Perkins, E. W. "Characteristics of Flow over Inclined
-    Bodies of Revolution". NACA RM A50L07, 1951.
+[2] Allen, H. J., and Perkins, E. W. "A Study of Effects of Viscosity on Flow
+    over Slender Inclined Bodies of Revolution". NACA Report 1048, 1951.
 [3] Galejs, R. "Wind Instability: What Barrowman Left Out".
 """
 
 import math
-from bisect import bisect_right
 
-# Finite-length factor of a circular cylinder against its length-to-diameter
-# ratio, read from figure 4 of [1]. Measured at low speed.
-_ETA_LOG_FINENESS = tuple(math.log10(ratio) for ratio in (1, 2, 5, 10, 20, 40))
-_ETA = (0.53, 0.57, 0.62, 0.68, 0.755, 0.82)
-# At supersonic speed the factor is taken as 1 [1]. Nothing was measured in
-# between, so it goes from its low-speed value to 1 along a straight line over
-# the band the Barrowman surfaces use for their own transonic correction.
-_ETA_MACH_BAND = (0.8, 1.1)
+from rocketpy.mathutils.function import Function
 
-# Crossflow drag coefficient against the crossflow Mach number, read from
-# figure 1 of [1]. Between Mach 0.8 and 1.3 it follows the only data of that
-# range, a flight test.
-# fmt: off
-_CDN_MACH = (
-    0.0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.95, 1.0, 1.1,
-    1.2, 1.3, 1.4, 1.5, 2.0, 2.4, 2.8, 3.2, 4.0, 4.8,
+# Finite-length factor against the length-to-diameter ratio, at low speed:
+# figure 4 of [1]
+_ETA_BY_LOG_FINENESS = Function(
+    [
+        (math.log10(ratio), eta)
+        for ratio, eta in (
+            (1, 0.53),
+            (2, 0.57),
+            (5, 0.62),
+            (10, 0.68),
+            (20, 0.755),
+            (40, 0.82),
+        )
+    ],
+    "Logarithm of the length-to-diameter ratio",
+    "Finite-length factor",
+    interpolation="linear",
+    extrapolation="constant",
 )
-_CDN_BY_MACH = (
-    1.20, 1.20, 1.25, 1.29, 1.37, 1.52, 1.62, 1.62, 2.10, 2.03, 1.81,
-    1.67, 1.60, 1.57, 1.53, 1.43, 1.38, 1.36, 1.34, 1.32, 1.30,
+# The factor is 1 at supersonic speed [1]. The Mach numbers between which it
+# gets there are a choice made here.
+_ETA_SUPERSONIC_SHARE = Function(
+    [(0.8, 0.0), (1.1, 1.0)],
+    "Mach number",
+    "Share of the supersonic finite-length factor",
+    interpolation="linear",
+    extrapolation="constant",
 )
-# fmt: on
 
-# Crossflow drag coefficient against the crossflow Reynolds number at low
-# crossflow Mach numbers, read from figure 2 of [1]: 1.2 until the flow around
-# the cylinder turns turbulent, a sharp drop, and a slow recovery. Above the
-# drop the measurements are a wide band; this is a line through its middle.
-_CDN_LOG_REYNOLDS = tuple(
-    math.log10(reynolds)
-    for reynolds in (
-        1.7e5,
-        2.0e5,
-        2.5e5,
-        2.85e5,
-        3.3e5,
-        3.6e5,
-        3.9e5,
-        4.3e5,
-        5.0e5,
-        1.0e6,
-        2.0e6,
-        3.2e6,
-        5.0e6,
-        1.0e7,
-    )
-)
-# fmt: off
-_CDN_BY_REYNOLDS = (
-    1.20, 1.15, 1.065, 1.00, 0.86, 0.76, 0.60,
-    0.32, 0.29, 0.33, 0.45, 0.57, 0.62, 0.65,
-)
-# fmt: on
+# Crossflow drag coefficient against the crossflow Mach number: figure 1 of [1]
 _CDN_LOW_SPEED = 1.2
+_CDN_BY_MACH = Function(
+    [
+        (0.0, _CDN_LOW_SPEED),
+        (0.2, _CDN_LOW_SPEED),
+        (0.3, 1.25),
+        (0.4, 1.29),
+        (0.5, 1.37),
+        (0.6, 1.52),
+        (0.7, 1.62),
+        (0.8, 1.62),
+        (0.95, 2.10),
+        (1.0, 2.03),
+        (1.1, 1.81),
+        (1.2, 1.67),
+        (1.3, 1.60),
+        (1.4, 1.57),
+        (1.5, 1.53),
+        (2.0, 1.43),
+        (2.4, 1.38),
+        (2.8, 1.36),
+        (3.2, 1.34),
+        (4.0, 1.32),
+        (4.8, 1.30),
+    ],
+    "Crossflow Mach number",
+    "Crossflow drag coefficient",
+    interpolation="linear",
+    extrapolation="constant",
+)
+
+# Crossflow drag coefficient against the crossflow Reynolds number, at low
+# crossflow Mach numbers: figure 2 of [1]
 _REYNOLDS_DROP_START = 1.7e5
-# The Reynolds number only matters while the crossflow is well subsonic [1]:
-# in full up to the first Mach number, not at all from the second
-_REYNOLDS_MACH_BAND = (0.4, 0.5)
+_CDN_BY_LOG_REYNOLDS = Function(
+    [
+        (math.log10(reynolds), cdn)
+        for reynolds, cdn in (
+            (_REYNOLDS_DROP_START, _CDN_LOW_SPEED),
+            (2.0e5, 1.15),
+            (2.5e5, 1.065),
+            (2.85e5, 1.00),
+            (3.3e5, 0.86),
+            (3.6e5, 0.76),
+            (3.9e5, 0.60),
+            (4.3e5, 0.32),
+            (5.0e5, 0.29),
+            (1.0e6, 0.33),
+            (2.0e6, 0.45),
+            (3.2e6, 0.57),
+            (5.0e6, 0.62),
+            (1.0e7, 0.65),
+        )
+    ],
+    "Logarithm of the crossflow Reynolds number",
+    "Crossflow drag coefficient",
+    interpolation="linear",
+    extrapolation="constant",
+)
+# Crossflow Mach numbers between which the Reynolds number stops mattering [1]
+_REYNOLDS_DROP_SHARE = Function(
+    [(0.4, 1.0), (0.5, 0.0)],
+    "Crossflow Mach number",
+    "Share of the drop with the Reynolds number",
+    interpolation="linear",
+    extrapolation="constant",
+)
 
 # Below these crossflow Reynolds and Mach numbers ``Cdn`` is the low-speed value
 _CONSTANT_CDN_BELOW = (_REYNOLDS_DROP_START, 0.2)
 
-# Where ``Cdn`` changes along a tube, the force is summed by Gauss's rule:
-# each side of the tube is cut in this many equal pieces, with these points
-# and weights (on [-1, 1]) in each. Chosen so that the sum is within about
-# 1% of the exact one in the hardest cases (see the unit tests).
+# Gauss's rule with 4 points on [-1, 1], used on this many pieces of each
+# side of a tube where ``Cdn`` changes along it
 _PIECES_PER_SIDE = 4
 _GAUSS_POINTS = (
     -0.8611363115940526,
@@ -108,17 +148,9 @@ _GAUSS_WEIGHTS = (
     0.6521451548625461,
     0.3478548451374538,
 )
-
-
-def _interpolate(x, xs, ys):
-    """Linear interpolation in a table, held constant outside it."""
-    if x <= xs[0]:
-        return ys[0]
-    if x >= xs[-1]:
-        return ys[-1]
-    i = bisect_right(xs, x)
-    x0, x1 = xs[i - 1], xs[i]
-    return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - x0) / (x1 - x0)
+# Change of the crossflow from the middle of a tube to its ends, as a share of
+# the crossflow at the middle, below which the exact sum loses its precision
+_SLOW_ROTATION = 1e-3
 
 
 def finite_length_factor(fineness, mach):
@@ -137,13 +169,9 @@ def finite_length_factor(fineness, mach):
     float
         ``eta``, between 0.53 and 1.
     """
-    low_speed = _interpolate(math.log10(fineness), _ETA_LOG_FINENESS, _ETA)
-    start, end = _ETA_MACH_BAND
-    if mach <= start:
-        return low_speed
-    if mach >= end:
-        return 1.0
-    return low_speed + (1.0 - low_speed) * (mach - start) / (end - start)
+    low_speed = _ETA_BY_LOG_FINENESS.get_value_opt(math.log10(fineness))
+    share = _ETA_SUPERSONIC_SHARE.get_value_opt(mach)
+    return low_speed + (1.0 - low_speed) * share
 
 
 def crossflow_drag_coefficient(reynolds, mach):
@@ -162,19 +190,13 @@ def crossflow_drag_coefficient(reynolds, mach):
     float
         ``Cdn``, based on the cylinder's diameter times its length.
     """
-    by_mach = (
-        _CDN_LOW_SPEED if mach <= 0.2 else _interpolate(mach, _CDN_MACH, _CDN_BY_MACH)
-    )
-    start, end = _REYNOLDS_MACH_BAND
-    if reynolds <= _REYNOLDS_DROP_START or mach >= end:
+    by_mach = _CDN_BY_MACH.get_value_opt(mach)
+    if reynolds <= _REYNOLDS_DROP_START:
         return by_mach
-    drop = (
-        _interpolate(math.log10(reynolds), _CDN_LOG_REYNOLDS, _CDN_BY_REYNOLDS)
-        / _CDN_LOW_SPEED
+    drop = 1.0 - (
+        _CDN_BY_LOG_REYNOLDS.get_value_opt(math.log10(reynolds)) / _CDN_LOW_SPEED
     )
-    if mach > start:
-        drop = 1.0 - (1.0 - drop) * (end - mach) / (end - start)
-    return by_mach * drop
+    return by_mach * (1.0 - drop * _REYNOLDS_DROP_SHARE.get_value_opt(mach))
 
 
 def crossflow_force_at_a_point(crossflow_x, crossflow_y, reynolds, mach):
@@ -217,7 +239,35 @@ def _speed_moments(distance, gradient, x):
     return zeroth, first, second
 
 
-def crossflow_force_along_a_tube(  # pylint: disable=too-many-locals
+def _sum_by_gauss(crossflow, gradient, sides, pieces, reynolds, mach):
+    """Sum of the slice forces of a tube and of their moments by Gauss's rule.
+
+    ``crossflow`` and ``gradient`` are the ``(x, y)`` pairs that
+    :func:`crossflow_force_along_a_tube` takes. ``sides`` are the distances
+    from the middle of the tube that bound the stretches to sum over, each one
+    cut in ``pieces`` equal pieces."""
+    force_x = force_y = moment_x = moment_y = 0.0
+    for side_start, side_end in zip(sides, sides[1:]):
+        half_width = (side_end - side_start) / (2 * pieces)
+        for piece in range(pieces):
+            middle = side_start + (2 * piece + 1) * half_width
+            for point, weight in zip(_GAUSS_POINTS, _GAUSS_WEIGHTS):
+                s = middle + half_width * point
+                at_x, at_y = crossflow_force_at_a_point(
+                    crossflow[0] + gradient[0] * s,
+                    crossflow[1] + gradient[1] * s,
+                    reynolds,
+                    mach,
+                )
+                weight *= half_width
+                force_x += weight * at_x
+                force_y += weight * at_y
+                moment_x += weight * at_x * s
+                moment_y += weight * at_y * s
+    return force_x, force_y, moment_x, moment_y
+
+
+def crossflow_force_along_a_tube(
     crossflow_x, crossflow_y, gradient_x, gradient_y, length, reynolds, mach
 ):
     """Crossflow drag on a tube of constant diameter whose crossflow changes
@@ -230,7 +280,8 @@ def crossflow_force_along_a_tube(  # pylint: disable=too-many-locals
     Where ``Cdn`` is the same all along the tube, which is the usual case,
     the sum is exact. Otherwise it is taken by Gauss's rule on pieces of the
     tube, cut first where the crossflow is weakest, since it may reverse
-    there.
+    there. A slow rotation, which changes the crossflow little along the
+    tube, is also summed by Gauss's rule, in one piece.
 
     Parameters
     ----------
@@ -254,12 +305,19 @@ def crossflow_force_along_a_tube(  # pylint: disable=too-many-locals
     """
     half = length / 2
     gradient = math.hypot(gradient_x, gradient_y)
+    # Change of the crossflow from the middle of the tube to its ends
+    change = gradient * half
     # A rotation too slow to change the crossflow along the tube
-    if gradient * half <= 1e-12:
+    if change <= 1e-12:
         force_x, force_y = crossflow_force_at_a_point(
             crossflow_x, crossflow_y, reynolds, mach
         )
         return force_x * length, force_y * length, 0.0, 0.0
+    crossflow = (crossflow_x, crossflow_y)
+    gradients = (gradient_x, gradient_y)
+    # A slow rotation, where the exact sum below would lose its precision
+    if change <= _SLOW_ROTATION * math.hypot(crossflow_x, crossflow_y):
+        return _sum_by_gauss(crossflow, gradients, (-half, half), 1, reynolds, mach)
 
     # The crossflow is weakest at ``weakest``. From there, with ``x`` the
     # distance to that point, c = across + gradient * x, where ``across`` is
@@ -290,23 +348,5 @@ def crossflow_force_along_a_tube(  # pylint: disable=too-many-locals
             + gradient_y * (second + weakest * first),
         )
 
-    sides = (start, 0.0, end) if start < 0.0 < end else (start, end)
-    force_x = force_y = moment_x = moment_y = 0.0
-    for side_start, side_end in zip(sides, sides[1:]):
-        half_width = (side_end - side_start) / (2 * _PIECES_PER_SIDE)
-        for piece in range(_PIECES_PER_SIDE):
-            middle = side_start + (2 * piece + 1) * half_width
-            for point, weight in zip(_GAUSS_POINTS, _GAUSS_WEIGHTS):
-                x = middle + half_width * point
-                at_x, at_y = crossflow_force_at_a_point(
-                    across_x + gradient_x * x,
-                    across_y + gradient_y * x,
-                    reynolds,
-                    mach,
-                )
-                weight *= half_width
-                force_x += weight * at_x
-                force_y += weight * at_y
-                moment_x += weight * at_x * (x + weakest)
-                moment_y += weight * at_y * (x + weakest)
-    return force_x, force_y, moment_x, moment_y
+    sides = (-half, weakest, half) if -half < weakest < half else (-half, half)
+    return _sum_by_gauss(crossflow, gradients, sides, _PIECES_PER_SIDE, reynolds, mach)

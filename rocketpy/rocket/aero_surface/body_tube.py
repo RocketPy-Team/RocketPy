@@ -123,9 +123,7 @@ class BodyTube(_BarrowmanSurface):
         self._length = length
         self._radius = radius
         self._rocket_radius = rocket_radius
-        # Alone, the tube is the whole body. A rocket replaces this with the
-        # length of its whole body over its diameter.
-        self._body_fineness = length / (2 * rocket_radius)
+        self._evaluate_fineness_alone()
 
         self.evaluate_geometrical_parameters()
         self.evaluate_lift_coefficient()
@@ -143,23 +141,13 @@ class BodyTube(_BarrowmanSurface):
         self.prints = _BodyTubePrints(self)
 
     @property
-    def planform_area(self):
-        """Area of the tube seen from the side, in square meters."""
-        return 2 * self.radius * self.length
-
-    @property
-    def planform_centroid(self):
-        """Distance from the top of the tube to the centroid of its side-view
-        area, in meters."""
-        return self.length / 2
-
-    @property
     def length(self):
         return self._length
 
     @length.setter
     def length(self, value):
         self._length = value
+        self._evaluate_fineness_alone()
         self.evaluate_geometrical_parameters()
         self.evaluate_center_of_pressure()
         self._geometry_changed()
@@ -183,17 +171,27 @@ class BodyTube(_BarrowmanSurface):
         self._rocket_radius = value
         self.reference_area = np.pi * value**2
         self.reference_length = 2 * value
+        self._evaluate_fineness_alone()
         self._geometry_changed()
 
+    def _evaluate_fineness_alone(self):
+        """Set the length-to-diameter ratio of the body to that of the tube
+        alone, as if the tube were the whole body. A rocket replaces it with
+        the ratio of its own whole body (see ``Rocket._evaluate_body``), and
+        does so again after a change to the tube."""
+        self._body_fineness = self._length / (2 * self._rocket_radius)
+
     def evaluate_geometrical_parameters(self):
-        """Calculates and saves the tube's outer surface area and the outline
-        used to draw it.
+        """Calculates and saves the tube's outer surface area, its side-view
+        area, the centroid of that area and the outline used to draw it.
 
         Returns
         -------
         None
         """
         self.surface_area = 2 * np.pi * self.radius * self.length
+        self.planform_area = 2 * self.radius * self.length
+        self.planform_centroid = self.length / 2
         self.shape_vec = [
             np.array([0, self.length]),
             np.array([self.radius, self.radius]),

@@ -70,6 +70,10 @@ from rocketpy.tools import (
 
 logger = logging.getLogger(__name__)
 
+# Overlap or gap between two parts of the body, in meters, above which the
+# rocket warns that they do not fit together
+_BODY_PARTS_TOLERANCE = 0.005
+
 
 # pylint: disable=too-many-instance-attributes, too-many-public-methods
 class Rocket:
@@ -460,6 +464,10 @@ class Rocket:
         # What the values derived from the surfaces were last built for (see
         # _refresh_aerodynamics, _refresh_aerodynamic_center, _refresh_margins)
         self._lever_arms_stamp = None
+        # Whether to warn when body parts overlap or leave a gap, and the
+        # last warning given, so that it is not repeated
+        self._warns_about_body_parts = True
+        self._body_parts_warning = None
         self._aerodynamic_center_stamp = None
         self._margins_stamp = None
         # Which surfaces the stability analysis counts while a flight reads one
@@ -1019,6 +1027,7 @@ class Rocket:
             self._lever_arms_stamp = stamp
             self.evaluate_surfaces_cp_to_cdm()
             self._evaluate_effectors()
+            self._check_body_parts()
         return surfaces_stamp
 
     def _refresh_aerodynamic_center(self):
@@ -1618,6 +1627,53 @@ class Rocket:
             fineness = (max(ends) - min(ends)) / (2 * self.radius)
         for surface, _ in parts:
             surface._set_body_fineness(fineness)
+
+    def _check_body_parts(self):
+        """Warn when two parts of the body (nose cones, body tubes and tails)
+        overlap or leave a gap between them, which the body lift does not
+        account for: it counts an overlap twice and a gap not at all.
+
+        Only for a rocket with a body tube, since the others have no body
+        lift. Checked when the aerodynamics are first used instead of when a
+        part is added, so that the parts can be added in any order."""
+        parts = []
+        for surface, position in self.aerodynamic_surfaces:
+            if isinstance(surface, (NoseCone, BodyTube, Tail)):
+                # Distance along the body, growing toward the tail
+                top = -self._csys * position.z
+                parts.append((top, top + surface.length, surface))
+        if not self._warns_about_body_parts or not any(
+            isinstance(surface, BodyTube) for _, _, surface in parts
+        ):
+            return
+        parts.sort(key=lambda part: part[0])
+        problems = []
+        _, reach, ahead = parts[0]
+        for top, bottom, surface in parts[1:]:
+            distance = top - reach
+            if distance > _BODY_PARTS_TOLERANCE:
+                problems.append(
+                    f"a gap of {distance:.3f} m between '{ahead.name}' and "
+                    f"'{surface.name}', which gets no body lift"
+                )
+            elif distance < -_BODY_PARTS_TOLERANCE:
+                overlap = min(-distance, bottom - top)
+                problems.append(
+                    f"'{ahead.name}' and '{surface.name}' overlap by "
+                    f"{overlap:.3f} m, where the body lift is counted twice"
+                )
+            if bottom > reach:
+                reach, ahead = bottom, surface
+        message = None
+        if problems:
+            message = (
+                "The parts of the rocket's body do not fit together: "
+                + "; ".join(problems)
+                + ". Check their positions and lengths."
+            )
+            if message != self._body_parts_warning:
+                warnings.warn(message, UserWarning, stacklevel=3)
+        self._body_parts_warning = message
 
     def _from_center_of_dry_mass(self, position):
         """Return a point given in the user's coordinate system as the
@@ -2778,14 +2834,9 @@ class Rocket:
         """Create a body tube, a section of the body with a constant diameter,
         and add it to the rocket.
 
-        Adding a body tube turns on the body lift of the rocket: the force of
-        the air that crosses the body sideways when the rocket flies at an
-        angle of attack. It then acts on the tube and on the rocket's nose
-        cones and tails. It is negligible at small angles and comparable to
-        the force of the fins at 15 to 20 degrees, and it acts near the middle
-        of the body, so it moves the center of pressure forward as the angle
-        grows. It also resists the rotation of the rocket. A rocket without a
-        body tube has no body lift.
+        With a body tube, RocketPy computes the extra lift the tube generates
+        when the rocket flies at an angle of attack, called body lift. A rocket
+        without a body tube has no body lift.
 
         The static margin and the stability margin at zero angle of attack do
         not change. :meth:`center_of_pressure`, :meth:`neutral_point` and the
@@ -2797,7 +2848,10 @@ class Rocket:
             Length of the tube, in meters. Must be positive.
         position : int, float
             Position of the tube in the rocket's coordinate system, in meters:
-            the point of the tube closest to the nose cone.
+            the point of the tube closest to the nose cone. The tube should
+            start where the part ahead of it ends and end where the next one
+            starts: RocketPy warns when the parts of the body overlap or
+            leave a gap of more than 5 mm.
         radius : int, float, optional
             Outer radius of the tube, in meters. Default is ``None``, which
             uses the rocket's radius. Give it for a section whose diameter

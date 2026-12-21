@@ -155,6 +155,25 @@ def test_non_axisymmetric_rocket_splits_margins_and_warns(calisto_motorless):
     )
 
 
+def test_barrowman_surface_uses_geometric_compute_path():
+    """Barrowman surfaces compute their normal force and moment with the classic
+    Barrowman method (their own ``compute_forces_and_moments``): the resultant
+    force is reported at the geometric center of pressure and its moment is
+    transported geometrically from there."""
+
+    nose = NoseCone(
+        length=0.55829, kind="vonkarman", base_radius=0.0635, rocket_radius=0.0635
+    )
+    assert isinstance(nose, GenericSurface)
+    # Force is reported at the surface's geometric center of pressure.
+    assert tuple(nose.force_application_point) == (nose.cpx, nose.cpy, nose.cpz)
+    # Uses the Barrowman geometric compute, not the generic coefficient path.
+    assert (
+        nose.compute_forces_and_moments.__func__
+        is _BarrowmanSurface.compute_forces_and_moments
+    )
+
+
 # Airflow relative to the surface, in the body frame (m/s): small and large
 # angles, both planes at once, no crossflow and tail-first flow.
 _STREAM_VELOCITIES = [
@@ -196,10 +215,10 @@ def _barrowman_surfaces():
 
 @pytest.mark.parametrize("stream_velocity", _STREAM_VELOCITIES)
 def test_public_coefficients_are_what_flies(stream_velocity):
-    """The forces used in the simulation must equal the surface's public
-    ``cN``, ``cY`` and ``cA`` coefficients times the dynamic pressure and the
-    reference area, so that what a user reads or plots is what flies. An
-    individual fin computes its force in its own way."""
+    """The forces used in the simulation (the fast classic Barrowman computation)
+    must equal the surface's public ``cN``, ``cY`` and ``cA`` coefficients times
+    the dynamic pressure and the reference area, so that what a user reads or
+    plots is what flies."""
     rho, mach = 1.2, 0.3
     stream = Vector(stream_velocity)
     speed = abs(stream)
@@ -210,7 +229,7 @@ def test_public_coefficients_are_what_flies(stream_velocity):
 
     for surface in _barrowman_surfaces():
         r1, r2, r3, *_ = surface.compute_forces_and_moments(
-            stream, speed, mach, rho, Vector([0, 0, 0]), (0, 0, 0), None, None, 0.0
+            stream, speed, mach, rho, Vector([0, 0, 0]), (0, 0, 0)
         )
         scale = 0.5 * rho * speed**2 * surface.reference_area
         assert r1 == pytest.approx(scale * surface.cY(*args), rel=1e-12, abs=1e-9)
@@ -229,7 +248,7 @@ def test_public_roll_coefficient_is_what_flies():
 
     for surface in (nose, fins, fin):
         moment = surface.compute_forces_and_moments(
-            stream, speed, mach, rho, Vector([0, 0, 0]), (0, 0, roll), None, None, 0.0
+            stream, speed, mach, rho, Vector([0, 0, 0]), (0, 0, roll)
         )[5]
         reduced_roll = roll * surface.reference_length / (2 * speed)
         scale = 0.5 * rho * speed**2 * surface.reference_area * surface.reference_length

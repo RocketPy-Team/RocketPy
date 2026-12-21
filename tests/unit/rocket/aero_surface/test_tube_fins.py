@@ -8,10 +8,6 @@ from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy import TubeFins
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 
-# The air density and viscosity functions and the altitude, which a surface
-# only reads for a coefficient that depends on the Reynolds number
-AIR = (None, None, 0.0)
-
 
 @pytest.fixture
 def tube_fins():
@@ -128,11 +124,11 @@ def test_tube_fins_damp_a_roll_rate(tube_fins):
     equals the normal force the roll produces on the tubes times their
     distance from the rocket axis."""
     rho, speed, roll_rate = 1.2, 100.0, 10.0
-    stream_velocity = Vector([0.0, 0.0, -speed])
+    stream_velocity = (0.0, 0.0, -speed)
 
     def roll_moment(rate):
         return tube_fins.compute_forces_and_moments(
-            stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, rate), *AIR
+            stream_velocity, speed, 0.3, rho, (0, 0, 0), (0, 0, rate)
         )[5]
 
     dynamic_pressure = 0.5 * rho * speed**2
@@ -154,13 +150,13 @@ def test_tube_fins_damp_a_roll_rate(tube_fins):
 
 def test_tube_fins_roll_rate_does_not_change_the_normal_force(tube_fins):
     rho, speed = 1.2, 100.0
-    stream_velocity = Vector([speed * np.sin(0.05), 0.0, -speed * np.cos(0.05)])
+    stream_velocity = (speed * np.sin(0.05), 0.0, -speed * np.cos(0.05))
 
     still = tube_fins.compute_forces_and_moments(
-        stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, 0), *AIR
+        stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, 0)
     )
     rolling = tube_fins.compute_forces_and_moments(
-        stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, 10.0), *AIR
+        stream_velocity, speed, 0.3, rho, Vector([0, 0, 0]), (0, 0, 10.0)
     )
 
     assert still[0] > 0
