@@ -320,6 +320,9 @@ def test_the_hinge_position_sets_where_a_fin_moves_to_when_it_turns():
     )
     with pytest.raises(ValueError, match="hinge position"):
         ControlFins(fin, n=4, hinge_position=1.5)
+    with pytest.raises(ValueError, match="hinge position"):
+        middle.hinge_position = 1.5
+    assert middle.hinge_position == 0.5
 
 
 def test_the_hinge_position_is_saved_and_printed(capsys):
@@ -530,6 +533,21 @@ def test_changed_defaults_and_limits_are_saved():
     loaded = ControlFins.from_dict(fins.to_dict())
     assert loaded.control_defaults == fins.control_defaults
     assert loaded.control_limits == fins.control_limits
+
+
+def test_the_slopes_of_loaded_fins_are_those_at_the_saved_defaults():
+    """The slopes of a deflected set differ from those of a straight one."""
+    data = ControlFins(_fin(), n=4).to_dict()
+    data["control_defaults"] = dict.fromkeys(data["control_defaults"], 0.4)
+    canted = ControlFins(_fin(cant_angle=math.degrees(0.4)), n=4)
+    straight = ControlFins(_fin(), n=4)
+
+    loaded = ControlFins.from_dict(data)
+
+    for name in ("cN_alpha", "cm_alpha", "cY_beta", "cn_beta"):
+        slope = getattr(loaded, name).slice("mach")(0.3)
+        assert slope == pytest.approx(getattr(canted, name).slice("mach")(0.3))
+        assert slope != pytest.approx(getattr(straight, name).slice("mach")(0.3))
 
 
 def test_moving_the_hinge_drops_the_frames_kept():

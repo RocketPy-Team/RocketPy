@@ -1191,7 +1191,14 @@ def test_csv_header_may_have_spaces_after_the_commas(tmp_path):
         ),
         ({"coefficients": {"cN": (0.4, ["mach"])}}, ValueError, "constant"),
         (
-            {"coefficients": {"cN": ([[0, 0.4], [0, 0.5], [1, 0.6]], ["mach"])}},
+            {
+                "coefficients": {
+                    "cN": (
+                        [[0, 0, 0.4], [0, 0, 0.5], [1, 0, 0.6], [1, 1, 0.7]],
+                        ["mach", "alpha"],
+                    )
+                }
+            },
             ValueError,
             "same input",
         ),
@@ -1211,6 +1218,22 @@ def test_bad_inputs_are_rejected_at_construction(kwargs, error, match):
     when the surface is built, with the coefficient named."""
     with pytest.raises(error, match=match):
         GenericSurface(*_area_length(), **kwargs)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_a_repeated_input_is_a_jump_only_in_a_linear_table():
+    """A table of one input that gives an input twice jumps there. Linear
+    interpolation follows the jump. A smooth interpolation cannot, so the
+    table is refused."""
+    rows = [[0, 0.3], [1, 0.4], [1, 0.5], [2, 0.6], [3, 0.7]]
+    surface = GenericSurface(*_area_length(), {"cN": (rows, ["mach"])})
+    assert surface.cN(0, 0, 1.5, 0, 0, 0, 0) == pytest.approx(0.55)
+
+    for interpolation in ("akima", "pchip"):
+        with pytest.raises(ValueError, match="same input"):
+            GenericSurface(
+                *_area_length(), {"cN": (rows, ["mach"])}, interpolation=interpolation
+            )
 
 
 def test_duplicate_csv_variable_is_rejected(tmp_path):

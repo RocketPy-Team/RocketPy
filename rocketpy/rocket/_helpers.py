@@ -144,11 +144,13 @@ _PROBE_MACHS = (0.3, 0.9, 2.0)
 
 def _is_linear_by_construction(surface):
     """Whether the forces of ``surface`` are linear in the flow angles whatever
-    its data: the Barrowman surfaces, and a linear generic surface whose
-    derivatives do not themselves depend on the angles."""
+    its data: the Barrowman surfaces, and a linear generic surface given in the
+    body frame whose derivatives do not themselves depend on the angles. One
+    given in the wind frame is linear in that frame only: turning its lift and
+    drag into the body frame brings in the sine and cosine of the angles."""
     if isinstance(surface, _BarrowmanSurface):
         return True
-    if isinstance(surface, LinearGenericSurface):
+    if isinstance(surface, LinearGenericSurface) and surface.force_convention == "body":
         # pylint: disable-next=protected-access
         names = surface._get_default_coefficients()
         return not any(
@@ -225,8 +227,7 @@ def is_incidence_linear(rocket):
         """Change of a coefficient per radian between neighboring angles."""
         if not _varies_with(coefficient, ("alpha", "beta")[angle_index]):
             return np.zeros(intervals)
-        args = surface._reference_arguments()
-        args[2] = mach
+        args = surface._reference_arguments(mach)
         values = []
         for angle in _PROBE_ANGLES:
             args[angle_index] = angle
@@ -268,8 +269,7 @@ def is_incidence_linear(rocket):
                         getattr(surface, moment), surface, angle_index, mach
                     )
                 else:
-                    args = surface._reference_arguments()
-                    args[2] = mach
+                    args = surface._reference_arguments(mach)
                     forces = getattr(surface, force_slope)(*args)
                     moments = getattr(surface, moment_slope)(*args)
                 weight = surface.reference_area / rocket.area
@@ -479,13 +479,13 @@ def moment_slopes_left_out(rocket, surface, position, lift_slope, side_slope):
         couple = csys * ref_factor * surface.reference_length
 
         def pitch_couple(mach):
-            args = (0.0, 0.0, mach, 0.0, 0.0, 0.0, 0.0)
+            args = surface._reference_arguments(mach)
             if surface.cN_alpha.get_value_opt(*args) != 0:
                 return 0.0
             return couple * surface.cm_alpha.get_value_opt(*args)
 
         def yaw_couple(mach):
-            args = (0.0, 0.0, mach, 0.0, 0.0, 0.0, 0.0)
+            args = surface._reference_arguments(mach)
             if surface.cY_beta.get_value_opt(*args) != 0:
                 return 0.0
             return -couple * surface.cn_beta.get_value_opt(*args)
@@ -790,12 +790,13 @@ def aerodynamic_damping(rocket, alpha, beta, mach, time, plane="pitch"):
     if rocket._is_incidence_linear and not rocket._uses_rate_coefficients:
         damping = 0.0
         for surface, position in stability_surfaces(rocket):
+            args = surface._reference_arguments(mach)
             if plane == "yaw":
                 # A restoring side force has a negative dCY/dbeta
-                slope = -surface.cY_beta.get_value_opt(0, 0, mach, 0, 0, 0, 0)
+                slope = -surface.cY_beta.get_value_opt(*args)
                 center = surface.aerodynamic_center_yaw
             else:
-                slope = surface.cN_alpha.get_value_opt(0, 0, mach, 0, 0, 0, 0)
+                slope = surface.cN_alpha.get_value_opt(*args)
                 center = surface.aerodynamic_center
             arm = (
                 position.z + rocket._csys * center.get_value_opt(mach) - center_of_mass
@@ -1038,6 +1039,26 @@ def _linear_lumping(evaluate, shape, condition, rates):
     return values
 
 
+def _planes_are_coupled(rocket, angles):
+    """Whether wind in the pitch plane also pushes ``rocket`` sideways, as
+    canted individual fins do. One plane then does not describe the rocket,
+    even an axisymmetric one."""
+    for phase in ("power_off", "power_on"):
+        evaluate = _surfaces_evaluator(rocket, phase)
+        largest = np.max(
+            [
+                np.abs(evaluate(mach, alpha=angle))
+                for mach in _PROBE_MACHS
+                for angle in angles
+            ],
+            axis=0,
+        )
+        c_normal, c_side, _, c_pitch, c_yaw, _ = largest
+        if c_side > 1e-6 * c_normal + _ZERO or c_yaw > 1e-6 * c_pitch + _ZERO:
+            return True
+    return False
+
+
 def _angle_axes(angles, axisymmetric):
     """The angle axes of the table model and their names. An axisymmetric
     rocket is swept in one plane, over the total angle of attack."""
@@ -1265,6 +1286,7 @@ def full_body_coefficients(  # pylint: disable=too-many-locals
         and rocket.is_axisymmetric
         and not control_axes
         and rates != "at_each_angle"
+        and not _planes_are_coupled(rocket, angles)
     )
     angle_axes, angle_names = _angle_axes(angles, axisymmetric)
 

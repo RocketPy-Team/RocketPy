@@ -1,6 +1,7 @@
 """Unit tests for a flight's control inputs: a dictionary from channel name to
 value. They use stand-ins for the flight, so no simulation is run."""
 
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -82,6 +83,8 @@ def test_a_controllable_checks_its_controls_when_built():
         Controllable("Gimbal", ("pitch",), control_defaults={"yaw": 0})
     with pytest.raises(ValueError, match="must not be larger"):
         Controllable("Gimbal", ("pitch",), control_limits={"pitch": (1, -1)})
+    with pytest.raises(ValueError, match="both must be numbers"):
+        Controllable("Gimbal", ("pitch",), control_limits={"pitch": (0, math.nan)})
 
 
 @pytest.mark.parametrize(

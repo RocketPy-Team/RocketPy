@@ -7,6 +7,7 @@ from rocketpy import (
     Accelerometer,
     AirBrakes,
     Barometer,
+    ContinuousController,
     ControlFins,
     Controller,
     FreeFormFins,
@@ -535,3 +536,18 @@ def test_an_eccentricity_half_that_was_left_out_is_still_drawn(calisto):
 
     assert "cp_eccentricity_y" in stochastic.last_rnd_dict
     assert stochastic.last_rnd_dict["cp_eccentricity_y"] == rocket.cp_eccentricity_y
+
+
+def test_a_continuous_controller_given_with_air_brakes_is_carried_once(
+    stochastic_calisto, calisto_robust
+):
+    controller = ContinuousController(
+        lambda states, controls, conditions: {}, name="Continuous"
+    )
+    calisto_robust.add_controller(controller)
+    brakes = AirBrakes(0.5, reference_area=0.01, name="Brakes")
+    stochastic_calisto.add_air_brakes(brakes, controller)
+
+    sampled = stochastic_calisto.create_object()
+
+    assert len(sampled.continuous_controllers) == 1

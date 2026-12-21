@@ -1,4 +1,5 @@
 import keyword
+import math
 
 from rocketpy.control._helpers import (
     _LOAD_ERRORS,
@@ -170,10 +171,10 @@ class Controllable:
                 raise ValueError(
                     f"{what} must be (low, high) or None, got {bounds!r}."
                 ) from error
-            if low > high:
+            if math.isnan(low) or math.isnan(high) or low > high:
                 raise ValueError(
-                    f"{what} are ({low}, {high}): the first must not be larger "
-                    "than the second."
+                    f"{what} are ({low}, {high}): both must be numbers and the "
+                    "first must not be larger than the second."
                 )
         for setting, given in (
             ("control_defaults", defaults),

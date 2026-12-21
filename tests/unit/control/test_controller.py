@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from rocketpy import AirBrakes, Controller, GenericSurface, Rocket
+from rocketpy import AirBrakes, Controller, Function, GenericSurface, Rocket
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 from rocketpy.control._helpers import initial_controls
 from rocketpy.control._legacy import _PositionalController
@@ -283,6 +283,22 @@ def test_air_brakes_without_a_sampling_rate_still_run_at_every_step():
 
     assert controller.is_continuous
     assert not controller.is_discrete
+
+
+def test_a_controller_without_a_sampling_rate_is_printed(capsys):
+    controller = _air_brakes_without_a_sampling_rate()
+    flight = SimpleNamespace(
+        controllers=[controller],
+        state_history={},
+        rocket=SimpleNamespace(continuous_controllers=[]),
+    )
+
+    controller.info()
+    _FlightPrints.controllers(SimpleNamespace(flight=flight))
+
+    out = capsys.readouterr().out
+    assert "Sampling rate: every solver step" in out
+    assert "Sampling Rate: every solver step" in out
 
 
 def test_air_brakes_without_a_sampling_rate_are_saved_and_loaded():
@@ -574,3 +590,13 @@ def test_controllers_with_the_same_name_print_as_their_records_name(capsys):
     out = capsys.readouterr().out
     assert "Controller: Ctl\n" in out
     assert "Controller: Ctl 2\n" in out
+
+
+def test_a_control_named_like_a_dict_method_is_printed(capsys):
+    """The controls are read by key, so ``values`` is a name like any other."""
+    level = Function([[0.0, 0.1], [1.0, 0.4]], interpolation="previous")
+    flight = SimpleNamespace(controls={"Flap": {"values": level}})
+
+    _FlightPrints.controls(SimpleNamespace(flight=flight))
+
+    assert "Flap.values" in capsys.readouterr().out

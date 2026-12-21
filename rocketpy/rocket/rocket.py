@@ -1364,12 +1364,14 @@ class Rocket:
         pitch_left_out, yaw_left_out = [], []
         for aero_surface, position in surfaces:
             # Force-curve slopes as Functions of Mach, from the surface's
-            # coefficient derivatives sliced at zero alpha/beta and zero
-            # rates. The yaw slope is the sign-flipped ``cY_beta`` so an
-            # axisymmetric surface gives the same signed weight as the pitch
-            # plane (their margins then coincide when symmetric).
-            lift_coeff_der = aero_surface.cN_alpha.slice("mach")
-            side_coeff_der = -1.0 * aero_surface.cY_beta.slice("mach")
+            # coefficient derivatives sliced at zero alpha/beta, zero rates and
+            # the controls at their defaults. The yaw slope is the sign-flipped
+            # ``cY_beta`` so an axisymmetric surface gives the same signed
+            # weight as the pitch plane (their margins then coincide when
+            # symmetric).
+            at = aero_surface.control_defaults
+            lift_coeff_der = aero_surface.cN_alpha.slice("mach", at=at)
+            side_coeff_der = -1.0 * aero_surface.cY_beta.slice("mach", at=at)
             cp_z = aero_surface.aerodynamic_center
             cp_z_yaw = aero_surface.aerodynamic_center_yaw
             # ref_factor corrects force for different reference areas
@@ -2387,7 +2389,9 @@ class Rocket:
           ``cl`` are then tables of ``alpha_total`` and ``mach``, and ``cY``
           and ``cn`` are left out since they follow from ``cN`` and ``cm``
           by the split along the crossflow (see
-          :class:`GenericSurface`).
+          :class:`GenericSurface`). A rocket that wind in one plane also
+          pushes sideways, as canted individual fins do, keeps the tables
+          over both angles.
           The rate terms are added as in the linear model, ``cN_q``,
           ``cm_q``, ``cY_r``, ``cn_r``, ``cl_p`` and any other non-zero one,
           each a curve over Mach.

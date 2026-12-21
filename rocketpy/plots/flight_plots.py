@@ -4132,9 +4132,7 @@ class _FlightPlots:  # pylint: disable=too-many-public-methods
             readings = history[name]
             for label, unit in sensor.channels:
                 if label in readings:
-                    groups.setdefault((name, unit), []).append(
-                        (label, getattr(readings, label))
-                    )
+                    groups.setdefault((name, unit), []).append((label, readings[label]))
         if not groups:
             print("No sensor readings to plot.")
             return

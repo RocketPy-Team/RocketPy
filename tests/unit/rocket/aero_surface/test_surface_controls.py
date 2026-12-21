@@ -2,6 +2,7 @@
 coefficients read, and how they are saved."""
 
 import warnings
+from copy import deepcopy
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from rocketpy import (
 )
 from rocketpy.control._helpers import initial_controls
 from rocketpy.mathutils.vector_matrix import Vector
+from rocketpy.rocket._helpers import aerodynamic_damping
 
 DENSITY = Function(lambda z: 1.16)
 VISCOSITY = Function(lambda z: 1.8e-5)
@@ -336,3 +338,69 @@ def test_prints_and_plots_read_the_surface_at_its_defaults(capsys):
     surface.prints.coefficients()
     expected = 2 * np.deg2rad(5) + 0.1
     assert f"cN = {expected:.4f}" in capsys.readouterr().out
+
+
+def test_one_control_name_given_alone_names_a_column_of_a_csv(tmp_path):
+    path = tmp_path / "table.csv"
+    path.write_text("mach,flap,cl\n0,0,0\n0,1,1\n1,0,0\n1,1,1\n")
+    surface = GenericSurface.from_csv(str(path), 1, 0.2, controls="flap")
+    assert surface.controls == ("flap",)
+    assert surface.cl(0, 0, 0.5, 0, 0, 0, 0, 0.5) == pytest.approx(0.5)
+
+
+def test_slopes_that_depend_on_a_control_are_read_at_its_default(
+    calisto_robust, capsys
+):
+    """The stability of the rocket and its printout take the slopes with the
+    controls at their defaults, as the aerodynamic center of the surface does."""
+
+    def add(rocket, lift, side, moment, **controls):
+        flap = LinearGenericSurface(
+            rocket.area,
+            2 * rocket.radius,
+            {"cN_alpha": lift, "cY_beta": side, "cm_alpha": moment},
+            name="Flap",
+            **controls,
+        )
+        rocket.add_surfaces(flap, 0.5)
+
+    fixed = deepcopy(calisto_robust)
+    add(fixed, 3.0, -3.0, 0.1)
+    add(
+        calisto_robust,
+        lambda flap: 2 + flap,
+        lambda flap: -2 - flap,
+        lambda flap: 0.1 * flap,
+        controls=("flap",),
+        control_defaults={"flap": 1.0},
+    )
+
+    for name in ("total_lift_coeff_der", "total_side_coeff_der"):
+        expected = getattr(fixed, name)(0.3)
+        assert getattr(calisto_robust, name)(0.3) == pytest.approx(expected)
+    for name in ("aerodynamic_center", "aerodynamic_center_yaw"):
+        expected = getattr(fixed, name)(0.3)
+        assert getattr(calisto_robust, name)(0.3) == pytest.approx(expected)
+    for plane in ("pitch", "yaw"):
+        assert aerodynamic_damping(
+            calisto_robust, 0, 0, 0.3, 0, plane
+        ) == pytest.approx(aerodynamic_damping(fixed, 0, 0, 0.3, 0, plane))
+    calisto_robust.prints.rocket_aerodynamics_quantities()
+    assert "Flap Lift Coefficient Derivative: 3.000/rad" in capsys.readouterr().out
+
+
+def test_a_pure_couple_that_depends_on_a_control_is_read_at_its_default(
+    calisto_robust,
+):
+    """A surface with a moment slope and no force slope."""
+    without = calisto_robust.aerodynamic_center(0.3)
+    couple = LinearGenericSurface(
+        calisto_robust.area,
+        2 * calisto_robust.radius,
+        {"cm_alpha": lambda mach, flap: 0.5 * flap},
+        controls=("flap",),
+        control_defaults={"flap": 1.0},
+    )
+    calisto_robust.add_surfaces(couple, 0.5)
+    shift = 0.5 * 2 * calisto_robust.radius / calisto_robust.total_lift_coeff_der(0.3)
+    assert calisto_robust.aerodynamic_center(0.3) == pytest.approx(without + shift)

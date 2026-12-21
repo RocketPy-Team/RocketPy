@@ -940,6 +940,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 ),
             ]
         )
+        self.__save_controls_to_last_row()
         self.t, *self.y_sol = self.solution.raw_row(-1)
 
         self.__set_ode_solver(self.ode_solver)
@@ -1166,7 +1167,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                     self.__end_on_solver_failure(phase, phase_index, failure)
                     break
                 self.__process_events(phase, phase_index)
-                self.__store_row_controls()
+                self.__save_controls_to_last_row()
             if phase.over:
                 break
             # The node the solver ran to, which an event may have moved
@@ -1244,6 +1245,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         events = events_sampled_at(split_events(self)[2], phase.node)
         if events:
             call_events(self, events, phase, phase_index, phase.node, self.y_sol)
+            self.__save_controls_to_last_row()
 
     def __set_solver_bound(self, phase, t_bound):
         """Set the time the phase's solver runs to."""
@@ -1326,23 +1328,16 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Ensure the solver is marked running so the loop continues.
         phase.solver.status = "running"
 
-    def __store_row_controls(self):
-        """Store a copy of the control inputs with every row that has none.
+    def __save_controls_to_last_row(self):
+        """Store a copy of the control inputs with the last row.
 
-        Called once per solver step, after the step's events are handled, so
-        a row carries what its events wrote. The rows without controls are the
-        ones written since the last call: normally just the step's own row,
-        plus the flight's first row on the first call. A row an event inserts
-        at its exact time gets its controls when it is inserted.
+        Called with the flight's first row, after the events of each solver
+        step and after the events of each time node, so a row carries what its
+        events wrote. A row an event inserts at its exact time gets its
+        controls when it is inserted.
         """
-        controls = self.solution._controls
-        index = len(controls) - 1
-        if index < 0 or controls[index] is not None:
-            return
-        stored = dict(self._controls)
-        while index >= 0 and controls[index] is None:
-            self.solution._set_controls(index, stored)
-            index -= 1
+        if self.solution._controls[-1] != self._controls:
+            self.solution._set_controls(-1, dict(self._controls))
 
     def __finalize_simulation(self):
         """Finalize and cache simulation outputs."""
