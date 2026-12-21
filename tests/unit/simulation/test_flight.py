@@ -16,6 +16,7 @@ from rocketpy import (
     Event,
     Flight,
     Function,
+    GenericMotor,
     LinearGenericSurface,
     Rocket,
 )
@@ -1636,3 +1637,49 @@ def test_time_trigger_after_rail_exit_still_deploys(
     assert [(round(t, 6), p.name) for t, p in flight.parachute_events] == [
         (1.0, "early")
     ]
+
+
+def test_a_flight_starting_in_the_air_has_its_power_off_drag_until_ignition():
+    """A flight started already moving, with a motor that ignites 2 s into
+    it, flies with its power-off drag until then, whatever its power-on
+    drag."""
+    env = Environment()
+
+    def rocket(power_on_drag):
+        motor = GenericMotor(
+            thrust_source=500,
+            burn_time=(2.0, 3.0),
+            chamber_radius=0.03,
+            chamber_height=0.3,
+            chamber_position=0.15,
+            propellant_initial_mass=0.5,
+            nozzle_radius=0.02,
+            dry_mass=0.3,
+            center_of_dry_mass_position=0.15,
+            dry_inertia=(0.01, 0.01, 0.001),
+        )
+        built = Rocket(
+            radius=0.06,
+            mass=8.0,
+            inertia=(4.0, 4.0, 0.03),
+            power_off_drag=0.5,
+            power_on_drag=power_on_drag,
+            center_of_mass_without_motor=0.0,
+        )
+        built.add_motor(motor, position=-0.5)
+        return built
+
+    # 1000 m up, 150 m/s straight up, nose up
+    initial = [0, 0, 0, 1000, 0, 0, 150, 1, 0, 0, 0, 0, 0, 0]
+    speeds = [
+        Flight(
+            rocket(power_on_drag),
+            env,
+            rail_length=1,
+            initial_solution=initial,
+            max_time=1.5,
+        ).vz(1.5)
+        for power_on_drag in (0.5, 5.0)
+    ]
+
+    assert speeds[1] == pytest.approx(speeds[0])

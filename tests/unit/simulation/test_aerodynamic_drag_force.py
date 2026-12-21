@@ -11,9 +11,11 @@ from rocketpy.mathutils import Vector
 from rocketpy.simulation.helpers.flight_derivatives import _compute_drag_area
 
 
-def _flight_stand_in(power_off_drag, power_on_drag, burn_out_time=3.0):
+def _flight_stand_in(
+    power_off_drag, power_on_drag, burn_out_time=3.0, burn_start_time=0.0
+):
     """The part of a flight the drag helper reads: the rocket and its motor's
-    burn out time."""
+    burn times."""
     rocket = Rocket(
         radius=0.05,
         mass=10,
@@ -22,7 +24,9 @@ def _flight_stand_in(power_off_drag, power_on_drag, burn_out_time=3.0):
         power_on_drag=power_on_drag,
         center_of_mass_without_motor=0,
     )
-    rocket.motor = SimpleNamespace(burn_out_time=burn_out_time)
+    rocket.motor = SimpleNamespace(
+        burn_start_time=burn_start_time, burn_out_time=burn_out_time
+    )
     return SimpleNamespace(
         rocket=rocket,
         _controls={},
@@ -122,6 +126,20 @@ def test_rocket_drag_curve_follows_the_motor_burn():
     )
     assert before == pytest.approx(0.4 * flight.rocket.area)
     assert after == pytest.approx(0.6 * flight.rocket.area)
+
+
+@pytest.mark.parametrize(("time", "drag"), [(1.0, 0.6), (2.0, 0.4), (5.0, 0.6)])
+def test_rocket_drag_is_power_off_before_the_motor_ignites(time, drag):
+    """A motor that ignites at 2 s burns from then to its burn out at 3 s."""
+    flight = _flight_stand_in(
+        power_off_drag=0.6, power_on_drag=0.4, burn_out_time=3.0, burn_start_time=2.0
+    )
+
+    drag_area = _compute_drag_area(
+        flight, time, _head_on(50.0), 50.0, 0.15, 1.2, 0, (0, 0, 0)
+    )
+
+    assert drag_area == pytest.approx(drag * flight.rocket.area)
 
 
 @pytest.mark.parametrize("equations", ["u_dot", "u_dot_generalized"])

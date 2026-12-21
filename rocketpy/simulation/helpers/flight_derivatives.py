@@ -65,9 +65,10 @@ def _compute_drag_area(
     )
     reduced_per_length = 1 / (2 * stream_speed) if stream_speed > 0 else 0.0
     reduced = 2 * rocket.radius * reduced_per_length
+    motor = rocket.motor
     drag_7d = (
         rocket.power_on_drag_7d
-        if time < rocket.motor.burn_out_time
+        if motor.burn_start_time <= time < motor.burn_out_time
         else rocket.power_off_drag_7d
     )
     drag_area = rocket.area * drag_7d(
