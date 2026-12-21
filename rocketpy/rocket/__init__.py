@@ -2,6 +2,7 @@ from rocketpy.control.controller import Controller
 from rocketpy.rocket.aero_surface import (
     AeroSurface,
     AirBrakes,
+    BodyTube,
     ControlFins,
     EllipticalFin,
     EllipticalFins,

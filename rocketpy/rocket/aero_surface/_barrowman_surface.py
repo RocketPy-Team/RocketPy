@@ -3,6 +3,16 @@ import math
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
+from rocketpy.rocket.aero_surface._body_lift import (
+    crossflow_force_along_a_tube,
+    crossflow_force_at_a_point,
+    finite_length_factor,
+)
+from rocketpy.rocket.aero_surface._helpers import (
+    _NO_CROSSFLOW,
+    _computed_together,
+    _wind_axes,
+)
 from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
 from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 
@@ -21,16 +31,32 @@ class _BarrowmanSurface(GenericSurface):
     test keeps the two in agreement. The slopes ``cN_alpha`` and ``cY_beta``
     are used for the stability margin and the center of pressure.
 
+    The parts of the rocket's body (nose cones, body tubes and tails) also
+    have a body lift: the drag of the air that crosses them sideways, which
+    grows with the square of the sine of the angle of attack and acts at the
+    centroid of the part's side-view area (see ``_body_lift.py``). It is in
+    ``cN`` and ``cY``, and in ``cm`` and ``cn`` since it does not act at
+    ``cpz``, and :meth:`compute_forces_and_moments` adds it to the Barrowman
+    force. It is only there once the rocket has a body tube, which is how
+    the rocket knows the length of its whole body.
+
     Subclasses must set ``self.clalpha`` (a Function of Mach) and the geometric
     center of pressure before calling ``super().__init__``. Fins must also
     provide ``roll_parameters``, ``[clf_delta, cld_omega, cant_angle_rad]``,
-    with the two coefficients taken at zero cant.
+    with the two coefficients taken at zero cant. Body parts provide
+    ``planform_area`` and ``planform_centroid``.
     """
 
     # Geometry-defined Barrowman surfaces are axisymmetric by construction
     # (``cY_beta = -cN_alpha``, etc.), so they contribute identically to the
     # pitch and yaw planes. The individual ``Fin`` overrides this back to False.
     is_axisymmetric = True
+
+    # Length of the rocket's whole body divided by the rocket's diameter.
+    _body_fineness = None
+    # Whether the body lift is summed along the surface's length, as for a
+    # body tube, or taken as one force at the centroid of the side-view area
+    _body_lift_along_length = False
 
     def _geometry_changed(self):
         """Rebuild the coefficients after a change to the geometry, and count
@@ -40,6 +66,26 @@ class _BarrowmanSurface(GenericSurface):
         self.evaluate_coefficients()
         self._evaluate_stability_derivatives()
         self._version += 1
+
+    def _set_body_fineness(self, fineness):
+        """Take the length-to-diameter ratio of the rocket's whole body, or
+        ``None`` for a rocket without a body tube, and rebuild the
+        coefficients if it changed. The rocket calls this on its body parts,
+        and what it gives follows from the surfaces and their positions, which
+        the rocket already watches: the change is not counted as one of the
+        surface."""
+        if fineness == self._body_fineness:
+            return
+        self._body_fineness = fineness
+        if not hasattr(self, "cN_alpha"):
+            return  # Still being built: the constructor builds the coefficients
+        self.evaluate_coefficients()
+        if fineness is None:
+            # Without body lift the whole force acts at the center of pressure
+            self.cm = self._as_coefficient(0, "cm")
+            self.cn = self._as_coefficient(0, "cn")
+            self._needs_reynolds = False
+        self._evaluate_stability_derivatives()
 
     def _bind_coefficients(self):
         """Rebuild the coefficients, which read the geometry of the surface
@@ -99,7 +145,9 @@ class _BarrowmanSurface(GenericSurface):
         the force coefficients ``cN`` and ``cY`` and, for fins, the roll
         coefficients ``cl_0``, ``cl_p`` and ``cl``. The geometric center of
         pressure is carried by the force application point (not the moment
-        coefficients), so ``cm_alpha`` / ``cn_beta`` are zero.
+        coefficients), so ``cm_alpha`` / ``cn_beta`` are zero. A body part
+        with body lift also gets ``cm`` and ``cn`` (see
+        :meth:`_evaluate_body_lift_coefficients`).
         """
         clalpha = self.clalpha  # normal-force-curve slope, a Function of Mach
 
@@ -116,16 +164,19 @@ class _BarrowmanSurface(GenericSurface):
         self.cm_alpha = self._mach_coefficient(lambda mach: 0.0, "cm_alpha")
         self.cn_beta = self._mach_coefficient(lambda mach: 0.0, "cn_beta")
 
-        # The classic normal force (see compute_forces_and_moments) written as
-        # coefficients: ``clalpha * total angle of attack`` in the plane of the
-        # wind, split between the pitch and yaw planes along the crossflow.
-        total_normal = self._as_coefficient(
-            lambda alpha_total, mach: clalpha.get_value_opt(mach) * alpha_total,
-            "cN",
-        )
-        c_normal, c_side = self._split_along_crossflow(total_normal, ("cN", "cY"))
-        self.cN = self._as_coefficient(c_normal, "cN")
-        self.cY = self._as_coefficient(c_side, "cY")
+        # The Barrowman normal force: ``clalpha * total angle of attack`` in
+        # the plane of the wind, split between the pitch and yaw planes along
+        # the crossflow.
+        if self._body_fineness is not None:
+            self._evaluate_body_lift_coefficients()
+        else:
+            total_normal = self._as_coefficient(
+                lambda alpha_total, mach: clalpha.get_value_opt(mach) * alpha_total,
+                "cN",
+            )
+            c_normal, c_side = self._split_along_crossflow(total_normal, ("cN", "cY"))
+            self.cN = self._as_coefficient(c_normal, "cN")
+            self.cY = self._as_coefficient(c_side, "cY")
 
         # Fin roll forcing (cant) and damping, when present. The cant angle is
         # read when the coefficient is evaluated, so a controller may change it
@@ -153,6 +204,80 @@ class _BarrowmanSurface(GenericSurface):
                 "cl",
             )
 
+    def _evaluate_body_lift_coefficients(self):
+        """Build ``cN``, ``cY``, ``cm`` and ``cn`` of a body part with body
+        lift: the Barrowman force plus the drag of the air crossing the part
+        sideways.
+
+        With ``c`` the velocity of the part relative to the air across the
+        rocket's axis, divided by the free-stream speed, the body lift per
+        unit of side-view area and of dynamic pressure is
+        ``-eta * Cdn * |c| * c``. A nose cone or a tail takes it as one force
+        at the centroid of its side-view area. A body tube sums it along its
+        length, where ``c`` changes when the rocket rotates: its coefficients
+        then also depend on the pitch and yaw rates.
+
+        The force is applied at the Barrowman center of pressure like the rest,
+        so its moment about that point goes in ``cm`` and ``cn``.
+        """
+        clalpha = self.clalpha.get_value_opt
+        fineness = self._body_fineness
+        reference_length = self.reference_length
+        area_ratio = self.planform_area / self.reference_area
+        # Mean diameter of the part, for the Reynolds number of its crossflow
+        diameter = self.planform_area / self.length
+        reynolds_ratio = diameter / self.reynolds_length
+        along_length = self._body_lift_along_length
+        length = self.length
+        # From the center of pressure to the centroid of the side-view area,
+        # along the body axis (toward the nose), over the reference length.
+        # The surface's own axis runs the other way, from the nose to the tail.
+        centroid_arm = (self.cpz - self.planform_centroid) / reference_length
+
+        def compute(args):
+            alpha, beta, mach, reynolds = args[:4]
+            u_x, u_y, u_z, _ = _wind_axes(alpha, beta)
+            crossflow = math.hypot(u_x, u_y)
+            # Barrowman force, in the plane of the wind
+            if crossflow > _NO_CROSSFLOW:
+                linear = clalpha(mach) * math.atan2(crossflow, u_z) / crossflow
+            else:
+                linear = 0.0
+            scale = finite_length_factor(fineness, mach) * area_ratio
+            reynolds = reynolds * reynolds_ratio
+            if along_length:
+                # A rotation moves the points of the tube ahead of its middle
+                # one way and the points behind it the other way
+                gradient_x = 2 * args[5] / reference_length
+                gradient_y = -2 * args[4] / reference_length
+                sum_x, sum_y, moment_x, moment_y = crossflow_force_along_a_tube(
+                    u_x, u_y, gradient_x, gradient_y, length, reynolds, mach
+                )
+                scale /= length
+                return (
+                    linear * u_y + scale * sum_y,
+                    -linear * u_x - scale * sum_x,
+                    scale * moment_y / reference_length,
+                    -scale * moment_x / reference_length,
+                )
+            drag_x, drag_y = crossflow_force_at_a_point(u_x, u_y, reynolds, mach)
+            body_normal, body_side = scale * drag_y, -scale * drag_x
+            return (
+                linear * u_y + body_normal,
+                -linear * u_x + body_side,
+                body_normal * centroid_arm,
+                body_side * centroid_arm,
+            )
+
+        variables = ["alpha", "beta", "mach", "reynolds"]
+        if along_length:
+            variables += ["pitch_rate", "yaw_rate"]
+        names = ("cN", "cY", "cm", "cn")
+        for name, function in zip(names, _computed_together(compute, variables, names)):
+            setattr(self, name, self._as_coefficient(function, name))
+        # The crossflow drag coefficient depends on the Reynolds number
+        self._needs_reynolds = True
+
     def compute_forces_and_moments(  # pylint: disable=unused-argument
         self,
         stream_velocity,
@@ -161,7 +286,10 @@ class _BarrowmanSurface(GenericSurface):
         rho,
         cp,
         omega,
-        *args,
+        density=None,
+        dynamic_viscosity=None,
+        z=0.0,
+        controls=None,
     ):
         """Compute the surface's forces and moments with the classic Barrowman
         method. Called at each simulation step.
@@ -172,7 +300,9 @@ class _BarrowmanSurface(GenericSurface):
         applied perpendicular to the body axis (along the transverse flow) at
         the geometric center of pressure, and its moment about the rocket's
         center of dry mass is the geometric transport ``cp ^ force``.
-        Fin sets add their roll moment on top.
+        Fin sets add their roll moment on top, and the parts of the body of a
+        rocket with a body tube add their body lift (see
+        :meth:`_body_lift_force_and_moment`).
 
         Parameters
         ----------
@@ -189,13 +319,22 @@ class _BarrowmanSurface(GenericSurface):
             the body frame (the force-application point; see
             :attr:`force_application_point`).
         omega : tuple of float
-            Body angular velocity about the x, y, z axes. Only the roll
-            component (``omega[2]``) is used, by fin sets.
-        *args
-            Extra positional arguments accepted for signature compatibility with
-            the generic surface (``density``, ``dynamic_viscosity``, ``z`` and
-            ``controls``); unused by the Barrowman model, whose only control is
-            ``active``.
+            Body angular velocity about the x, y, z axes. Fin sets use the roll
+            component (``omega[2]``), and the body lift of a body tube uses
+            the other two.
+        density : Function, optional
+            Atmospheric density as a function of altitude. Accepted to match
+            the generic surface; unused by the Barrowman model, which takes
+            the density from ``rho``.
+        dynamic_viscosity : Function, optional
+            Atmospheric dynamic viscosity as a function of altitude. Only used
+            for the Reynolds number of the body lift, together with ``z``.
+            Without it the Reynolds number is taken as zero.
+        z : float, optional
+            Altitude of the surface above sea level, in meters.
+        controls : sequence of float, optional
+            Accepted to match the generic surface; unused by the Barrowman
+            model, whose only control is ``active``.
 
         Returns
         -------
@@ -223,10 +362,80 @@ class _BarrowmanSurface(GenericSurface):
                 force = Vector([R1, R2, R3])
                 M1, M2, M3 = cp ^ force
 
+        if self._body_fineness is not None and stream_speed > 0:
+            body_x, body_y, body_m1, body_m2 = self._body_lift_force_and_moment(
+                stream_vx,
+                stream_vy,
+                stream_speed,
+                stream_mach,
+                rho,
+                omega,
+                dynamic_viscosity,
+                z,
+            )
+            R1 += body_x
+            R2 += body_y
+            # Moment about the center of pressure, then from there to the
+            # center of dry mass (the force has no component along the axis)
+            M1 += body_m1 - cp[2] * body_y
+            M2 += body_m2 + cp[2] * body_x
+            M3 += cp[0] * body_y - cp[1] * body_x
+
         # Fin roll (cant forcing + rate damping); zero for non-fin surfaces.
         M3 += self._roll_moment(stream_speed, stream_mach, rho, omega)
 
         return R1, R2, R3, M1, M2, M3
+
+    def _body_lift_force_and_moment(
+        self, stream_vx, stream_vy, stream_speed, mach, rho, omega, dynamic_viscosity, z
+    ):
+        """Body lift of the surface in flight: the force components along the
+        body x and y axes, in newtons, and its moments about those axes taken
+        at the surface's center of pressure, in newton meters.
+
+        The same force that :meth:`_evaluate_body_lift_coefficients` writes as
+        coefficients, computed here from the flight's values, which are those
+        :meth:`compute_forces_and_moments` takes.
+        """
+        # Reynolds number of the free stream over one meter
+        reynolds_per_meter = 0.0
+        if dynamic_viscosity is not None:
+            viscosity = dynamic_viscosity.get_value_opt(z)
+            if viscosity > 0:
+                reynolds_per_meter = rho * stream_speed / viscosity
+        # Velocity of the surface relative to the air across the axis, over
+        # the free-stream speed. The force opposes it.
+        u_x = -stream_vx / stream_speed
+        u_y = -stream_vy / stream_speed
+        # Mean diameter of the part, for the Reynolds number of its crossflow
+        reynolds = reynolds_per_meter * self.planform_area / self.length
+        scale = (
+            -0.5
+            * rho
+            * stream_speed**2
+            * finite_length_factor(self._body_fineness, mach)
+            * self.planform_area
+        )
+        if self._body_lift_along_length:
+            # A rotation moves the points of the tube ahead of its middle one
+            # way and the points behind it the other way
+            sum_x, sum_y, moment_x, moment_y = crossflow_force_along_a_tube(
+                u_x,
+                u_y,
+                omega[1] / stream_speed,
+                -omega[0] / stream_speed,
+                self.length,
+                reynolds,
+                mach,
+            )
+            scale /= self.length
+            return scale * sum_x, scale * sum_y, -scale * moment_y, scale * moment_x
+        drag_x, drag_y = crossflow_force_at_a_point(u_x, u_y, reynolds, mach)
+        force_x, force_y = scale * drag_x, scale * drag_y
+        # From the center of pressure to the centroid of the side-view area,
+        # toward the nose (the surface's own axis runs from the nose to the tail)
+        arm = self.cpz - self.planform_centroid
+        return force_x, force_y, -arm * force_y, arm * force_x
 
     def _roll_moment(self, stream_speed, mach, rho, omega):
         """Roll moment from the linear roll coefficients: cant forcing plus

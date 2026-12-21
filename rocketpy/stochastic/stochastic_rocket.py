@@ -10,6 +10,7 @@ from rocketpy.motors.motor import GenericMotor, Motor
 from rocketpy.motors.solid_motor import SolidMotor
 from rocketpy.rocket.aero_surface import (
     AirBrakes,
+    BodyTube,
     EllipticalFins,
     FreeFormFins,
     NoseCone,
@@ -26,6 +27,7 @@ from rocketpy.tools import _seed_sequence_from, _seed_sequence_to_int
 
 from .stochastic_aero_surfaces import (
     StochasticAirBrakes,
+    StochasticBodyTube,
     StochasticEllipticalFins,
     StochasticFreeFormFins,
     StochasticNoseCone,
@@ -40,7 +42,7 @@ from .stochastic_solid_motor import StochasticSolidMotor
 # TODO: Private methods of this class should be double underscored
 
 # Surfaces with a stochastic version, which is added with the ``add_*`` methods
-_DISPERSED_SURFACES = (NoseCone, TrapezoidalFins, EllipticalFins, Tail)
+_DISPERSED_SURFACES = (NoseCone, TrapezoidalFins, EllipticalFins, Tail, BodyTube)
 
 
 class StochasticRocket(StochasticModel):
@@ -418,6 +420,24 @@ class StochasticRocket(StochasticModel):
             Tail,
             StochasticTail,
             "`tail` must be of Tail or StochasticTail type",
+        )
+
+    def add_body_tube(self, body_tube, position=None):
+        """Adds a stochastic body tube to the stochastic rocket.
+
+        Parameters
+        ----------
+        body_tube : StochasticBodyTube or BodyTube
+            The body tube to be added to the stochastic rocket.
+        position : tuple, list, int, float, optional
+            The position of the body tube.
+        """
+        self._add_surfaces(
+            body_tube,
+            position,
+            BodyTube,
+            StochasticBodyTube,
+            "`body_tube` must be of BodyTube or StochasticBodyTube type",
         )
 
     def add_parachute(self, parachute):
@@ -852,6 +872,9 @@ class StochasticRocket(StochasticModel):
         rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
         rocket.stability_phase = self.obj.stability_phase
+        # Sampled lengths and positions make the body parts overlap or leave
+        # small gaps in every sample: no need to warn about each one
+        rocket._warns_about_body_parts = False
 
         if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
             cp_ecc_x, cp_ecc_y = self._create_eccentricities(
