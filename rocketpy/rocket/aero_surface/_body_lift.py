@@ -29,6 +29,7 @@ References
 """
 
 import math
+from functools import lru_cache
 
 from rocketpy.mathutils.function import Function
 
@@ -53,8 +54,9 @@ _ETA_BY_LOG_FINENESS = Function(
 )
 # The factor is 1 at supersonic speed [1]. The Mach numbers between which it
 # gets there are a choice made here.
+_ETA_LOW_SPEED_UNTIL = 0.8
 _ETA_SUPERSONIC_SHARE = Function(
-    [(0.8, 0.0), (1.1, 1.0)],
+    [(_ETA_LOW_SPEED_UNTIL, 0.0), (1.1, 1.0)],
     "Mach number",
     "Share of the supersonic finite-length factor",
     interpolation="linear",
@@ -153,6 +155,13 @@ _GAUSS_WEIGHTS = (
 _SLOW_ROTATION = 1e-3
 
 
+@lru_cache(maxsize=256)
+def _low_speed_finite_length_factor(fineness):
+    """Factor ``eta`` at low speed. Kept for the last bodies asked for, since
+    a flight asks for the same body at every step."""
+    return _ETA_BY_LOG_FINENESS.get_value_opt(math.log10(fineness))
+
+
 def finite_length_factor(fineness, mach):
     """Factor ``eta`` that corrects the crossflow drag for the finite length of
     the body.
@@ -169,7 +178,9 @@ def finite_length_factor(fineness, mach):
     float
         ``eta``, between 0.53 and 1.
     """
-    low_speed = _ETA_BY_LOG_FINENESS.get_value_opt(math.log10(fineness))
+    low_speed = _low_speed_finite_length_factor(fineness)
+    if mach <= _ETA_LOW_SPEED_UNTIL:
+        return low_speed
     share = _ETA_SUPERSONIC_SHARE.get_value_opt(mach)
     return low_speed + (1.0 - low_speed) * share
 
@@ -190,9 +201,11 @@ def crossflow_drag_coefficient(reynolds, mach):
     float
         ``Cdn``, based on the cylinder's diameter times its length.
     """
-    by_mach = _CDN_BY_MACH.get_value_opt(mach)
     if reynolds <= _REYNOLDS_DROP_START:
-        return by_mach
+        if mach <= _CONSTANT_CDN_BELOW[1]:
+            return _CDN_LOW_SPEED
+        return _CDN_BY_MACH.get_value_opt(mach)
+    by_mach = _CDN_BY_MACH.get_value_opt(mach)
     drop = 1.0 - (
         _CDN_BY_LOG_REYNOLDS.get_value_opt(math.log10(reynolds)) / _CDN_LOW_SPEED
     )
@@ -332,13 +345,11 @@ def crossflow_force_along_a_tube(
     strongest = math.hypot(distance, gradient * max(abs(start), abs(end)))
     reynolds_limit, mach_limit = _CONSTANT_CDN_BELOW
     if reynolds * strongest <= reynolds_limit and mach * strongest <= mach_limit:
-        zeroth, first, second = (
-            _CDN_LOW_SPEED * (at_end - at_start)
-            for at_start, at_end in zip(
-                _speed_moments(distance, gradient, start),
-                _speed_moments(distance, gradient, end),
-            )
-        )
+        zeroth, first, second = _speed_moments(distance, gradient, end)
+        at_start = _speed_moments(distance, gradient, start)
+        zeroth = _CDN_LOW_SPEED * (zeroth - at_start[0])
+        first = _CDN_LOW_SPEED * (first - at_start[1])
+        second = _CDN_LOW_SPEED * (second - at_start[2])
         return (
             across_x * zeroth + gradient_x * first,
             across_y * zeroth + gradient_y * first,

@@ -364,7 +364,8 @@ class _BarrowmanSurface(GenericSurface):
 
         if self._body_fineness is not None and stream_speed > 0:
             body_x, body_y, body_m1, body_m2 = self._body_lift_force_and_moment(
-                stream_velocity,
+                stream_vx,
+                stream_vy,
                 stream_speed,
                 stream_mach,
                 rho,
@@ -385,8 +386,8 @@ class _BarrowmanSurface(GenericSurface):
 
         return R1, R2, R3, M1, M2, M3
 
-    def _body_lift_force_and_moment(  # pylint: disable=too-many-arguments
-        self, stream_velocity, stream_speed, mach, rho, omega, dynamic_viscosity, z
+    def _body_lift_force_and_moment(
+        self, stream_vx, stream_vy, stream_speed, mach, rho, omega, dynamic_viscosity, z
     ):
         """Body lift of the surface in flight: the force components along the
         body x and y axes, in newtons, and its moments about those axes taken
@@ -404,8 +405,8 @@ class _BarrowmanSurface(GenericSurface):
                 reynolds_per_meter = rho * stream_speed / viscosity
         # Velocity of the surface relative to the air across the axis, over
         # the free-stream speed. The force opposes it.
-        u_x = -stream_velocity[0] / stream_speed
-        u_y = -stream_velocity[1] / stream_speed
+        u_x = -stream_vx / stream_speed
+        u_y = -stream_vy / stream_speed
         # Mean diameter of the part, for the Reynolds number of its crossflow
         reynolds = reynolds_per_meter * self.planform_area / self.length
         scale = (
