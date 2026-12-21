@@ -25,6 +25,7 @@ from rocketpy.rocket.multistage import (
 )
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
+from rocketpy.simulation.helpers.flight_derivatives import _compute_drag_area
 from rocketpy.simulation.mission import Mission
 
 
@@ -2159,6 +2160,27 @@ def test_stage_ignites_when_its_ignition_event_fires(example_plain_env):
     assert stack is mission.flights_by_body["booster"][0]
 
 
+def test_an_unlit_stage_coasts_with_its_power_off_drag(example_plain_env):
+    # The booster separates at 0.6 s, before it burns out at 1.0 s: the
+    # sustainer coasting unlit has no motor burning, so its drag is its
+    # power-off drag at once, not after the booster's burnout.
+    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.0))
+    booster.separation = at_time(0.6)
+    sustainer.rocket.power_on_drag = 2.0
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    mission = _mission(vehicle, example_plain_env)
+
+    _, coast, _ = mission.flights_by_body["sustainer"]
+    assert coast.solution[0][0] == pytest.approx(0.6)
+    air = (Vector([0, 0, -100]), 100, 0.3, 1.2, 1.8e-5, Vector([0, 0, 0]))
+    before_burnout = _compute_drag_area(coast, 0.8, *air)
+    after_burnout_ = _compute_drag_area(coast, 1.5, *air)
+    assert before_burnout == pytest.approx(after_burnout_)
+    # Events still read the burnout of the stage that fired last
+    assert coast.rocket.motor.burn_out_time == pytest.approx(1.0)
+
+
 def test_an_unlit_stage_coasts_at_its_full_mass_without_thrust(example_plain_env):
     booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
     vehicle = MultiStageRocket(stages=[booster, sustainer])
@@ -3052,6 +3074,30 @@ def test_a_motor_shifted_before_any_of_its_values_is_read_is_the_same_motor():
 
     for name in ("center_of_mass", "I_11", "propellant_I_11", "total_mass"):
         assert getattr(shifted, name)(5.5) == pytest.approx(getattr(motor, name)(0.5))
+
+
+def test_a_shifted_motor_reports_its_times_shifted():
+    # Flight stops the solver at the motor's maximum thrust and burn times
+    motor = GenericMotor(
+        thrust_source=[[0, 0], [0.2, 500], [1.0, 100]],
+        burn_time=1.0,
+        chamber_radius=0.03,
+        chamber_height=0.3,
+        chamber_position=0.15,
+        propellant_initial_mass=0.5,
+        nozzle_radius=0.02,
+        dry_mass=0.3,
+        center_of_dry_mass_position=0.15,
+        dry_inertia=(0.01, 0.01, 0.001),
+    )
+
+    shifted = Mission._motor_igniting_at(motor, 5.0)
+
+    assert shifted.max_thrust_time == pytest.approx(motor.max_thrust_time + 5.0)
+    assert shifted.max_thrust == motor.max_thrust
+    assert shifted.burn_time == pytest.approx((5.0, 6.0))
+    assert (shifted.burn_start_time, shifted.burn_out_time) == pytest.approx((5.0, 6.0))
+    assert motor.max_thrust_time == pytest.approx(0.2)
 
 
 def test_point_mass_rockets_fly_as_point_masses_in_every_configuration(

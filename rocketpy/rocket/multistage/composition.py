@@ -59,10 +59,10 @@ PART_RULES = {
     "effectors": "carried: every stage's, at its place, see effector rule",
     "cm_eccentricity_x": "carried: lone stage's, else mass-weighted",
     "cm_eccentricity_y": "carried: as cm_eccentricity_x",
-    "cp_eccentricity_x": "carried: when every stage has the same, else raise",
+    "cp_eccentricity_x": "carried: one offset from the center line, else raise",
     "cp_eccentricity_y": "carried: as cp_eccentricity_x",
-    "thrust_eccentricity_x": "carried: the firing stage's",
-    "thrust_eccentricity_y": "carried: the firing stage's",
+    "thrust_eccentricity_x": "carried: the firing stage's, about the group's cm",
+    "thrust_eccentricity_y": "carried: as thrust_eccentricity_x",
     "stability_phase": "carried: the bottom stage's",
     "deployables": "given: none, the payloads aboard count in its mass",
     # Derived by the Rocket from the above
@@ -235,14 +235,12 @@ def compose(
         else:
             setattr(rocket, f"{which}_drag_7d", stack_drag(parts, which, rocket))
 
-    _set_eccentricities(rocket, parts, payloads, lone)
+    thrust_eccentricity = _set_eccentricities(rocket, parts, payloads, lone)
     rocket.add_motor(
         bottom.motor if bottom.motor is not None else EmptyMotor(),
         bottom.rocket.motor_position + bottom.offset,
     )
-    rocket.add_thrust_eccentricity(
-        bottom.rocket.thrust_eccentricity_x, bottom.rocket.thrust_eccentricity_y
-    )
+    rocket.add_thrust_eccentricity(*thrust_eccentricity)
     rocket.stability_phase = bottom.rocket.stability_phase
 
     for part in parts:
@@ -369,37 +367,69 @@ def _mass_properties(parts, payloads):
 def _set_eccentricities(rocket, parts, payloads, lone):
     """Give ``rocket`` the center of mass and center of pressure
     eccentricities of the group, before any part that reads them is added.
+
+    A stage's eccentricities are measured from its center of mass, which
+    sits ``cm_eccentricity`` off its center line: the center of pressure
+    and the thrust sit ``cp_eccentricity + cm_eccentricity`` and
+    ``thrust_eccentricity + cm_eccentricity`` off that line, as
+    ``Rocket.add_cm_eccentricity`` sets them. Stacked stages share their
+    center line, and the group's center of mass sits off it at the mean of
+    theirs, each stage weighted by its total mass at its own t=0, without
+    the payloads that left it. A payload aboard counts by its mass only, as
+    part of the stage carrying it.
+
+    Returns
+    -------
+    tuple
+        The group's thrust eccentricity (x, y), for its motor once added.
     """
     if lone:
         source = parts[0].rocket
-        cm = (source.cm_eccentricity_x, source.cm_eccentricity_y)
-        cp = (source.cp_eccentricity_x, source.cp_eccentricity_y)
-    else:
-        masses = [
-            part.rocket.mass if part.motor is not None else part.rocket.total_mass(0)
-            for part in (*parts, *payloads)
-        ]
-        cm = tuple(
-            sum(
-                mass * getattr(part.rocket, f"cm_eccentricity_{axis}")
-                for mass, part in zip(masses, (*parts, *payloads))
-            )
-            / sum(masses)
+        rocket.cm_eccentricity_x = source.cm_eccentricity_x
+        rocket.cm_eccentricity_y = source.cm_eccentricity_y
+        rocket.add_cp_eccentricity(source.cp_eccentricity_x, source.cp_eccentricity_y)
+        return (source.thrust_eccentricity_x, source.thrust_eccentricity_y)
+
+    aboard = {id(payload.rocket) for payload in payloads}
+    masses = [
+        part.rocket.total_mass(0)
+        - sum(
+            deployable.rocket.total_mass(0)
+            for deployable, _ in part.rocket.deployables
+            if id(deployable.rocket) not in aboard
+        )
+        for part in parts
+    ]
+    cm = tuple(
+        sum(
+            mass * getattr(part.rocket, f"cm_eccentricity_{axis}")
+            for mass, part in zip(masses, parts)
+        )
+        / sum(masses)
+        for axis in ("x", "y")
+    )
+
+    def off_center_line(part, which):
+        return tuple(
+            getattr(part.rocket, f"{which}_eccentricity_{axis}")
+            + getattr(part.rocket, f"cm_eccentricity_{axis}")
             for axis in ("x", "y")
         )
-        cps = {
-            (part.rocket.cp_eccentricity_x, part.rocket.cp_eccentricity_y)
-            for part in parts
-        }
-        if len(cps) > 1:
-            raise NotImplementedError(
-                "Stages with different center of pressure eccentricities "
-                f"({sorted(cps)}) cannot fly stacked yet: give them all the "
-                "same add_cp_eccentricity, or none."
-            )
-        (cp,) = cps
+
+    cps = {off_center_line(part, "cp") for part in parts}
+    if len(cps) > 1:
+        raise NotImplementedError(
+            "Stages whose centers of pressure sit at different distances "
+            f"from their center line ({sorted(cps)}, from their "
+            "add_cp_eccentricity and add_cm_eccentricity) cannot fly stacked "
+            "yet: give them all the same add_cp_eccentricity beyond the one "
+            "add_cm_eccentricity sets, or none."
+        )
+    (cp,) = cps
     rocket.cm_eccentricity_x, rocket.cm_eccentricity_y = cm
-    rocket.add_cp_eccentricity(*cp)
+    rocket.add_cp_eccentricity(cp[0] - cm[0], cp[1] - cm[1])
+    thrust = off_center_line(parts[0], "thrust")
+    return (thrust[0] - cm[0], thrust[1] - cm[1])
 
 
 def _check_thrust_effector(effector, part, bottom):

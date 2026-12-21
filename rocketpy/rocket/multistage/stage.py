@@ -112,7 +112,8 @@ class Stage:
                 f"got {rocket!r}."
             )
         if (
-            not isinstance(separation_delta_v, Real)
+            isinstance(separation_delta_v, bool)
+            or not isinstance(separation_delta_v, Real)
             or not math.isfinite(separation_delta_v)
             or separation_delta_v < 0
         ):
@@ -137,7 +138,11 @@ class Stage:
                 f"got {ignition!r}. For a delay after the separation below, "
                 "use ignition_delay."
             )
-        if not isinstance(ignition_delay, Real) or not math.isfinite(ignition_delay):
+        if (
+            isinstance(ignition_delay, bool)
+            or not isinstance(ignition_delay, Real)
+            or not math.isfinite(ignition_delay)
+        ):
             raise ValueError(
                 f"Stage '{name}': ignition_delay must be a finite number, got "
                 f"{ignition_delay!r}."
@@ -155,7 +160,11 @@ class Stage:
             )
         self.ignition = ignition
         self.ignition_delay = ignition_delay
-        if not isinstance(position, Real) or not math.isfinite(position):
+        if (
+            isinstance(position, bool)
+            or not isinstance(position, Real)
+            or not math.isfinite(position)
+        ):
             raise ValueError(
                 f"Stage '{name}': position must be a finite number, got {position!r}."
             )

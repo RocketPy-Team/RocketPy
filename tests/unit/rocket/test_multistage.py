@@ -343,10 +343,15 @@ def test_draw_shows_each_stage_as_its_rocket_whatever_aerodynamics_are_set(
 ):
     # The full-body model replaces the stage's surfaces in flight, but the
     # drawing is of the stage as built.
+    as_built = MultiStageRocket(stages=[Stage(name="only", rocket=calisto_robust)])
     vehicle = MultiStageRocket(stages=[Stage(name="only", rocket=calisto_robust)])
     vehicle.set_aerodynamics("only", full_body=_body_model(calisto_robust.radius))
 
-    assert vehicle.draw(filename=None) is None
+    drawn = _drawing(vehicle)
+
+    assert drawn == _drawing(as_built)
+    # Its fins and nose are drawn, as they were built
+    assert len(drawn) > 20
 
 
 @pytest.mark.parametrize(
@@ -971,13 +976,19 @@ def test_draw_renders_a_hybrid_motor_on_an_upper_stage(hybrid_motor):
     assert any(x > 1.05 for x in tank_scatter_x)
 
 
-def test_stage_rejects_a_position_that_is_not_a_finite_number():
+def test_stage_rejects_numbers_that_are_not_finite_numbers():
     booster, _ = _two_stage_vehicle()
 
     with pytest.raises(ValueError, match="position"):
         Stage(name="sustainer", rocket=booster.rocket, position=float("nan"))
     with pytest.raises(ValueError, match="position"):
         Stage(name="sustainer", rocket=booster.rocket, position="1.6")
+    with pytest.raises(ValueError, match="position"):
+        Stage(name="sustainer", rocket=booster.rocket, position=True)
+    with pytest.raises(ValueError, match="separation_delta_v"):
+        Stage(name="sustainer", rocket=booster.rocket, separation_delta_v=True)
+    with pytest.raises(ValueError, match="ignition_delay"):
+        Stage(name="sustainer", rocket=booster.rocket, ignition_delay=True)
 
 
 def test_an_inert_stage_adds_its_inertia_about_its_own_center_of_mass():
@@ -1227,6 +1238,24 @@ def test_vehicle_takes_its_deployables_from_its_stages():
     assert vehicle._deployable_origin(probe) == pytest.approx(sustainer.position + 2.0)
 
 
+def test_one_deployable_aboard_two_vehicles_is_kept_by_each():
+    # Each carrier holds where the payload sits in it: putting the payload
+    # aboard a second vehicle leaves the first one as it was.
+    first = Stage("carrier", _payload_rocket(10.0))
+    second = Stage("carrier", _payload_rocket(12.0))
+    payload = _payload("payload", mass=1.0)
+    first.rocket.add_deployable(payload, 0.5)
+    vehicle_1 = MultiStageRocket([first])
+    mass = vehicle_1.configuration("carrier").total_mass(0)
+
+    second.rocket.add_deployable(payload, 1.5)
+    vehicle_2 = MultiStageRocket([second])
+
+    assert vehicle_1.configuration("carrier").total_mass(0) == pytest.approx(mass)
+    assert vehicle_1._deployable_origin(payload) == pytest.approx(0.5)
+    assert vehicle_2._deployable_origin(payload) == pytest.approx(1.5)
+
+
 @pytest.mark.parametrize("name", ["sustainer", "payload"])
 def test_vehicle_rejects_a_deployable_whose_name_is_taken(name):
     booster, sustainer = _two_stage_vehicle()
@@ -1407,6 +1436,49 @@ def test_a_stacked_stage_brings_its_sensors_and_controllers_to_its_place():
     assert stack.air_brakes == sustainer_rocket.air_brakes
 
 
+@pytest.mark.parametrize("payload_aboard", [True, False])
+def test_a_stack_is_eccentric_as_the_mass_of_its_stages(payload_aboard):
+    # A stage's center of mass eccentricity is that of all of it, motor and
+    # payloads included. Stacked, the stages share one center line, from
+    # which the stack's center of mass sits at the mean of theirs, weighted
+    # by their mass; its center of pressure and its thrust stay on that line.
+    booster, sustainer = _two_stage_vehicle()
+    booster.rocket.add_cm_eccentricity(0.002, 0.0)
+    sustainer.rocket.add_cm_eccentricity(-0.001, 0.003)
+    payload = _payload("payload", mass=2.0)
+    sustainer.rocket.add_deployable(payload, 1.0)
+    vehicle = MultiStageRocket([booster, sustainer])
+
+    stack = vehicle._flight_rocket(
+        (booster, sustainer), (payload,) if payload_aboard else ()
+    )
+
+    booster_mass = booster.rocket.total_mass(0)
+    sustainer_mass = sustainer.rocket.total_mass(0) - (0 if payload_aboard else 2.0)
+    expected = [
+        (booster_mass * booster_cm + sustainer_mass * sustainer_cm)
+        / (booster_mass + sustainer_mass)
+        for booster_cm, sustainer_cm in ((0.002, -0.001), (0.0, 0.003))
+    ]
+    assert [stack.cm_eccentricity_x, stack.cm_eccentricity_y] == pytest.approx(expected)
+    centered = pytest.approx([-value for value in expected])
+    assert [stack.cp_eccentricity_x, stack.cp_eccentricity_y] == centered
+    assert [stack.thrust_eccentricity_x, stack.thrust_eccentricity_y] == centered
+
+
+def test_a_stack_keeps_an_offset_of_the_thrust_from_the_center_line():
+    booster, sustainer = _two_stage_vehicle()
+    booster.rocket.add_cm_eccentricity(0.002, 0.0)
+    booster.rocket.add_thrust_eccentricity(0.001, 0.0)  # replaces the -0.002
+    vehicle = MultiStageRocket([booster, sustainer])
+
+    stack = vehicle._flight_rocket((booster, sustainer))
+
+    booster_mass = booster.rocket.total_mass(0)
+    stack_cm = 0.002 * booster_mass / (booster_mass + sustainer.rocket.total_mass(0))
+    assert stack.thrust_eccentricity_x == pytest.approx(0.001 + 0.002 - stack_cm)
+
+
 def test_stacked_stages_with_different_cp_eccentricities_are_refused():
     booster = Stage("booster", _stage_rocket(0.08, 1.5, fins=True))
     sustainer_rocket = _stage_rocket(0.06, 1.2, nose=True)
@@ -1415,7 +1487,7 @@ def test_stacked_stages_with_different_cp_eccentricities_are_refused():
         [booster, Stage("sustainer", sustainer_rocket, position=1.6)]
     )
 
-    with pytest.raises(NotImplementedError, match="center of pressure"):
+    with pytest.raises(NotImplementedError, match="centers of pressure"):
         vehicle._flight_rocket(tuple(vehicle.stages))
 
 

@@ -629,12 +629,17 @@ class Mission:
 
         An Event reads the burnout from ``context.rocket.motor``, e.g.
         ``after_burnout``. During the coast that is the burnout of the stage
-        that last fired, not the EmptyMotor's own placeholder.
+        that last fired, not the EmptyMotor's own placeholder. Flight reads
+        it too, to tell whether the motor burns: the EmptyMotor's burn
+        starts and ends at that burnout, and the stack, which never fires,
+        has its power-off drag throughout.
         """
         rocket = self.vehicle._flight_rocket(
             active_stages, carried_deployables, unlit=True
         )
+        rocket.motor.burn_start_time = last_burn_out_time
         rocket.motor.burn_out_time = last_burn_out_time
+        rocket.power_on_drag_7d = rocket.power_off_drag_7d
         return rocket
 
     def _split_at_separation(
@@ -1063,6 +1068,7 @@ class Mission:
         )
         shifted.burn_start_time = motor.burn_start_time + ignition_time
         shifted.burn_out_time = motor.burn_out_time + ignition_time
+        shifted.max_thrust_time = motor.max_thrust_time + ignition_time
         return shifted
 
     @staticmethod
