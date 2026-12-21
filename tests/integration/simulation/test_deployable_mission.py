@@ -69,8 +69,8 @@ def test_deployable_mission_recovers_both_bodies_downwind(
         type="custom_atmosphere", wind_u=wind_east, wind_v=0
     )
     vehicle = MultiStageRocket([Stage("carrier", carrier)])
-    vehicle._add_deployable(
-        Deployable("payload", rocket=payload, position=0.6, ejection=at_apogee())
+    carrier.add_deployable(
+        Deployable("payload", rocket=payload, ejection=at_apogee()), 0.6
     )
 
     mission = Mission(
@@ -119,8 +119,8 @@ def test_a_release_under_a_parachute_hands_on_no_rotation(
         type="custom_atmosphere", wind_u=6, wind_v=0
     )
     vehicle = MultiStageRocket([Stage("carrier", carrier)])
-    vehicle._add_deployable(
-        Deployable("payload", rocket=payload, position=0.6, ejection=at_time(8))
+    carrier.add_deployable(
+        Deployable("payload", rocket=payload, ejection=at_time(8)), 0.6
     )
 
     mission = Mission(

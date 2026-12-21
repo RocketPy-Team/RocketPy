@@ -58,10 +58,15 @@ event fires, and ``name``.
     sustainer = Stage(
         name="sustainer", rocket=sustainer_rocket, ignition=at_time(12.0)
     )
-    payload = Deployable(
-        name="payload", rocket=payload_rocket, position=1.8, ejection=at_apogee()
-    )
-    vehicle = MultiStageRocket(stages=[booster, sustainer], deployables=[payload])
+    payload = Deployable(name="payload", rocket=payload_rocket, ejection=at_apogee())
+    sustainer_rocket.add_deployable(payload, position=1.8)
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+A payload is put aboard the Rocket of the stage that carries it, with
+``position`` in that Rocket's coordinate system, as for a motor. It leaves with
+its stage at a separation. A single Rocket carrying payloads needs no
+``MultiStageRocket``: ``Mission(vehicle=rocket, ...)`` flies it and releases
+them. A ``Flight`` of that Rocket keeps them aboard for the whole flight.
 
 Any other Event works too. Give it an ``exact_time_function`` so it fires at the
 moment its condition is met. Otherwise it fires at the end of the solver step in

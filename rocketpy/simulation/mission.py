@@ -12,7 +12,9 @@ from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.mission_plots import _MissionPlots
 from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
+from rocketpy.rocket.multistage.multistage_rocket import _check_stages
 from rocketpy.rocket.multistage.composition import Part, compose
+from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
 from rocketpy.simulation.flight import Flight
@@ -165,8 +167,9 @@ class Mission:
         Parameters
         ----------
         vehicle : MultiStageRocket or Rocket
-            The vehicle to fly. A plain Rocket flies as a single stage,
-            which gives exactly one Flight.
+            The vehicle to fly. A plain Rocket flies as a single stage named
+            "rocket": one Flight, or one for it and one for each payload it
+            releases, each payload added with ``Rocket.add_deployable``.
         environment : Environment
             The launch site and atmosphere.
         rail_length : int, float
@@ -207,11 +210,15 @@ class Mission:
         -------
         None
         """
-        self.vehicle = (
-            vehicle
-            if isinstance(vehicle, MultiStageRocket)
-            else MultiStageRocket(stages=[vehicle])
-        )
+        if isinstance(vehicle, Rocket):
+            vehicle = MultiStageRocket([Stage("rocket", vehicle)], name="rocket")
+        elif not isinstance(vehicle, MultiStageRocket):
+            raise TypeError(
+                f"Mission flies a MultiStageRocket or a Rocket, got {vehicle!r}."
+            )
+        # Payloads may have been put aboard after the vehicle was built
+        _check_stages(vehicle.stages)
+        self.vehicle = vehicle
         self.environment = environment
         self.rail_length = rail_length
         self.inclination = inclination
@@ -642,9 +649,11 @@ class Mission:
         bottom stage yet - full total_mass at that stage's own t=0).
         """
         # By name: after an earlier separation the bottom stage is a copy
-        # with its motor time-shifted, not the Stage the deployable names.
+        # with its motor time-shifted, not the Stage carrying the deployable.
         departing_deployables = tuple(
-            d for d in carried_deployables if d.stage.name == bottom.name
+            d
+            for d in carried_deployables
+            if self.vehicle._carrier(d).name == bottom.name
         )
         remaining_deployables = tuple(
             d for d in carried_deployables if d not in departing_deployables
@@ -737,8 +746,7 @@ class Mission:
         # The deployable's Flight follows its center of dry mass: where it
         # sits in the carrier's coordinate system, that of its bottom stage.
         payload_dry_center = (
-            self.vehicle._deployable_offset(deployable)
-            + deployable.position
+            self.vehicle._deployable_origin(deployable)
             + payload_rocket.center_of_dry_mass_position
             - active_stages[0].position
         )
@@ -891,7 +899,35 @@ class Mission:
         each Flight in plots such as CompareFlights, which otherwise
         labels every line "Flight" (Flight's own default).
         """
-        flight = Flight(
+        with warnings.catch_warnings():
+            # A stage flying its own Rocket carries that Rocket's payloads, and
+            # Mission releases them itself: Flight's warning about them is not
+            # for a Mission
+            warnings.filterwarnings(
+                "ignore", message=r"The payloads .* have an ejection Event"
+            )
+            flight = self._new_flight(
+                rocket,
+                name,
+                initial_solution,
+                max_time,
+                terminate_on_apogee,
+                custom_events,
+            )
+        _drop_repeated_last_row(flight)
+        self.flights.append(flight)
+        return flight
+
+    def _new_flight(
+        self,
+        rocket,
+        name,
+        initial_solution,
+        max_time,
+        terminate_on_apogee,
+        custom_events,
+    ):
+        return Flight(
             rocket=rocket,
             environment=self.environment,
             rail_length=self.rail_length,
@@ -908,9 +944,6 @@ class Mission:
             name=name,
             custom_events=custom_events,
         )
-        _drop_repeated_last_row(flight)
-        self.flights.append(flight)
-        return flight
 
     @staticmethod
     def _momentum_split(mass_a, mass_b, delta_v):

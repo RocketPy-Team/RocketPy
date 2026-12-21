@@ -75,7 +75,7 @@ class _MultiStageRocketPrints:
             )
             print(
                 f"{deployable.name}: mass {deployable.rocket.total_mass(0):.3f} kg | "
-                f"carried by {deployable.stage.name} | {ejection}"
+                f"carried by {self.vehicle._carrier(deployable).name} | {ejection}"
             )
 
     def all(self):

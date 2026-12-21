@@ -7,6 +7,8 @@ import pytest
 
 from rocketpy import Event, Flight, GenericSurface
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
+from rocketpy.rocket.multistage import Deployable, at_apogee
+from rocketpy.rocket.rocket import Rocket
 from rocketpy.tools import from_hex_decode
 
 
@@ -449,3 +451,41 @@ def test_point_mass_flight_save_load(flight_3dof_with_weathercock, resimulate):
     assert loaded.apogee_time == pytest.approx(flight.apogee_time, rel=1e-6)
     assert loaded.apogee == pytest.approx(flight.apogee, rel=1e-6)
     assert loaded.t_final == pytest.approx(flight.t_final, rel=1e-3)
+
+
+@pytest.mark.parametrize("allow_pickle", [True, False])
+def test_a_rocket_keeps_its_payloads_through_save_and_load(calisto, allow_pickle):
+    """A payload aboard is saved with the rocket carrying it; its ejection
+    Event is pickled, as a parachute trigger is, and left out without
+    pickling."""
+    payload_rocket = Rocket(
+        radius=0.05,
+        mass=2.0,
+        inertia=(0.1, 0.1, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.1,
+    )
+    calisto.add_deployable(
+        Deployable(
+            "payload", payload_rocket, ejection=at_apogee(), ejection_delta_v=2.0
+        ),
+        0.4,
+    )
+
+    if allow_pickle:
+        json_encoded = json.dumps(calisto, cls=RocketPyEncoder)
+    else:
+        with pytest.warns(UserWarning, match="payload.*allow_pickle"):
+            json_encoded = json.dumps(calisto, cls=RocketPyEncoder, allow_pickle=False)
+    loaded = json.loads(json_encoded, cls=RocketPyDecoder)
+
+    ((deployable, position),) = loaded.deployables
+    assert position == 0.4
+    assert deployable.name == "payload"
+    assert deployable.ejection_delta_v == 2.0
+    assert isinstance(deployable.ejection, Event) is allow_pickle
+    for quantity in ("total_mass", "center_of_mass", "I_11", "I_33"):
+        assert getattr(loaded, quantity)(0) == pytest.approx(
+            getattr(calisto, quantity)(0)
+        )

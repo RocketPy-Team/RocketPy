@@ -872,6 +872,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 "Must be '3DOF' or '6DOF'."
             )
 
+        released = [
+            deployable.name
+            for deployable, _ in getattr(self.rocket, "deployables", ())
+            if deployable.ejection is not None
+        ]
+        if released:
+            warnings.warn(
+                f"The payloads {released} have an ejection Event, but a Flight "
+                "flies the rocket as one body: they stay aboard for the whole "
+                "flight. Fly the rocket with Mission to release them.",
+                UserWarning,
+                stacklevel=3,
+            )
+
         # Determine if a point-mass model is used.
         is_point_mass = self.rocket._is_point_mass or (
             hasattr(self.rocket, "motor") and self.rocket.motor._is_point_mass

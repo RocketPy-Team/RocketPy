@@ -21,7 +21,10 @@ from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
 from rocketpy.rocket.aero_surface.air_brakes import AirBrakes
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
-from rocketpy.tools import parallel_axis_theorem_from_com
+from rocketpy.rocket._helpers import (
+    combine_mass_properties,
+    inertia_about_center_of_mass,
+)
 
 # How the Rocket of a group gets each attribute a Rocket keeps. "given" ones
 # are worked out here and given to the Rocket, "carried" ones are the
@@ -61,6 +64,7 @@ PART_RULES = {
     "thrust_eccentricity_x": "carried: the firing stage's",
     "thrust_eccentricity_y": "carried: the firing stage's",
     "stability_phase": "carried: the bottom stage's",
+    "deployables": "given: none, the payloads aboard count in its mass",
     # Derived by the Rocket from the above
     **dict.fromkeys(
         (
@@ -308,33 +312,19 @@ def stack_drag(parts, which, rocket):
     return AeroCoefficient(coefficient, name=f"Drag Coefficient with {label}")
 
 
-def inertia_about_center_of_mass(rocket):
-    """(I_11, I_22, I_33, I_12, I_13, I_23) of ``rocket`` at its own t=0,
-    about its center of mass. ``Rocket.I_11`` and ``I_22`` are about its
-    center of dry mass, which differs from its center of mass while it
-    carries propellant. A PointMassRocket has none."""
-    if isinstance(rocket, PointMassRocket):
-        return (0.0,) * 6
-    mass = rocket.total_mass(0)
-    shift = mass * (rocket.center_of_mass(0) - rocket.center_of_dry_mass_position) ** 2
-    return (
-        rocket.I_11(0) - shift,
-        rocket.I_22(0) - shift,
-        rocket.I_33(0),
-        rocket.I_12(0),
-        rocket.I_13(0),
-        rocket.I_23(0),
-    )
-
-
 def _mass_properties(parts, payloads):
     """Mass, center of mass and inertia tensor about that center, without
-    the firing stage's motor, which the Rocket adds itself."""
+    the firing stage's motor, which the Rocket adds itself.
+
+    Each stage counts without the payloads aboard its own Rocket, and every
+    payload still aboard counts once, from ``payloads``.
+    """
     pieces = []  # (mass, center of mass, inertia about it)
-    for part in (*parts, *payloads):
+    for part in parts:
         rocket = part.rocket
         if part.motor is not None:
-            # The firing stage: its structure; its motor is the Rocket's own
+            # The firing stage: its structure, which leaves out its payloads;
+            # its motor is the Rocket's own
             inertia = tuple(
                 getattr(rocket, f"I_{axes}_without_motor")
                 for axes in ("11", "22", "33", "12", "13", "23")
@@ -346,24 +336,34 @@ def _mass_properties(parts, payloads):
                     inertia,
                 )
             )
-        else:
+            continue
+        # A stage riding inert: all of it at its t=0, then its payloads taken
+        # away, each as a piece of negative mass
+        pieces.append(
+            (
+                rocket.total_mass(0),
+                rocket.center_of_mass(0) + part.offset,
+                inertia_about_center_of_mass(rocket),
+            )
+        )
+        for deployable, position in rocket.deployables:
+            payload = deployable.rocket
             pieces.append(
                 (
-                    rocket.total_mass(0),
-                    rocket.center_of_mass(0) + part.offset,
-                    inertia_about_center_of_mass(rocket),
+                    -payload.total_mass(0),
+                    part.offset + position + payload.center_of_mass(0),
+                    tuple(-value for value in inertia_about_center_of_mass(payload)),
                 )
             )
-    mass = sum(piece_mass for piece_mass, _, _ in pieces)
-    center = sum(piece_mass * com for piece_mass, com, _ in pieces) / mass
-    inertia = [0.0] * 6
-    for piece_mass, com, own in pieces:
-        distance = center - com
-        inertia[0] += parallel_axis_theorem_from_com(own[0], piece_mass, distance)
-        inertia[1] += parallel_axis_theorem_from_com(own[1], piece_mass, distance)
-        for index in range(2, 6):
-            inertia[index] += own[index]
-    return mass, center, tuple(inertia)
+    for part in payloads:
+        pieces.append(
+            (
+                part.rocket.total_mass(0),
+                part.rocket.center_of_mass(0) + part.offset,
+                inertia_about_center_of_mass(part.rocket),
+            )
+        )
+    return combine_mass_properties(pieces)
 
 
 def _set_eccentricities(rocket, parts, payloads, lone):

@@ -1,21 +1,25 @@
-"""A payload the vehicle carries and may release in flight."""
+"""A payload a rocket carries and may release in flight."""
 
 import math
+import warnings
 from numbers import Real
 
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events import Event
+from rocketpy.tools import from_hex_decode, to_hex_encode
 
 
 class Deployable:
-    """A payload carried inside one of the vehicle's stages, which may be
-    released (ejected) in flight and then fly on by itself.
+    """A payload carried aboard a rocket, which may be released (ejected) in
+    flight and then fly on by itself.
 
     A deployable is described by its own Rocket, which gives both its mass
-    while it is aboard and how it flies once ejected. While aboard, it is
-    only mass and inertia inside the stage that carries it: its surfaces,
-    parachutes and anything else on its Rocket act only once it flies free.
-    A payload that never flies on its own can be a ``PointMassRocket``.
+    while it is aboard and how it flies once ejected. It is put aboard the
+    rocket that carries it with ``Rocket.add_deployable(deployable,
+    position)``, as a motor or a sensor is. While aboard, it is only mass
+    and inertia inside that rocket: its surfaces, parachutes and anything
+    else on its Rocket act only once it flies free. A payload that never
+    flies on its own can be a ``PointMassRocket``.
 
     Attributes
     ----------
@@ -23,30 +27,15 @@ class Deployable:
         Name of the deployable. Mission's results are grouped by it.
     Deployable.rocket : Rocket
         The deployable as a complete Rocket.
-    Deployable.position : float
-        Position of the origin of its Rocket's coordinate system in the
-        carrying stage's coordinate system, in meters.
     Deployable.ejection : Event or None
         When it is ejected. None for a deployable that is never released.
     Deployable.ejection_delta_v : float
-        Speed, in m/s, at which it and the vehicle push apart when it is
-        ejected. Positive pushes the deployable toward the nose.
-    Deployable.stage : Stage or str or None
-        The stage that carries it: as given, then the Stage itself once it
-        is part of a MultiStageRocket.
+        Speed, in m/s, at which it and the rocket carrying it push apart when
+        it is ejected. Positive pushes the deployable toward the nose.
     """
 
-    def __init__(
-        self,
-        name,
-        rocket,
-        position,
-        ejection=None,
-        ejection_delta_v=0.0,
-        stage=None,
-    ):
-        """Initialize a deployable from its Rocket and where it sits in the
-        stage that carries it.
+    def __init__(self, name, rocket, ejection=None, ejection_delta_v=0.0):
+        """Initialize a deployable from its Rocket and when it is released.
 
         Parameters
         ----------
@@ -57,15 +46,10 @@ class Deployable:
         rocket : Rocket, PointMassRocket
             The deployable as a complete Rocket. Its total mass and its
             inertia about its center of mass, both at its own t=0, are what
-            the vehicle carries while it is aboard. Once ejected, it flies as
-            this Rocket, with its own aerodynamic surfaces and parachutes;
-            if it has a motor, as a kick stage does, the motor ignites at the
-            ejection. It must use the same ``coordinate_system_orientation``
-            as the stage that carries it.
-        position : int, float
-            Where the origin of the deployable's Rocket coordinate system
-            sits in the coordinate system of the stage that carries it, in
-            meters: the same kind of number ``Rocket.add_motor`` takes.
+            the rocket carrying it holds while it is aboard. Once ejected, it
+            flies as this Rocket, with its own aerodynamic surfaces and
+            parachutes; if it has a motor, as a kick stage does, the motor
+            ignites at the ejection.
         ejection : Event, optional
             When the deployable is ejected. Use one of the ready-made
             Events, such as ``at_apogee()`` or ``at_altitude(3000)``, or any
@@ -74,16 +58,14 @@ class Deployable:
             deployable lands aboard, and Mission warns. Default None: the
             deployable is never released and stays aboard as mass.
         ejection_delta_v : int, float, optional
-            Speed, in m/s, at which the deployable and the vehicle push
-            apart at the ejection, along the vehicle's axis. A positive value
-            pushes the deployable toward the nose and the vehicle toward its
-            tail, as for a payload leaving through the nose; a payload that
-            leaves through the tail needs a negative value. It is shared
-            between the two so that momentum is conserved: the lighter part
-            gets the larger share. Default 0, an ejection with no push.
-        stage : str or Stage, optional
-            The stage that carries the deployable, by name or as the Stage
-            itself. Default None: the top stage.
+            Speed, in m/s, at which the deployable and the rocket carrying it
+            push apart at the ejection, along the rocket's axis. A positive
+            value pushes the deployable toward the nose and the rocket
+            toward its tail, as for a payload leaving through the nose; a
+            payload that leaves through the tail needs a negative value. It
+            is shared between the two so that momentum is conserved: the
+            lighter part gets the larger share. Default 0, an ejection with
+            no push.
 
         Returns
         -------
@@ -100,18 +82,15 @@ class Deployable:
                 f"Deployable '{name}': its rocket's mass must be a positive "
                 f"number, got {mass!r}."
             )
-        if not isinstance(position, Real) or not math.isfinite(position):
-            raise ValueError(
-                f"Deployable '{name}': position must be a finite number, got "
-                f"{position!r}."
-            )
         if ejection is not None and not isinstance(ejection, Event):
             raise TypeError(
                 f"Deployable '{name}': ejection must be a rocketpy Event or None, "
                 f"got {ejection!r}. For an ejection at apogee, use at_apogee()."
             )
-        if not isinstance(ejection_delta_v, Real) or not math.isfinite(
-            ejection_delta_v
+        if (
+            isinstance(ejection_delta_v, bool)
+            or not isinstance(ejection_delta_v, Real)
+            or not math.isfinite(ejection_delta_v)
         ):
             raise ValueError(
                 f"Deployable '{name}': ejection_delta_v must be a finite number, "
@@ -119,7 +98,49 @@ class Deployable:
             )
         self.name = name
         self.rocket = rocket
-        self.position = position
         self.ejection = ejection
         self.ejection_delta_v = ejection_delta_v
-        self.stage = stage
+
+    def __repr__(self):
+        return f"Deployable(name={self.name!r})"
+
+    def to_dict(self, **kwargs):
+        """Return the deployable as a dictionary, to save it with the rocket
+        that carries it.
+
+        The ejection Event is saved pickled, as a parachute's trigger
+        function is, unless ``allow_pickle=False`` is given: it is then left
+        out, with a warning, and the rebuilt deployable is never released.
+        """
+        ejection = self.ejection
+        if ejection is not None:
+            if kwargs.get("allow_pickle", True):
+                ejection = to_hex_encode(ejection)
+            else:
+                warnings.warn(
+                    f"Deployable {self.name!r}: its ejection Event is not saved "
+                    "without allow_pickle, so the rebuilt deployable is never "
+                    "released.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                ejection = None
+        return {
+            "name": self.name,
+            "rocket": self.rocket,
+            "ejection": ejection,
+            "ejection_delta_v": self.ejection_delta_v,
+        }
+
+    @classmethod
+    def from_dict(cls, data):
+        """Rebuild a deployable saved with :meth:`to_dict`."""
+        ejection = data.get("ejection")
+        if ejection is not None:
+            ejection = from_hex_decode(ejection)
+        return cls(
+            name=data["name"],
+            rocket=data["rocket"],
+            ejection=ejection,
+            ejection_delta_v=data.get("ejection_delta_v", 0.0),
+        )

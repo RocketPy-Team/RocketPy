@@ -94,13 +94,11 @@ def test_a_vehicle_flies_the_same_whatever_coordinate_system_its_stages_use(
     missions = []
     for origin in (0.0, 1.5):
         sustainer = Stage("sustainer", _sustainer_rocket(origin), position=origin)
-        payload = Deployable(
-            "payload",
-            _payload_rocket(),
-            position=2.5 - origin,
-            ejection=at_apogee(),
+        sustainer.rocket.add_deployable(
+            Deployable("payload", _payload_rocket(), ejection=at_apogee()),
+            2.5 - origin,
         )
-        vehicle = MultiStageRocket([_booster(), sustainer], deployables=[payload])
+        vehicle = MultiStageRocket([_booster(), sustainer])
         missions.append(_mission(vehicle, example_plain_env))
 
     shared, own = missions[0], missions[1]

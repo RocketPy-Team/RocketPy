@@ -1,34 +1,35 @@
-"""The launch vehicle that stacks stages and carries deployables."""
+"""The launch vehicle that stacks stages, which carry payloads."""
 
 from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
 from rocketpy.prints.multistage_rocket_prints import _MultiStageRocketPrints
 from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
 from rocketpy.rocket.aero_surface.generic_surface import GenericSurface
 from rocketpy.rocket.multistage.composition import Part, compose
-from rocketpy.rocket.multistage.deployable import Deployable
 from rocketpy.rocket.multistage.stage import Stage
 
 
 class MultiStageRocket:
     """A launch vehicle made of stages stacked on top of each other, and
-    the payloads it carries.
+    the payloads they carry.
 
-    Each stage is a complete Rocket. For every group of stages and
-    payloads that flies together during a mission, MultiStageRocket builds
-    one Rocket that Flight can fly: it adds up their masses, centers of
-    mass and inertias, keeps the motor of the bottom stage, and places
-    every stage's aerodynamic surfaces at their position in the stack. A
-    stage flying alone flies as its own Rocket. The aerodynamics of any
-    group can be set with :meth:`set_aerodynamics`, and the Rocket of a
-    group is given by :meth:`configuration`. Mission uses it to fly each
-    part of the mission.
+    Each stage is a complete Rocket, and a payload is put aboard the Rocket
+    of the stage that carries it with ``Rocket.add_deployable``. For every
+    group of stages and payloads that flies together during a mission,
+    MultiStageRocket builds one Rocket that Flight can fly: it adds up their
+    masses, centers of mass and inertias, keeps the motor of the bottom
+    stage, and places every stage's aerodynamic surfaces at their position
+    in the stack. A stage flying alone with every payload of its Rocket
+    aboard flies as its own Rocket. The aerodynamics of any group can be set
+    with :meth:`set_aerodynamics`, and the Rocket of a group is given by
+    :meth:`configuration`. Mission uses it to fly each part of the mission.
 
     Attributes
     ----------
     MultiStageRocket.stages : list of Stage
         The stages, from the bottom of the stack to the top.
     MultiStageRocket.deployables : list of Deployable
-        The payloads the vehicle carries, in the order they were added.
+        The payloads aboard the stages' Rockets, from the bottom stage to
+        the top, each stage's in the order they were added.
     MultiStageRocket.aerodynamics : dict
         What :meth:`set_aerodynamics` was given for each group of stages:
         the group's stage names, bottom first, as a tuple, mapped to a dict
@@ -41,27 +42,19 @@ class MultiStageRocket:
         The vehicle's printed summaries, e.g. ``vehicle.prints.all()``.
     """
 
-    def __init__(
-        self,
-        stages,
-        deployables=None,
-        name="MultiStageRocket",
-    ):
-        """Initialize the vehicle from its stages and payloads.
+    def __init__(self, stages, name="MultiStageRocket"):
+        """Initialize the vehicle from its stages.
 
         Parameters
         ----------
-        stages : list of Stage or Rocket
+        stages : list of Stage
             The stages, from the bottom of the stack to the top: the first
-            one ignites at liftoff and the last one never separates. A plain
-            Rocket is turned into a Stage named "stage_1", "stage_2", ...
-            by its place in the list, so a single Rocket gives a
-            single-stage vehicle. Each stage sits at its ``position`` in the
-            vehicle, and every stage's Rocket must use the same
-            ``coordinate_system_orientation``.
-        deployables : list of Deployable, optional
-            The payloads the vehicle carries, each aboard the stage it
-            names. Default None: no payloads.
+            one ignites at liftoff and the last one never separates. Each
+            stage sits at its ``position`` in the vehicle, and every stage's
+            Rocket must use the same ``coordinate_system_orientation``. The
+            payloads are the ones aboard the stages' Rockets. A single
+            Rocket, with or without payloads, needs no MultiStageRocket:
+            Mission flies it as it is.
         name : str, optional
             Name of the vehicle. Default "MultiStageRocket".
 
@@ -69,96 +62,53 @@ class MultiStageRocket:
         -------
         None
         """
-        self.stages = [
-            stage
-            if isinstance(stage, Stage)
-            else Stage(name=f"stage_{index + 1}", rocket=stage)
-            for index, stage in enumerate(stages)
-        ]
-        self.deployables = []
+        self.stages = list(stages)
+        for stage in self.stages:
+            if not isinstance(stage, Stage):
+                raise TypeError(
+                    f"Every stage of a MultiStageRocket must be a Stage, got "
+                    f"{stage!r}. A single Rocket flies with Mission as it is."
+                )
         _check_stages(self.stages)
         self.aerodynamics = {}
         self.name = name
         self.plots = _MultiStageRocketPlots(self)
         self.prints = _MultiStageRocketPrints(self)
-        for deployable in deployables or []:
-            self._add_deployable(deployable)
 
-    def _add_deployable(self, deployable):
-        """Put ``deployable`` aboard the stage it names and return it."""
-        if not isinstance(deployable, Deployable):
-            raise TypeError(
-                f"Every deployable must be a Deployable, got {deployable!r}."
-            )
-        taken = [body.name for body in (*self.stages, *self.deployables)]
-        if deployable.name in taken:
-            raise ValueError(
-                f"Deployable {deployable.name!r}: that name is already taken in "
-                "this MultiStageRocket. Body names key Mission's results, so "
-                "each stage and deployable needs its own."
-            )
-        stage = self._carrying_stage(deployable.stage)
-        if (
-            deployable.rocket.coordinate_system_orientation
-            != stage.rocket.coordinate_system_orientation
-        ):
-            raise ValueError(
-                f"Deployable {deployable.name!r}: its rocket's "
-                "coordinate_system_orientation must be that of the stage "
-                f"carrying it, {stage.name!r}: "
-                f"{stage.rocket.coordinate_system_orientation!r}."
-            )
-        deployable.stage = stage
-        self.deployables.append(deployable)
-        return deployable
+    @property
+    def deployables(self):
+        """The payloads aboard the stages' Rockets, bottom stage first."""
+        return [
+            deployable
+            for stage in self.stages
+            for deployable, _ in stage.rocket.deployables
+        ]
 
-    def _carrying_stage(self, stage):
-        """The Stage of this vehicle that ``stage`` names: a Stage, a stage
-        name, or None for the top stage.
-        """
-        if stage is None:
-            return self.stages[-1]
-        if isinstance(stage, str):
-            for candidate in self.stages:
-                if candidate.name == stage:
-                    return candidate
-            raise ValueError(f"No stage named {stage!r} in this MultiStageRocket.")
-        return self.stages[self._index_of_stage(stage)]
+    def _aboard(self, deployable):
+        """The Stage carrying ``deployable``, and where the origin of the
+        deployable's Rocket sits in that stage's coordinate system."""
+        for stage in self.stages:
+            for aboard, position in stage.rocket.deployables:
+                if aboard is deployable:
+                    return stage, position
+        raise ValueError(
+            f"Deployable {deployable.name!r} is not aboard this MultiStageRocket."
+        )
 
-    def _index_of_stage(self, stage):
-        """Index of ``stage`` within ``self.stages``, matched by name
-        when the object itself isn't a literal member.
+    def _carrier(self, deployable):
+        """The Stage carrying ``deployable``."""
+        return self._aboard(deployable)[0]
 
-        Mission's ignition-time shifting builds a fresh ``Stage`` object
-        (same name, motor time-shifted) rather than mutating the
-        original in place - callers that walk the mission use that
-        fresh object, not the one in ``self.stages``, so an identity
-        lookup (``list.index``) would raise even though the stage is
-        clearly "the sustainer", just a shifted copy of it. Matching by
-        name is safe since stage names are already required to be
-        unique within one vehicle (they key Mission's own results).
-        """
-        for index, candidate in enumerate(self.stages):
-            if candidate is stage or candidate.name == stage.name:
-                return index
-        raise ValueError(f"Stage {stage.name!r} is not part of this MultiStageRocket.")
-
-    @staticmethod
-    def _deployable_offset(deployable):
-        """Position, in the vehicle's coordinate system, of the origin of the
-        coordinate system ``deployable.position`` is given in: its carrying
-        stage's, or the vehicle's when it is not aboard a vehicle yet."""
-        stage = getattr(deployable, "stage", None)
-        return 0.0 if stage is None else stage.position
+    def _deployable_origin(self, deployable):
+        """Where the origin of ``deployable``'s Rocket sits in the vehicle's
+        coordinate system."""
+        stage, position = self._aboard(deployable)
+        return stage.position + position
 
     def _deployable_center_of_mass(self, deployable):
         """Center of mass of ``deployable`` aboard, at its own t=0, in the
         vehicle's coordinate system."""
-        return (
-            self._deployable_offset(deployable)
-            + deployable.position
-            + deployable.rocket.center_of_mass(0)
-        )
+        return self._deployable_origin(deployable) + deployable.rocket.center_of_mass(0)
 
     def set_aerodynamics(
         self, stage_names, power_off_drag=None, power_on_drag=None, full_body=None
@@ -273,7 +223,7 @@ class MultiStageRocket:
             stage_names = stage_names[0]
         group = self._group(stage_names)
         aboard = tuple(
-            deployable for deployable in self.deployables if deployable.stage in group
+            deployable for stage in group for deployable, _ in stage.rocket.deployables
         )
         return self._flight_rocket(group, aboard)
 
@@ -340,16 +290,20 @@ class MultiStageRocket:
         coordinate system of its bottom stage, with ``aerodynamics``, as
         :meth:`set_aerodynamics` stores it, in place of the default ones.
 
-        A lone stage that fires with its own motor, with nothing aboard and
-        nothing replacing its aerodynamics, flies as its own Rocket. Every
-        other group flies as a new Rocket built from its stages' parts (see
-        :mod:`rocketpy.rocket.multistage.composition`).
+        A lone stage that fires with its own motor, with every payload of its
+        Rocket still aboard and nothing replacing its aerodynamics, flies as
+        its own Rocket. Every other group flies as a new Rocket built from
+        its stages' parts (see :mod:`rocketpy.rocket.multistage.composition`).
         """
         bottom = active_stages[0]
         lone = len(active_stages) == 1
+        own_payloads = [deployable for deployable, _ in bottom.rocket.deployables]
+        all_aboard = len(carried_deployables) == len(own_payloads) and all(
+            deployable in carried_deployables for deployable in own_payloads
+        )
         if (
             lone
-            and not carried_deployables
+            and all_aboard
             and not unlit
             and bottom._shifted_motor is None
             and aerodynamics is None
@@ -365,10 +319,7 @@ class MultiStageRocket:
             for stage in active_stages
         ]
         payloads = [
-            Part(
-                deployable.rocket,
-                self._deployable_offset(deployable) + deployable.position - frame,
-            )
+            Part(deployable.rocket, self._deployable_origin(deployable) - frame)
             for deployable in carried_deployables
         ]
         return compose(parts, payloads, lone=lone, **(aerodynamics or {}))
@@ -376,7 +327,7 @@ class MultiStageRocket:
     def draw(self, vis_args=None, plane=None, *, filename=None):
         """Draws the stacked vehicle in a matplotlib figure: every stage's
         aerodynamic surfaces and motor, with each stage's span and each
-        deployable's position marked and labeled, in the coordinate system
+        payload's position marked and labeled, in the coordinate system
         of the bottom stage. At least one stage must have an aerodynamic
         surface.
 
@@ -441,13 +392,17 @@ def _check_stages(stages):
     """Raise for a stack of stages Mission could not fly as described."""
     if not stages:
         raise ValueError("A MultiStageRocket needs at least one stage.")
-    names = [stage.name for stage in stages]
+    names = [stage.name for stage in stages] + [
+        deployable.name
+        for stage in stages
+        for deployable, _ in stage.rocket.deployables
+    ]
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if duplicates:
         raise ValueError(
-            f"Stage names must be unique, but {duplicates} appear more than "
-            "once. Body names key Mission's results and place each stage in "
-            "the stack."
+            f"The names of the stages and of the payloads aboard them must be "
+            f"unique, but {duplicates} appear more than once. Body names key "
+            "Mission's results and place each stage in the stack."
         )
     orientations = {stage.rocket.coordinate_system_orientation for stage in stages}
     if len(orientations) > 1:
