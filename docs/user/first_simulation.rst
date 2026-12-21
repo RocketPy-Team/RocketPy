@@ -246,13 +246,15 @@ stability calculation.
     )
 
 Then, we can add any number of Aerodynamic Components to the ``Rocket`` object.
-Here we create a rocket with a nose cone, four fins and a tail:
+Here we create a rocket with a nose cone, a body tube, four fins and a tail:
 
 .. jupyter-execute::
 
     nose_cone = calisto.add_nose(
         length=0.55829, kind="von karman", position=1.278
     )
+
+    body_tube = calisto.add_body_tube(length=1.914366, position=0.71971)
 
     fin_set = calisto.add_trapezoidal_fins(
         n=4,
@@ -267,6 +269,12 @@ Here we create a rocket with a nose cone, four fins and a tail:
     tail = calisto.add_tail(
         top_radius=0.0635, bottom_radius=0.0435, length=0.060, position=-1.194656
     )
+
+.. note::
+
+    The body tube is optional. It fills the body between the base of the nose
+    cone and the top of the tail, and makes RocketPy compute the lift of the
+    body when the rocket flies at an angle of attack. See :ref:`body_tubes`.
 
 Finally, we can add any number of Parachutes to the ``Rocket`` object.
 
