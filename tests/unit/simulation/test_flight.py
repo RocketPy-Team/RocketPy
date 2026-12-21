@@ -176,30 +176,37 @@ def test_a_failed_solver_step_ends_the_flight_where_it_failed(
     assert flight.x(flight.t_final) == pytest.approx(flight.solution[-1][1])
 
 
+@pytest.mark.parametrize("starts", ["after apogee", "as the drogue opens"])
 def test_a_solver_failing_on_the_first_step_of_a_phase_ends_the_flight_there(
-    flight_calisto_robust, calisto_robust, example_spaceport_env, monkeypatch
+    flight_calisto_robust,
+    calisto_robust,
+    example_spaceport_env,
+    monkeypatch,
+    caplog,
+    starts,
 ):
     """A phase's solver can fail on its very first step, before it has made
     any progress. The flight ends at the start of that phase, the last time
-    it has a state for, with a warning.
+    it has a state for, with a warning, and with no message about phases
+    starting together: no events collided.
 
-    Here the first solver to start after apogee, the one flying the drogue
-    while it opens, fails at once.
+    The solver that fails at once is either the first to start after apogee,
+    the one flying the drogue while it opens, or the one starting when the
+    drogue is open.
     """
     apogee_time = flight_calisto_robust.apogee_time
     drogue_opens = flight_calisto_robust.parachute_events[0][0] + 1.5
+    fails_from = apogee_time if starts == "after apogee" else drogue_opens - 1e-6
 
-    class FailsFirstStepAfterApogee(LSODA):
-        """LSODA whose first step fails when it starts after apogee."""
+    class FailsFirstStep(LSODA):
+        """LSODA whose first step fails when it starts past ``fails_from``."""
 
         def _step_impl(self):
-            if self.t_old is None and self.t > apogee_time:
+            if self.t_old is None and self.t > fails_from:
                 return False, "repeated convergence failures"
             return super()._step_impl()
 
-    monkeypatch.setitem(
-        flight_module.ODE_SOLVER_MAP, "LSODA", FailsFirstStepAfterApogee
-    )
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", FailsFirstStep)
     with pytest.warns(
         UserWarning,
         match=r"solver failed at t=\d+\.\d+ s \(repeated convergence failures\)",
@@ -214,9 +221,13 @@ def test_a_solver_failing_on_the_first_step_of_a_phase_ends_the_flight_there(
 
     times = flight.solution.time
     assert np.all(np.diff(times) > 0)
-    assert apogee_time < flight.t_final < drogue_opens
+    assert fails_from < flight.t_final
+    if starts == "after apogee":
+        assert flight.t_final < drogue_opens
     assert times[-1] == flight.t_final
     assert flight.x(flight.t_final) == pytest.approx(flight.solution[-1][1])
+    assert flight.flight_phases[-1].t == flight.t_final
+    assert "starting together" not in caplog.text
 
 
 def test_get_solution_at_time(flight_calisto):

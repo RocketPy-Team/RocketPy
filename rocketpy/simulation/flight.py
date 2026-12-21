@@ -1184,16 +1184,19 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         to go on from: flying on would hold that state frozen until the next
         phase, e.g. a parachute opening after its lag, and start that phase
         from it. So the flight ends at its last stored row, as a terminating
-        event would end it, and the phases still to come are dropped.
+        event would end it, and the phases still to come are dropped. A phase
+        whose first step failed never ran: the stop takes its place, rather
+        than starting at the same time as it.
         """
         warnings.warn(
             f"The ODE solver failed at t={self.t:.4f} s ({message}), so the "
-            "flight ends there, before landing. Tighter tolerances or another "
-            "ode_solver may get past it.",
+            "flight ends there, before landing. Other tolerances (rtol, atol) or "
+            "another ode_solver may get past it.",
             UserWarning,
             stacklevel=2,
         )
-        self.flight_phases.flush_after(phase_index)
+        ran = self.t > phase.t
+        self.flight_phases.flush_after(phase_index if ran else phase_index - 1)
         self.flight_phases.add_phase(self.t, name="solver_failure_stop")
         phase.over = True
 
