@@ -132,6 +132,50 @@ def tests_import_eng_asserts_read_values_correctly(cesaroni_m1670):
     ]
 
 
+@pytest.mark.parametrize(
+    "encoding, comment",
+    [
+        ("utf-8", "; Júpiter – 2号機"),
+        ("utf-8-sig", "; Júpiter – 2号機"),
+        ("latin-1", "; J\ufffdpiter"),
+    ],
+)
+def test_import_eng_non_ascii_comment(tmp_path, encoding, comment):
+    """Tests that the encoding of a comment does not prevent the .eng file
+    from being read, regardless of the locale encoding."""
+    header = "; Júpiter" if encoding == "latin-1" else comment
+    eng_file = tmp_path / "motor.eng"
+    eng_file.write_bytes(
+        f"{header}\nK1 75 757 0 3.1 5.2 X\n0.5 100.0\n1.0 0.0\n".encode(encoding)
+    )
+
+    comments, description, data_points = SolidMotor.import_eng(str(eng_file))
+
+    assert comments == [comment]
+    assert description == ["K1", "75", "757", "0", "3.1", "5.2", "X"]
+    assert data_points == [[0, 0], [0.5, 100.0], [1.0, 0.0]]
+
+
+def test_import_eng_ignores_byte_order_mark():
+    """Tests that the byte order mark of an .eng file is not read as content."""
+    _, description, data_points = SolidMotor.import_eng(
+        "data/motors/cesaroni/Cesaroni_M1101.eng"
+    )
+
+    assert description == ["0", "0"]
+    assert len(data_points) == 12
+
+
+def test_export_eng_non_ascii_motor_name(tmp_path, cesaroni_m1670):
+    """Tests that a non-ASCII motor name survives an export and an import."""
+    eng_file = str(tmp_path / "motor.eng")
+    cesaroni_m1670.export_eng(file_name=eng_file, motor_name="Júpiter-2号機")
+
+    _, description, _ = cesaroni_m1670.import_eng(eng_file)
+
+    assert description[0] == "Júpiter-2号機"
+
+
 def tests_export_eng_asserts_exported_values_correct(cesaroni_m1670):
     """Tests the export_eng method. It checks whether the exported values
     of the thrust curve still match data_points.

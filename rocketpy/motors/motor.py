@@ -1112,6 +1112,8 @@ class Motor(ABC):
         file_name : string
             Name of the .eng file. E.g. 'test.eng'.
             Note that the .eng file must not contain the 0 0 point.
+            The file is read as UTF-8, with or without a byte order mark.
+            Bytes that are not valid UTF-8 are replaced by U+FFFD.
 
         Returns
         -------
@@ -1133,7 +1135,9 @@ class Motor(ABC):
         data_points = [[0, 0]]
 
         # Open and read .eng file
-        with open(file_name) as file:
+        # Only comments and names can contain non-ASCII characters, so a file in
+        # another encoding must not prevent the thrust curve from being read
+        with open(file_name, encoding="utf-8-sig", errors="replace") as file:
             for line in file:
                 if re.search(r";.*", line):
                     # Extract comment
@@ -1208,7 +1212,7 @@ class Motor(ABC):
         None
         """
         # Open file
-        with open(file_name, "w") as file:
+        with open(file_name, "w", encoding="utf-8") as file:
             # Write first line
             def get_attr_value(obj, attr_name, multiplier=1):
                 return multiplier * getattr(obj, attr_name, 0)
