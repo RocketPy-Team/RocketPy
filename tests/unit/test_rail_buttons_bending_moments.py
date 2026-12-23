@@ -9,6 +9,7 @@ import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 
 from rocketpy import Environment, Flight
 from rocketpy.mathutils.function import Function
@@ -101,6 +102,55 @@ def test_bending_moment_zero_with_default_button_height(calisto_motorless):
 
     # Verify default is None
     assert calisto_motorless.rail_buttons[0].component.button_height is None
+
+
+def test_bending_moments_with_opposite_coordinate_system_orientations(
+    calisto_robust, calisto_nose_to_tail_robust, example_spaceport_env
+):
+    """The same rocket described with opposite coordinate system orientations
+    must give the same bending moments when the buttons are at an angular
+    position of 0 or 360 degrees, as in these fixtures. At other angles, such
+    as 45 degrees, they still differ, because the split of the button forces
+    into normal and shear depends on the orientation. The moments are compared
+    in a crosswind and while both buttons are on the rail.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with the "tail_to_nose" orientation.
+    calisto_nose_to_tail_robust : rocketpy.Rocket
+        The same rocket with the "nose_to_tail" orientation.
+    example_spaceport_env : rocketpy.Environment
+        Environment to be used, to which a constant wind is added.
+    """
+    # Arrange
+    example_spaceport_env.set_atmospheric_model(
+        type="custom_atmosphere", temperature=300, wind_u=8, wind_v=5
+    )
+
+    # Act
+    moments = []
+    for rocket in (calisto_robust, calisto_nose_to_tail_robust):
+        rocket.rail_buttons[0].component.button_height = 0.02
+        flight = Flight(
+            rocket=rocket,
+            environment=example_spaceport_env,
+            rail_length=5.2,
+            inclination=85,
+            max_time=1.0,
+        )
+        t = np.linspace(0, flight.out_of_rail_time, 10)
+        moments.append(
+            [
+                flight.rail_button1_bending_moment(t),
+                flight.rail_button2_bending_moment(t),
+            ]
+        )
+    tail_to_nose, nose_to_tail = np.array(moments)
+
+    # Assert
+    assert np.abs(tail_to_nose).max(axis=1).min() > 0.1
+    assert nose_to_tail == pytest.approx(tail_to_nose, rel=1e-3)
 
 
 def test_railbuttons_serialization_roundtrip():

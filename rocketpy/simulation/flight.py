@@ -366,10 +366,10 @@ class Flight:
         during rail flight phase in N.
     Flight.rail_button2_normal_force : Function
         Lower rail button normal force in N as a function
-        of time. While both buttons are on the rail it counts the
-        aerodynamic loads only. During the tip-off phase, when the lower
-        button holds the rocket alone, it is the full force between the
-        button and the rail, which also carries the weight of the rocket.
+        of time. While both buttons are on the rail it is its share of the
+        aerodynamic loads and of the weight of the rocket. During the tip-off
+        phase, when the lower button holds the rocket alone, it is the full
+        force between the button and the rail.
     Flight.max_rail_button2_normal_force : float
         Maximum lower rail button normal force experienced
         on the rail, tip-off phase included, in N.
@@ -3913,25 +3913,25 @@ class Flight:
 
     # Rail Button Forces
 
-    @funcify_method("Time (s)", "Upper Rail Button Normal Force (N)", "spline", "zero")
+    @funcify_method("Time (s)", "Upper Rail Button Normal Force (N)", "linear", "zero")
     def rail_button1_normal_force(self):
         """Upper rail button normal force as a Function of time. If
         there's no rail button defined, the function returns a null Function."""
         return self.__calculate_rail_button_forces[0]
 
-    @funcify_method("Time (s)", "Upper Rail Button Shear Force (N)", "spline", "zero")
+    @funcify_method("Time (s)", "Upper Rail Button Shear Force (N)", "linear", "zero")
     def rail_button1_shear_force(self):
         """Upper rail button shear force as a Function of time. If
         there's no rail button defined, the function returns a null Function."""
         return self.__calculate_rail_button_forces[1]
 
-    @funcify_method("Time (s)", "Lower Rail Button Normal Force (N)", "spline", "zero")
+    @funcify_method("Time (s)", "Lower Rail Button Normal Force (N)", "linear", "zero")
     def rail_button2_normal_force(self):
         """Lower rail button normal force as a Function of time. If
         there's no rail button defined, the function returns a null Function."""
         return self.__calculate_rail_button_forces[2]
 
-    @funcify_method("Time (s)", "Lower Rail Button Shear Force (N)", "spline", "zero")
+    @funcify_method("Time (s)", "Lower Rail Button Shear Force (N)", "linear", "zero")
     def rail_button2_shear_force(self):
         """Lower rail button shear force as a Function of time. If
         there's no rail button defined, the function returns a null Function."""
@@ -4021,7 +4021,7 @@ class Flight:
             )
             return (null_moment, 0.0, null_moment, 0.0)
         upper_button_position = (
-            rail_buttons_tuple.component.buttons_distance
+            rail_buttons_tuple.component.buttons_distance * self.rocket._csys
             + rail_buttons_tuple.position.z
         )
         lower_button_position = rail_buttons_tuple.position.z
@@ -4158,9 +4158,10 @@ class Flight:
     def __calculate_rail_button_forces(self):  # TODO: complex method.
         """Calculate the forces applied to the rail buttons while rocket is
         still on the launch rail. It will return 0 if no rail buttons are
-        defined. While both buttons are on the rail only the aerodynamic loads
-        are shared between them. During the tip-off phase the lower button
-        takes the force found in ``udot_rail2`` and the upper button none.
+        defined. While both buttons are on the rail they share the aerodynamic
+        loads and the weight, as the two supports of a body that does not
+        rotate. During the tip-off phase the lower button takes the force found
+        in ``udot_rail2`` and the upper button none.
 
         Returns
         -------
@@ -4190,10 +4191,11 @@ class Flight:
             )
             return null_force, null_force, null_force, null_force
 
-        # Distance from Rail Button 1 (upper) to CM
+        # Position of Rail Button 1 (upper) from the center of dry mass, positive
+        # towards the nose
         rail_buttons_tuple = self.rocket.rail_buttons[0]
         upper_button_position = (
-            rail_buttons_tuple.component.buttons_distance
+            rail_buttons_tuple.component.buttons_distance * self.rocket._csys
             + rail_buttons_tuple.position.z
         )
         lower_button_position = rail_buttons_tuple.position.z
@@ -4201,17 +4203,39 @@ class Flight:
         D1 = (
             upper_button_position - self.rocket.center_of_dry_mass_position
         ) * self.rocket._csys
-        # Distance from Rail Button 2 (lower) to CM
+        # Position of Rail Button 2 (lower), usually negative
         D2 = (
             lower_button_position - self.rocket.center_of_dry_mass_position
         ) * self.rocket._csys
-        F11 = (self.R1 * D2 - self.M2) / (D1 + D2)
+
+        # Loads across the rail: the aerodynamic forces and the weight, which acts
+        # at the center of mass. The rocket does not rotate on the rail, so the
+        # direction of the weight in the body frame is the initial one.
+        t = self.R1.x_array
+        attitude = Matrix.transformation(self.initial_solution[7:11])
+        down = attitude.transpose @ Vector([0, 0, -1])
+        weight = self.rocket.total_mass(t) * self.env.gravity(self.z(t))
+        weight_moment = weight * -self.rocket.com_to_cdm_function(t)
+        weight = Function(np.column_stack((t, weight)))
+        weight_moment = Function(np.column_stack((t, weight_moment)))
+        R1 = self.R1 + weight * down.x
+        R2 = self.R2 + weight * down.y
+        M1 = self.M1 - weight_moment * down.y
+        M2 = self.M2 + weight_moment * down.x
+
+        if D1 == D2:
+            # A single button, given as two at the same position, cannot balance
+            # a moment: only the forces are shared
+            F11, F12, F21, F22 = R1 / 2, R2 / 2, R1 / 2, R2 / 2
+        else:
+            # The button forces add up to the loads and have the same moment
+            F11 = (R1 * -D2 + M2) / (D1 - D2)
+            F12 = (R2 * -D2 - M1) / (D1 - D2)
+            F21 = (R1 * D1 - M2) / (D1 - D2)
+            F22 = (R2 * D1 + M1) / (D1 - D2)
         F11.set_outputs("Upper button force direction 1 (m)")
-        F12 = (self.R2 * D2 + self.M1) / (D1 + D2)
         F12.set_outputs("Upper button force direction 2 (m)")
-        F21 = (self.R1 * D1 + self.M2) / (D1 + D2)
         F21.set_outputs("Lower button force direction 1 (m)")
-        F22 = (self.R2 * D1 - self.M1) / (D1 + D2)
         F22.set_outputs("Lower button force direction 2 (m)")
 
         # Points up to the upper button exit. Selected by time, since flights
