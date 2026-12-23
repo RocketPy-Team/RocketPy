@@ -273,11 +273,12 @@ study does not have to recover it from the raw solution:
        (the force of the rocket on the rail), and the upper button force is
        zero.
 
-While both buttons are on the rail, the rail button forces count the
-aerodynamic loads only. Inside the window the lower button force also carries
-the weight of the rocket, so it rises when the window starts. The maximum lower
-button forces (``max_rail_button2_normal_force`` and
-``max_rail_button2_shear_force``) include the window.
+While both buttons are on the rail, they share the aerodynamic loads and the
+weight of the rocket across the rail, as the two supports of a body that does
+not rotate. Inside the window the lower button holds the rocket alone, so its
+force jumps when the window starts. The maximum lower button forces
+(``max_rail_button2_normal_force`` and ``max_rail_button2_shear_force``) include
+the window.
 
 ``Flight.info()`` prints these under a *Tip-Off State* heading whenever the
 phase ran, and the attitude plots shade the window so the change in attitude

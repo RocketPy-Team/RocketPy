@@ -9,6 +9,7 @@ import pytest
 from scipy import optimize
 
 from rocketpy import Components, Environment, Flight, Function, Rocket
+from rocketpy.mathutils import Matrix, Vector
 from rocketpy.simulation import FlightDataExporter
 
 plt.rcParams.update({"figure.max_open_warning": 0})
@@ -479,10 +480,169 @@ def test_rail_buttons_forces(flight_calisto_custom_wind):
     """
     test = flight_calisto_custom_wind
     atol = 5e-3
-    assert pytest.approx(1.795539, abs=atol) == test.max_rail_button1_normal_force
-    assert pytest.approx(0.715483, abs=atol) == test.max_rail_button1_shear_force
+    assert pytest.approx(0.769471, abs=atol) == test.max_rail_button1_normal_force
+    assert pytest.approx(9.034170, abs=atol) == test.max_rail_button1_shear_force
     assert pytest.approx(5.135214, abs=atol) == test.max_rail_button2_normal_force
     assert pytest.approx(15.020664, abs=atol) == test.max_rail_button2_shear_force
+
+
+@pytest.mark.parametrize(
+    "rocket_fixture", ["calisto_robust", "calisto_nose_to_tail_robust"]
+)
+@pytest.mark.parametrize("angular_position", [0, 45])
+def test_rail_buttons_share_the_weight_in_still_air(
+    rocket_fixture, angular_position, example_spaceport_env, request
+):
+    """Without wind the only load across the rail is the weight component
+    m g cos(inclination). It acts at the center of mass, so by statics the upper
+    button takes the fraction (z_cm - z_lower) / (z_upper - z_lower) of it. The
+    coordinate system orientation of the rocket must not change the result.
+
+    Parameters
+    ----------
+    rocket_fixture : str
+        Name of the rocket fixture. The two fixtures are the same rocket
+        described with opposite coordinate system orientations.
+    angular_position : int
+        Angular position of the buttons, in degrees. It changes how the force is
+        split into normal and shear, but not its size.
+    example_spaceport_env : rocketpy.Environment
+        Environment without wind.
+    """
+    # Arrange
+    rocket = request.getfixturevalue(rocket_fixture)
+    z_upper, z_lower = 0.082, -0.618
+    rocket.set_rail_buttons(
+        upper_button_position=z_upper * rocket._csys,
+        lower_button_position=z_lower * rocket._csys,
+        angular_position=angular_position,
+    )
+    flight = Flight(
+        rocket=rocket,
+        environment=example_spaceport_env,
+        rail_length=5.2,
+        inclination=85,
+        max_time=1.0,
+    )
+    # Fine grid, to also check the values between the solver steps
+    t = np.linspace(0, flight.out_of_rail_time, 200)
+    z_cm = rocket.center_of_mass(t) * rocket._csys
+    weight = rocket.total_mass(t) * flight.env.gravity(flight.z(t))
+    load = weight * np.cos(np.radians(85))
+    upper_share = (z_cm - z_lower) / (z_upper - z_lower)
+
+    # Act
+    upper = np.hypot(
+        flight.rail_button1_normal_force(t), flight.rail_button1_shear_force(t)
+    )
+    lower = np.hypot(
+        flight.rail_button2_normal_force(t), flight.rail_button2_shear_force(t)
+    )
+
+    # Assert
+    assert min(load) > 10
+    assert upper == pytest.approx(load * upper_share, rel=1e-3)
+    assert lower == pytest.approx(load * (1 - upper_share), rel=1e-3)
+
+
+@pytest.mark.parametrize(
+    "rocket_fixture", ["calisto_robust", "calisto_nose_to_tail_robust"]
+)
+@pytest.mark.parametrize("z_upper, z_lower", [(0.2, -0.5), (0.4, -0.4), (-0.1, -0.5)])
+def test_rail_buttons_forces_balance_the_loads(
+    rocket_fixture, z_upper, z_lower, example_spaceport_env, request
+):
+    """While both buttons are on the rail the rocket does not rotate, so the
+    forces of the buttons must add up to the loads across the rail and have the
+    same moment about the center of dry mass. This is checked in a crosswind,
+    with the buttons above, below and at equal distances from that point.
+
+    Parameters
+    ----------
+    rocket_fixture : str
+        Name of the rocket fixture. The two fixtures are the same rocket
+        described with opposite coordinate system orientations.
+    z_upper, z_lower : float
+        Positions of the buttons from the center of dry mass, in meters,
+        positive towards the nose.
+    example_spaceport_env : rocketpy.Environment
+        Environment to be used, to which a constant wind is added.
+    """
+    # Arrange
+    rocket = request.getfixturevalue(rocket_fixture)
+    cdm = rocket.center_of_dry_mass_position
+    rocket.set_rail_buttons(
+        upper_button_position=cdm + z_upper * rocket._csys,
+        lower_button_position=cdm + z_lower * rocket._csys,
+        angular_position=30,
+    )
+    example_spaceport_env.set_atmospheric_model(
+        type="custom_atmosphere", temperature=300, wind_u=8, wind_v=5
+    )
+    flight = Flight(
+        rocket=rocket,
+        environment=example_spaceport_env,
+        rail_length=5.2,
+        inclination=80,
+        heading=30,
+        max_time=1.0,
+    )
+    t = flight.time[flight.time <= flight.out_of_rail_time]
+    attitude = Matrix.transformation(flight.out_of_rail_state[6:10])
+    down = attitude.transpose @ Vector([0, 0, -1])
+    weight = rocket.total_mass(t) * flight.env.gravity(flight.z(t))
+    weight_x, weight_y = weight * down.x, weight * down.y
+    z_cm = -rocket.com_to_cdm_function(t)
+
+    # Act: body frame components of the force of each button on the rail
+    angle = np.radians(30)
+    normal1, shear1 = flight.rail_button1_normal_force, flight.rail_button1_shear_force
+    normal2, shear2 = flight.rail_button2_normal_force, flight.rail_button2_shear_force
+    x1 = normal1(t) * np.cos(angle) - shear1(t) * np.sin(angle)
+    y1 = normal1(t) * np.sin(angle) + shear1(t) * np.cos(angle)
+    x2 = normal2(t) * np.cos(angle) - shear2(t) * np.sin(angle)
+    y2 = normal2(t) * np.sin(angle) + shear2(t) * np.cos(angle)
+
+    # Assert
+    assert x1 + x2 == pytest.approx(flight.R1(t) + weight_x, abs=1e-6)
+    assert y1 + y2 == pytest.approx(flight.R2(t) + weight_y, abs=1e-6)
+    assert -(z_upper * y1 + z_lower * y2) == pytest.approx(
+        flight.M1(t) - z_cm * weight_y, abs=1e-6
+    )
+    assert z_upper * x1 + z_lower * x2 == pytest.approx(
+        flight.M2(t) + z_cm * weight_x, abs=1e-6
+    )
+
+
+def test_rail_buttons_forces_with_a_single_button(
+    calisto_robust, example_spaceport_env
+):
+    """A single rail button is given as two buttons at the same position. They
+    cannot balance a moment, but must still carry the weight across the rail.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket to be used, whose rail buttons are replaced.
+    example_spaceport_env : rocketpy.Environment
+        Environment without wind.
+    """
+    calisto_robust.set_rail_buttons(
+        upper_button_position=-0.3, lower_button_position=-0.3, angular_position=0
+    )
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_spaceport_env,
+        rail_length=5.2,
+        inclination=85,
+        max_time=1.0,
+    )
+    t = 0.5 * flight.out_of_rail_time
+    weight = calisto_robust.total_mass(t) * flight.env.gravity(flight.z(t))
+
+    total = flight.rail_button1_shear_force(t) + flight.rail_button2_shear_force(t)
+
+    assert total == pytest.approx(weight * np.cos(np.radians(85)), rel=1e-3)
 
 
 def test_max_values(flight_calisto_robust):
