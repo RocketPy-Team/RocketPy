@@ -51,12 +51,16 @@ class Deployable:
             parachutes; if it has a motor, as a kick stage does, the motor
             ignites at the ejection.
         ejection : Event, optional
-            When the deployable is ejected. Use one of the ready-made
-            Events, such as ``at_apogee()`` or ``at_altitude(3000)``, or any
-            other rocketpy Event. If the Event has a callback, it runs at
-            the moment of the ejection. If the Event never fires, the
-            deployable lands aboard, and Mission warns. Default None: the
-            deployable is never released and stays aboard as mass.
+            When the deployable is ejected. Use one of the ready-made Events,
+            such as ``at_apogee()`` or ``at_altitude(3000)``, or any other
+            rocketpy Event. If the Event has a callback, it runs at the moment
+            of the ejection. It runs once the Flight has ended there, with the
+            context of that moment: what it asks of the Flight through
+            ``context.commands``, writes to ``context.controls`` or
+            ``context.outputs``, or records with ``context.record`` is not
+            kept, and Mission warns. If the Event never fires, the deployable
+            lands aboard, and Mission warns. Default None: the deployable is
+            never released and stays aboard as mass.
         ejection_delta_v : int, float, optional
             Speed, in m/s, at which the deployable and the rocket carrying it
             push apart at the ejection, along the rocket's axis. A positive

@@ -14,8 +14,10 @@ from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.rocket.multistage.composition import Part, compose
 from rocketpy.rocket.rocket import Rocket
+from rocketpy.simulation.events.commands import Commands
 from rocketpy.simulation.events.event import PRESETS, Event
 from rocketpy.simulation.events.event_context import EventContext
+from rocketpy.simulation.events.views import output_events
 from rocketpy.simulation.flight import Flight
 from rocketpy.simulation.helpers.dynamics import PARACHUTE_DYNAMICS
 
@@ -424,6 +426,8 @@ class Mission:
             due = [
                 event for event in pending if _fires_at_handoff(event, fired_at_handoff)
             ]
+            if not due:
+                due = self._already_due(pending, rocket, initial_solution)
             if due:
                 return due, initial_solution, deployed_parachutes
 
@@ -470,7 +474,9 @@ class Mission:
         self._register_flight((*active_stages, *carried_deployables), flight)
         if is_root and left_rail:
             self.timeline.append((flight.out_of_rail_time, "rail_departure"))
-        ending_state = list(flight.solution[-1])
+        # The context of the event that ended the Flight, which describes
+        # this instant, is handed on with the state
+        ending_state = _HandoffState(flight.solution[-1], fired_pairs[0][1].context)
         if _ends_under_parachute(flight):
             # A parachute descent integrates neither the attitude nor the
             # angular velocity: both keep the values they had at deployment.
@@ -482,6 +488,62 @@ class Mission:
             ending_state,
             _deployed_parachutes(flight, deployed_parachutes),
         )
+
+    def _already_due(self, pending, rocket, initial_solution):
+        """The ``pending`` events whose condition already holds where the
+        configuration starts, with their callbacks run there.
+
+        An Event set for a moment the body has already passed, such as
+        ``at_time(4)`` for a stage that separates at 6 s, or
+        ``at_altitude(h)`` for a body already above ``h``, fires at the
+        configuration's first instant. In a Flight, it would only be found
+        at the end of the first solver step, with no crossing to locate it
+        by. Only an Event Mission locates exactly, checked at every step
+        from the start, and not turned off by a ``disable_on``, is checked
+        here, and only if its trigger can be worked out from the time and the
+        state: any other is flown.
+
+        The trigger is checked on the time, state and Rocket the
+        configuration starts with. The callback is given the context the
+        Flight that ended at this instant built there, as the callbacks of
+        the events that fired with it are, so that it reads the sensors,
+        controls, outputs and derivatives of that moment.
+        """
+        time = initial_solution[0]
+        state = np.array(initial_solution[1:14], dtype=float)
+        due = []
+        for pending_event in pending:
+            event = pending_event.event
+            exact = event.exact_time_function is not None or _is_apogee_event(event)
+            if not exact or event.sampling_rate is not None:
+                continue
+            if not event._initial_enabled or event.disable_on is not None:
+                continue
+            staging_event = _wrap_event(event)
+            # As a Flight does with each of its events when it starts
+            staging_event.reset()
+            context = EventContext(
+                time=time,
+                canonical_state=state,
+                raw_state=state,
+                phase_names=(),
+                rocket=rocket,
+                environment=self.environment,
+                height_agl=state[2] - self.environment.elevation,
+            )
+            context.bind(staging_event)
+            try:
+                holds = bool(staging_event.trigger(context))
+            except Exception:  # pylint: disable=broad-exception-caught
+                # It reads something only a Flight has: let the Flight check it
+                holds = False
+            if holds:
+                due.append((pending_event, staging_event))
+        for _, staging_event in due:
+            staging_event.run_user_callback(
+                _context_for(staging_event, initial_solution.context)
+            )
+        return [pending_event for pending_event, _ in due]
 
     @staticmethod
     def _warn_never_fired(pending, flight):
@@ -1005,18 +1067,10 @@ class Mission:
         body_frame_velocity_delta = omega.cross(d) + Vector([0, 0, delta_v])
         child_velocity = velocity + rotation @ body_frame_velocity_delta
 
-        return [
-            t,
-            *child_position,
-            *child_velocity,
-            e0,
-            e1,
-            e2,
-            e3,
-            w1,
-            w2,
-            w3,
-        ]
+        return _HandoffState(
+            [t, *child_position, *child_velocity, e0, e1, e2, e3, w1, w2, w3],
+            getattr(state, "context", None),
+        )
 
     @staticmethod
     def _shift_motor_ignition(active_stages, ignition_time):
@@ -1061,6 +1115,7 @@ class Mission:
             setattr(
                 shifted, attr_name, Function(Mission._shifted(original, ignition_time))
             )
+        Mission._shift_mass_flow_rate(motor, shifted, ignition_time)
         shifted.burn_time = (
             motor.burn_time[0] + ignition_time,
             motor.burn_time[1] + ignition_time,
@@ -1069,6 +1124,23 @@ class Mission:
         shifted.burn_out_time = motor.burn_out_time + ignition_time
         shifted.max_thrust_time = motor.max_thrust_time + ignition_time
         return shifted
+
+    @staticmethod
+    def _shift_mass_flow_rate(motor, shifted, ignition_time):
+        """Give ``shifted`` the mass flow rate of ``motor``, time-shifted to
+        ``ignition_time``. A motor that cannot work one out, such as a
+        PointMassMotor, has none to shift."""
+        try:
+            original = motor.mass_flow_rate
+        except AttributeError:
+            return
+        mass_flow_rate = Function(Mission._shifted(original, ignition_time))
+        # On a SolidMotor, setting mass_flow_rate works the grain geometry
+        # out again, so the shifted curve goes where the property keeps it
+        if isinstance(getattr(type(motor), "mass_flow_rate", None), property):
+            shifted._mass_flow_rate = mass_flow_rate
+        else:
+            shifted.mass_flow_rate = mass_flow_rate
 
     @staticmethod
     def _shifted(function, offset):
@@ -1132,8 +1204,9 @@ def _ends_on_apogee(pending, initial_solution):
 
     Not when the flight starts at or past its apogee, e.g. a departing stage
     slowed by its separation_delta_v: Flight's apogee search needs the
-    flight to start out ascending. The apogee event then fires after the
-    first solver step, like any condition already true at a handoff.
+    flight to start out ascending. The apogee event then already holds, and
+    fires at the handoff, like any condition already true there (see
+    ``Mission._already_due``).
     """
     starts_descending = initial_solution is not None and initial_solution[6] <= 0
     return not starts_descending and any(
@@ -1219,6 +1292,10 @@ def _with_deployed_parachutes(rocket, deployed, time):
         parachutes.append(parachute)
     continued = copy(rocket)
     continued.parachutes = parachutes
+    # A sensor keeps count of the Rockets it is on, and Flight looks the
+    # copy up there when it starts
+    for sensor in {sensor for sensor, _ in continued.sensors}:
+        sensor._attached_rockets[continued] = sensor._attached_rockets[rocket]
     return continued
 
 
@@ -1236,7 +1313,10 @@ def _wrap_event(event):
     priority, and one that ends the Flight earlier undoes the others, but
     cannot undo what their callbacks did. So the copy's
     ``run_user_callback()`` runs it, with the snapshot, once Mission knows the
-    event really ended the Flight.
+    event really ended the Flight, or with the context it is given, for an
+    event that already holds where a configuration starts. Mission warns if
+    the callback asks anything of the Flight or records a value, as neither
+    can reach it any more.
 
     The Flight ends exactly at the event only when the event can be located
     within a solver step: it has an ``exact_time_function``, or its trigger is
@@ -1277,15 +1357,83 @@ def _wrap_event(event):
     fired_at = {}
 
     def callback(context):
-        fired_at["context"] = _snapshot(context)
+        fired_at["context"] = staging_event.context = _snapshot(context)
         context.commands.terminate_flight()
 
-    def run_user_callback():
-        user_callback(fired_at["context"])
+    def run_user_callback(context=None):
+        # The Flight has ended: nothing the callback asks of it, writes or
+        # records can reach it any more, so say so instead of dropping it
+        context = fired_at["context"] if context is None else context
+        commands = staging_event.commands
+        commands.reset()
+        records = staging_event.records
+        outputs = deepcopy(staging_event._output_history)
+        controls = deepcopy(context.get("controls"))
+        user_callback(context)
+        used = [
+            name
+            for name, changed in (
+                ("context.commands", vars(commands) != vars(Commands())),
+                ("context.controls", not _same(controls, context.get("controls"))),
+                ("context.outputs", not _same(outputs, staging_event._output_history)),
+                ("context.record", staging_event.records != records),
+            )
+            if changed
+        ]
+        if used:
+            warnings.warn(
+                f"The callback of the staging Event '{staging_event.name}' "
+                f"used {' and '.join(used)}. Mission runs it once the Flight "
+                "has ended, at the split, so what it asks of the Flight, "
+                "writes or records there is not kept.",
+                UserWarning,
+                stacklevel=2,
+            )
+        commands.reset()
 
     staging_event.callback = callback
     staging_event.run_user_callback = run_user_callback
+    staging_event.context = None
     return staging_event
+
+
+def _same(before, after):
+    """Whether two copies of what a callback may write hold the same
+    values: nested dictionaries and lists of numbers, arrays or other
+    objects."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        return before.keys() == after.keys() and all(
+            _same(before[key], after[key]) for key in before
+        )
+    if isinstance(before, (list, tuple)) and isinstance(after, (list, tuple)):
+        return len(before) == len(after) and all(map(_same, before, after))
+    try:
+        return bool(np.array_equal(before, after))
+    except (TypeError, ValueError):
+        return before is after
+
+
+def _context_for(staging_event, context):
+    """A copy of ``context``, the context a Flight built at the instant it
+    ended, for the callback of ``staging_event``, which was not one of that
+    Flight's events: it reads its own memory and outputs."""
+    outputs = dict(context._output_events or {})
+    outputs.update(output_events([staging_event]))
+    moved = EventContext(
+        context, solution=context._solution, phase=context._phase, output_events=outputs
+    )
+    moved.bind(staging_event)
+    return moved
+
+
+class _HandoffState(list):
+    """The state a configuration starts from, as a list Flight takes as
+    its ``initial_solution``, with the context the Flight that ended at
+    that instant built there (``None`` if it has none)."""
+
+    def __init__(self, values, context):
+        super().__init__(values)
+        self.context = context
 
 
 def _snapshot(context):

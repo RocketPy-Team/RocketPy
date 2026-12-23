@@ -73,14 +73,17 @@ class Stage:
             coordinate system is the vehicle's, so its rocket already places
             its parts where they sit in the full vehicle.
         separation : Event, optional
-            When this stage separates from the stages above it. Use one of
-            the ready-made Events, such as ``after_burnout(0.5)`` (half a
-            second after this stage's motor burns out) or
-            ``at_altitude(3000)``, or any other rocketpy Event. If the Event
-            has a callback, it runs at the moment of the separation. If the
-            Event never fires, the stage stays attached until the vehicle
-            lands, and Mission warns. Default None: the stage never
-            separates, which is what the top stage needs.
+            When this stage separates from the stages above it. Use one of the
+            ready-made Events, such as ``after_burnout(0.5)`` (half a second
+            after this stage's motor burns out) or ``at_altitude(3000)``, or
+            any other rocketpy Event. If the Event has a callback, it runs at
+            the moment of the separation. It runs once the Flight has ended
+            there, with the context of that moment: what it asks of the Flight
+            through ``context.commands``, writes to ``context.controls`` or
+            ``context.outputs``, or records with ``context.record`` is not
+            kept, and Mission warns. If the Event never fires, the stage stays
+            attached until the vehicle lands, and Mission warns. Default None:
+            the stage never separates, which is what the top stage needs.
         separation_delta_v : int, float, optional
             Speed, in m/s, at which this stage and the rest of the vehicle
             push apart at the separation, along the vehicle's axis: the
@@ -92,11 +95,16 @@ class Stage:
         ignition : Event, optional
             When this stage's motor ignites, for an upper stage that coasts
             unlit after the stage below separates, e.g. ``at_time(12)`` or
-            ``at_apogee()``. Until then the stage flies at its full mass
-            with no thrust. If the Event never fires, the stage lands
-            unlit, and Mission warns. Cannot be used on the first stage,
-            which ignites at liftoff. Default None: the stage ignites
-            ``ignition_delay`` seconds after the stage below separates.
+            ``at_apogee()``. Until then the stage flies at its full mass with
+            no thrust. If the Event has a callback, it runs at the ignition. It
+            runs once the Flight has ended there, with the context of that
+            moment: what it asks of the Flight through ``context.commands``,
+            writes to ``context.controls`` or ``context.outputs``, or records
+            with ``context.record`` is not kept, and Mission warns. If the
+            Event never fires, the stage lands unlit, and Mission warns. Cannot
+            be used on the first stage, which ignites at liftoff. Default None:
+            the stage ignites ``ignition_delay`` seconds after the stage below
+            separates.
         ignition_delay : float, optional
             Seconds between the separation of the stage below and this
             stage's ignition. Used only when ``ignition`` is None; must not

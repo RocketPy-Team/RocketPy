@@ -20,6 +20,7 @@ from rocketpy.rocket.multistage import (
 )
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
+from rocketpy.sensors import Barometer
 from rocketpy.simulation.helpers.flight_derivatives import _compute_drag_area
 from rocketpy.simulation.mission import Mission
 
@@ -1802,6 +1803,142 @@ def test_stage_ignites_when_its_ignition_event_fires(example_plain_env):
     assert stack is mission.flights_by_body["booster"][0]
 
 
+@pytest.mark.parametrize(
+    "make_ignition",
+    [
+        lambda callback: at_time(1.0, callback),
+        lambda callback: at_altitude(1.0, callback),
+    ],
+    ids=["at_time", "at_altitude"],
+)
+def test_an_ignition_already_due_at_the_separation_fires_there(
+    example_plain_env, make_ignition
+):
+    # at_time(1.0) is past and the stack is above 1 m when the booster
+    # separates at 1.5 s: the sustainer ignites at once, without a coast
+    # and without a warning that its moment could not be found.
+    calls = []
+
+    def callback(context):
+        calls.append(context.time)
+
+    booster, sustainer = _two_stage_vehicle_igniting_on(make_ignition(callback))
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        warnings.filterwarnings("ignore", message=".*point-mass model")
+        mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ignition:sustainer"] == event_times["separation:booster"]
+    assert calls == [event_times["separation:booster"]]
+    assert [flight.name for flight in mission.flights_by_body["sustainer"]] == [
+        "booster+sustainer",
+        "sustainer",
+    ]
+
+
+@pytest.mark.parametrize("ignition_time", [2.5, 1.0], ids=["flown", "at_handoff"])
+def test_an_ignition_callback_reads_the_flight_at_its_moment(
+    example_plain_env, ignition_time
+):
+    # Whether the Flight fires the ignition (2.5 s) or it is already due
+    # when the booster separates (1.0 s, fired at 1.5 s), its callback reads
+    # the sensors, the derivatives, the phase and its own outputs.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    sustainer.rocket.add_sensor(Barometer(sampling_rate=50, name="Barometer"), 0.5)
+    readings = []
+
+    def callback(context):
+        context.outputs.ignition.lit = True
+        readings.append(
+            (
+                context.sensors.barometer.pressure,
+                context.state_dot.az,
+                context.phase_name,
+            )
+        )
+
+    ignition = Event(
+        callback,
+        trigger=lambda context: context.time >= ignition_time,
+        exact_time_function=lambda context: context.time - ignition_time,
+        outputs=("lit",),
+        name="Ignition",
+    )
+    sustainer = Stage(name="sustainer", rocket=sustainer.rocket, ignition=ignition)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        mission = _mission(MultiStageRocket([booster, sustainer]), example_plain_env)
+
+    (pressure, vertical_acceleration, phase_name), *more = readings
+    assert not more
+    assert pressure > 0
+    assert vertical_acceleration < 0
+    assert phase_name
+    assert any("used context.outputs" in str(warning.message) for warning in caught)
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ignition:sustainer"] == pytest.approx(
+        max(ignition_time, 1.5), abs=1e-9
+    )
+
+
+def test_a_staging_callback_writing_a_control_is_warned(example_plain_env):
+    # Controls written at the split never reach a Flight: the next one
+    # starts from its own.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    sustainer.rocket.add_air_brakes(
+        1.5, lambda context: None, sampling_rate=10, name="Air Brakes"
+    )
+
+    def deploy(context):
+        context.controls.air_brakes.deployment_level = 1.0
+
+    booster = Stage("booster", booster.rocket, separation=after_burnout(0.5, deploy))
+
+    with pytest.warns(UserWarning, match="used context.controls"):
+        _mission(MultiStageRocket([booster, sustainer]), example_plain_env)
+
+
+def test_an_event_flown_before_is_checked_afresh_at_a_handoff(example_plain_env):
+    # A trigger that counts its checks in its memory: one the user already
+    # flew in a Flight of their own starts over, as a Flight starts it over.
+    def counted(context):
+        context.memory["checks"] = context.memory.get("checks", 0) + (
+            context.time >= 1.0
+        )
+        return context.memory["checks"] >= 3
+
+    def ignition_time(flown_before):
+        ignition = Event(
+            lambda context: None,
+            trigger=counted,
+            exact_time_function=lambda context: context.time - 1.0,
+            name="Ignition",
+        )
+        booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+        if flown_before:
+            Flight(
+                rocket=sustainer.rocket,
+                environment=example_plain_env,
+                rail_length=1.0,
+                inclination=90,
+                heading=0,
+                max_time=3,
+                custom_events=[ignition],
+            )
+            assert ignition.memory["checks"] >= 3
+        sustainer = Stage("sustainer", sustainer.rocket, ignition=ignition)
+        mission = _mission(MultiStageRocket([booster, sustainer]), example_plain_env)
+        return dict((name, t) for t, name in mission.timeline)["ignition:sustainer"]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert ignition_time(flown_before=True) == ignition_time(flown_before=False)
+
+
 def test_an_unlit_stage_coasts_with_its_power_off_drag(example_plain_env):
     # The booster separates at 0.6 s, before it burns out at 1.0 s: the
     # sustainer coasting unlit has no motor burning, so its drag is its
@@ -2133,7 +2270,7 @@ def test_an_apogee_ejection_already_due_at_handoff_runs_its_callback(
     example_plain_env,
 ):
     # The booster's big separation kick leaves it descending at once, so the
-    # payload it carries ejects at its apogee right after the separation.
+    # payload it carries ejects at its apogee, at the separation itself.
     calls = []
     booster, sustainer = _two_stage_vehicle(
         booster_separation=0.5, booster_separation_delta_v=1000.0
@@ -2152,9 +2289,7 @@ def test_an_apogee_ejection_already_due_at_handoff_runs_its_callback(
 
     event_times = dict((name, t) for t, name in mission.timeline)
     assert calls == [pytest.approx(event_times["ejection:payload"])]
-    assert event_times["ejection:payload"] == pytest.approx(
-        event_times["separation:booster"], abs=0.05
-    )
+    assert event_times["ejection:payload"] == event_times["separation:booster"]
 
 
 def test_shifting_a_motor_ignition_logs_no_motor_overwrite_warning(
@@ -2726,6 +2861,26 @@ def test_a_shifted_motor_reports_its_times_shifted():
     assert shifted.burn_time == pytest.approx((5.0, 6.0))
     assert (shifted.burn_start_time, shifted.burn_out_time) == pytest.approx((5.0, 6.0))
     assert motor.max_thrust_time == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    "motor_name", ["cesaroni_m1670", "generic_motor", "liquid_motor", "hybrid_motor"]
+)
+def test_a_shifted_motor_reports_its_mass_flow_rate_shifted(request, motor_name):
+    # all_info() plots the mass flow rate, so it may have been read before
+    # the shift; the copy must not keep that curve on the motor's own time
+    motor = request.getfixturevalue(motor_name)
+    times = np.linspace(motor.burn_start_time, motor.burn_out_time, 7)
+    expected = [motor.mass_flow_rate(t) for t in times]
+
+    shifted = Mission._motor_igniting_at(motor, 5.0)
+
+    np.testing.assert_allclose(
+        [shifted.mass_flow_rate(t + 5.0) for t in times], expected, atol=1e-9
+    )
+    np.testing.assert_allclose(
+        [motor.mass_flow_rate(t) for t in times], expected, atol=1e-9
+    )
 
 
 def test_point_mass_rockets_fly_as_point_masses_in_every_configuration(

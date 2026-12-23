@@ -51,9 +51,11 @@ def after_burnout(delay, callback=None, name="After burnout"):
 
 
 def at_altitude(height, callback=None, name="At altitude"):
-    """An Event that fires when the vehicle climbs to ``height`` meters
-    above ground level. It does not fire if the vehicle never gets that
-    high.
+    """An Event that fires when the vehicle is at ``height`` meters above
+    ground level or higher: as it climbs past ``height``, or as soon as it
+    flies if it is already higher, as an upper stage separating above
+    ``height`` is, even on its way down. It does not fire if the vehicle
+    never gets that high.
 
     Parameters
     ----------

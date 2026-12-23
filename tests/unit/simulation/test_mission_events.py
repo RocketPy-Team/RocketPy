@@ -7,6 +7,8 @@ Mission's single adapter, so that a change to Events upstream fails here
 first.
 """
 
+import warnings
+
 import pytest
 
 from rocketpy import Event, Flight
@@ -222,6 +224,38 @@ def test_the_callback_context_describes_the_moment_the_event_fired(
         assert after_flight[key] == (
             value if isinstance(value, str) else pytest.approx(value)
         )
+
+
+@pytest.mark.parametrize(
+    "callback, warns",
+    [
+        (lambda context: None, False),
+        (lambda context: context.record(height=context.height_agl), True),
+        (lambda context: context.commands.terminate_flight(), True),
+        (lambda context: context.commands.disable(), True),
+    ],
+    ids=["nothing", "record", "terminate", "disable"],
+)
+def test_a_staging_callback_is_warned_that_the_flight_has_ended(
+    example_plain_env, callback, warns
+):
+    # The callback runs once the Flight has ended, at the split: what it
+    # asks of the Flight or records there would be lost without a word
+    user_event = Event(
+        callback,
+        trigger=lambda context: context.height_agl >= 20.0,
+        exact_time_function=lambda context: context.height_agl - 20.0,
+        name="staging",
+    )
+    staging_event = _wrap_event(user_event)
+    _flight(example_plain_env, [staging_event])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        staging_event.run_user_callback()
+
+    messages = [str(warning.message) for warning in caught]
+    assert any("'staging'" in message for message in messages) == warns
 
 
 def test_a_bound_method_callback_runs_on_the_users_own_object(example_plain_env):

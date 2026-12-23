@@ -101,11 +101,18 @@ fixed order:
 1. the stage's separation or ignition,
 2. deployables, in the order they were added.
 
-The callback of every Event that fired runs once, in that same order.
+The callback of every Event that fired runs once, in that same order. It runs
+once the Flight has ended at the split, with the context of that moment, so what
+it asks of the Flight through ``context.commands``, writes to
+``context.controls`` or ``context.outputs``, or records with ``context.record``
+is not kept, and Mission warns.
 
-When a configuration starts, its first instant is never checked. An Event whose
-condition is already true then fires after the first solver step, e.g. an upper
-stage's ``at_altitude(5.0)`` when the stage separates at 10 m.
+An Event whose condition is already true when a configuration starts fires at
+that first instant, e.g. an upper stage's ``ignition=at_time(4)`` when the stage
+separates at 6 s, or its ``at_altitude(5.0)`` when it separates at 10 m. This
+holds for the ready-made Events and for any Event with an
+``exact_time_function`` that is checked at every step from the start. Any other
+Event is checked by the Flight, and fires after its first solver step.
 
 Ignition
 --------

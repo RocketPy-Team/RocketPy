@@ -16,6 +16,7 @@ from rocketpy.rocket.multistage import (
     Stage,
     after_burnout,
     at_apogee,
+    at_time,
 )
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.sensors import Barometer
@@ -173,3 +174,22 @@ def test_a_stack_flies_with_the_full_body_model_set_for_it(example_plain_env):
     assert stack.rocket.power_on_drag(0.3) == 0
     # About 1.4 N of drag on 19 kg, over the 1 s burn at about 12 m/s
     assert stack.speed(1.0) < no_drag.flights_by_body["booster"][0].speed(1.0) - 0.015
+
+
+def test_a_sensor_reads_on_after_a_split_under_an_open_parachute(example_plain_env):
+    # The payload leaves while the drogue is open, so the rocket flies on as
+    # a copy that keeps its drogue deployed; the barometer must know that
+    # copy too, and read in its Flight.
+    rocket = _sustainer_rocket(0.0)
+    rocket.add_sensor(Barometer(sampling_rate=50, name="Barometer"), 2.5)
+    rocket.add_parachute("drogue", 0.5, "apogee", lag=0.2)
+    rocket.add_deployable(Deployable("payload", _payload_rocket(), at_time(5)), 2.6)
+
+    mission = _mission(rocket, example_plain_env)
+
+    before, after = mission.flights_by_body["rocket"]
+    assert before.parachute_events
+    middle = (after.solution[0][0] + after.t_final) / 2
+    assert after.sensor_history["Barometer"].pressure(middle) == pytest.approx(
+        example_plain_env.pressure(after.z(middle)), rel=1e-3
+    )
