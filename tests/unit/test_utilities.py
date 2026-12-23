@@ -195,7 +195,7 @@ def test_fin_flutter_analysis_without_wind(flight_calisto_robust):
     )
 
     time = safety_factor[:, 0]
-    assert len(time) == np.count_nonzero(mach[:, 1])
+    assert len(time) == np.count_nonzero(mach[:, 1] > 0)
     assert safety_factor[:, 1] == pytest.approx(
         np.array(flutter_mach(time)) / np.array(mach(time)), rel=1e-9
     )
@@ -229,6 +229,28 @@ def test_fin_flutter_analysis_without_wind_output(
     min_safety_factor = safety_factor[:, 1].min()
     assert f"Min safety factor={min_safety_factor:.3f}" in capsys.readouterr().out
     mock_show.assert_called()
+
+
+def test_flutter_safety_factor_with_different_time_samples():
+    """The flutter Mach number is evaluated at the times of the freestream Mach
+    number, so the two do not need to share the same samples."""
+    flight = SimpleNamespace(mach_number=Function([(0, 0), (1, 0.5), (2, 1), (3, 0.5)]))
+    flutter_mach = Function([(0, 2), (3, 5)], interpolation="linear")
+
+    safety_factor = utilities._flutter_safety_factor(flight, flutter_mach)
+
+    assert safety_factor[:, 0] == pytest.approx([1, 2, 3])
+    assert safety_factor[:, 1] == pytest.approx([6, 4, 10])
+
+
+@pytest.mark.parametrize("last_mach", [0, 0.1])
+def test_flutter_safety_factor_needs_two_positive_mach_samples(last_mach):
+    """A flight that stays on the pad has no safety factor to interpolate."""
+    flight = SimpleNamespace(mach_number=Function([(0, 0), (1, 0), (2, last_mach)]))
+    flutter_mach = Function([(0, 2), (1, 2), (2, 2)])
+
+    with pytest.raises(ValueError, match="at least two time samples"):
+        utilities._flutter_safety_factor(flight, flutter_mach)
 
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):

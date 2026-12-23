@@ -427,7 +427,12 @@ def _flutter_safety_factor(flight, flutter_mach):
     time, mach = flight.mach_number[:, 0], flight.mach_number[:, 1]
     # Without wind, Mach is zero until liftoff and the ratio is undefined there
     defined = mach > 0
-    safety_factor = flutter_mach[defined, 1] / mach[defined]
+    if np.count_nonzero(defined) < 2:
+        raise ValueError(
+            "The fin flutter safety factor requires at least two time samples "
+            "with a positive Mach number."
+        )
+    safety_factor = flutter_mach(time[defined]) / mach[defined]
     # The ratio is very large just after liftoff, where a spline oscillates and
     # can become negative. pchip stays between the neighboring samples.
     return Function(
