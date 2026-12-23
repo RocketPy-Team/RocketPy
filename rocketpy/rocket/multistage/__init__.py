@@ -1,0 +1,11 @@
+"""Vehicle composition layer for multistage rockets and deployable payloads."""
+
+from rocketpy.rocket.multistage.deployable import Deployable
+from rocketpy.rocket.multistage.multistage_rocket import MultiStageRocket
+from rocketpy.rocket.multistage.stage import Stage
+from rocketpy.rocket.multistage.staging_events import (
+    after_burnout,
+    at_altitude,
+    at_apogee,
+    at_time,
+)

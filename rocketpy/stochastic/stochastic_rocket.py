@@ -102,9 +102,11 @@ class StochasticRocket(StochasticModel):
     Surfaces with no stochastic version yet, the ones built from their own
     coefficients (``GenericSurface`` and its linear and controllable versions),
     the free-form fins and the individual fins, are added to every generated
-    rocket unchanged, at their position. So are the rocket's effectors, and a
-    copy of each of its controllers and sensors: every generated rocket flies
-    the same control loop, with its own measurements.
+    rocket unchanged, at their position. So are the rocket's effectors and
+    payloads, and a copy of each of its controllers and sensors: every
+    generated rocket flies the same control loop, with its own measurements.
+    The rocket's ``mass`` and inertia are its structure's, without the
+    payloads aboard, which count on top of them.
     """
 
     def __init__(
@@ -946,5 +948,11 @@ class StochasticRocket(StochasticModel):
             # add_parachute built a second one, which re-derived radius and
             # height from cd_s and the default drag coefficient.
             rocket.parachutes.append(self._create_parachute(parachute))
+
+        # The payloads aboard have no stochastic version: each sampled rocket
+        # carries the same ones, where the rocket carries them. Its mass and
+        # inertia, sampled above, are its structure's, without them
+        for deployable, position in self.obj.deployables:
+            rocket.add_deployable(deployable, position)
 
         return rocket

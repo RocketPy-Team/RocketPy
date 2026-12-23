@@ -29,9 +29,11 @@ from rocketpy.plots.rocket_plots import _RocketPlots
 from rocketpy.prints.rocket_prints import _RocketPrints
 from rocketpy.rocket._helpers import (
     center_of_pressure_position,
+    combine_mass_properties,
     corrective_and_damping_moments,
     disturbance_response,
     full_body_coefficients,
+    inertia_about_center_of_mass,
     is_axisymmetric,
     is_incidence_linear,
     lateral_inertia_and_rate,
@@ -165,6 +167,10 @@ class Rocket:
         in meters.
     Rocket.parachutes : list
         Collection of parachutes of the rocket.
+    Rocket.deployables : list
+        The payloads aboard, as ``(deployable, position)`` pairs, in the
+        order they were added with :meth:`add_deployable`. They count in the
+        rocket's dry mass, center of mass and inertia.
     Rocket.air_brakes : list
         The air brakes among the aerodynamic surfaces.
     Rocket.controllers : tuple
@@ -439,6 +445,7 @@ class Rocket:
 
         # Parachute, Aerodynamic, Buttons, Controllers, Sensor data initialization
         self.parachutes = []
+        self.deployables = []
         self._controllers = []
         self._continuous_controllers = []
         self.effectors = Components()
@@ -797,6 +804,45 @@ class Rocket:
                 f"{repeated[0]!r}: give them different names."
             )
 
+    def _without_motor(self):
+        """Mass, center of mass and inertia tensor of the rocket without its
+        motor: its structure, as given when it was built, and the payloads
+        aboard, each at its total mass at its own t=0.
+
+        Returns
+        -------
+        tuple
+            (mass, center_of_mass, (I_11, I_22, I_33, I_12, I_13, I_23)),
+            the inertia about that center of mass.
+        """
+        structure = (
+            self.mass,
+            self.center_of_mass_without_motor,
+            (
+                self.I_11_without_motor,
+                self.I_22_without_motor,
+                self.I_33_without_motor,
+                self.I_12_without_motor,
+                self.I_13_without_motor,
+                self.I_23_without_motor,
+            ),
+        )
+        if not self.deployables:
+            return structure
+        return combine_mass_properties(
+            [
+                structure,
+                *(
+                    (
+                        deployable.rocket.total_mass(0),
+                        position + deployable.rocket.center_of_mass(0),
+                        inertia_about_center_of_mass(deployable.rocket),
+                    )
+                    for deployable, position in self.deployables
+                ),
+            ]
+        )
+
     def evaluate_total_mass(self):
         """Calculates and returns the rocket's total mass. The total
         mass is defined as the sum of the motor mass with propellant and the
@@ -815,7 +861,7 @@ class Rocket:
             logger.warning("Please associate this rocket with a motor!")
             return False
 
-        self.total_mass = self.mass + self.motor.total_mass
+        self.total_mass = self._without_motor()[0] + self.motor.total_mass
         self.total_mass.set_outputs("Total Mass (Rocket + Motor + Propellant) (kg)")
         self.total_mass.set_title("Total Mass (Rocket + Motor + Propellant)")
         return self.total_mass
@@ -835,7 +881,7 @@ class Rocket:
             logger.warning("Please associate this rocket with a motor!")
             return False
 
-        self.dry_mass = self.mass + self.motor.dry_mass
+        self.dry_mass = self._without_motor()[0] + self.motor.dry_mass
 
         return self.dry_mass
 
@@ -873,8 +919,9 @@ class Rocket:
             See :doc:`Positions and Coordinate Systems </user/positions>`
             for more information.
         """
+        mass, center_of_mass, _ = self._without_motor()
         self.center_of_mass = (
-            self.center_of_mass_without_motor * self.mass
+            center_of_mass * mass
             + self.motor_center_of_mass_position * self.motor.total_mass
         ) / self.total_mass
         self.center_of_mass.set_inputs("Time (s)")
@@ -894,8 +941,9 @@ class Rocket:
         self.center_of_dry_mass_position : int, float
             Rocket's center of dry mass position (with unloaded motor)
         """
+        mass, center_of_mass, _ = self._without_motor()
         self.center_of_dry_mass_position = (
-            self.center_of_mass_without_motor * self.mass
+            center_of_mass * mass
             + self.motor_center_of_dry_mass_position * self.motor.dry_mass
         ) / self.dry_mass
         # A surface added without a position sits at the center of dry mass:
@@ -1814,13 +1862,13 @@ class Rocket:
         --------
         `Inertia Tensor <https://en.wikipedia.org/wiki/Moment_of_inertia#Inertia_tensor>`_
         """
-        # Get masses
+        # Get masses: the rocket without its motor includes the payloads aboard
         motor_dry_mass = self.motor.dry_mass
-        mass = self.mass
+        mass, center_of_mass_without_motor, inertia = self._without_motor()
 
         # Compute axes distances (CDM: Center of Dry Mass)
         center_of_mass_without_motor_to_CDM = (
-            self.center_of_mass_without_motor - self.center_of_dry_mass_position
+            center_of_mass_without_motor - self.center_of_dry_mass_position
         )
         motor_center_of_dry_mass_to_CDM = (
             self.motor_center_of_dry_mass_position - self.center_of_dry_mass_position
@@ -1828,21 +1876,21 @@ class Rocket:
 
         # Compute dry inertias
         self.dry_I_11 = parallel_axis_theorem_from_com(
-            self.I_11_without_motor, mass, center_of_mass_without_motor_to_CDM
+            inertia[0], mass, center_of_mass_without_motor_to_CDM
         ) + parallel_axis_theorem_from_com(
             self.motor.dry_I_11, motor_dry_mass, motor_center_of_dry_mass_to_CDM
         )
 
         self.dry_I_22 = parallel_axis_theorem_from_com(
-            self.I_22_without_motor, mass, center_of_mass_without_motor_to_CDM
+            inertia[1], mass, center_of_mass_without_motor_to_CDM
         ) + parallel_axis_theorem_from_com(
             self.motor.dry_I_22, motor_dry_mass, motor_center_of_dry_mass_to_CDM
         )
 
-        self.dry_I_33 = self.I_33_without_motor + self.motor.dry_I_33
-        self.dry_I_12 = self.I_12_without_motor + self.motor.dry_I_12
-        self.dry_I_13 = self.I_13_without_motor + self.motor.dry_I_13
-        self.dry_I_23 = self.I_23_without_motor + self.motor.dry_I_23
+        self.dry_I_33 = inertia[2] + self.motor.dry_I_33
+        self.dry_I_12 = inertia[3] + self.motor.dry_I_12
+        self.dry_I_13 = inertia[4] + self.motor.dry_I_13
+        self.dry_I_23 = inertia[5] + self.motor.dry_I_23
 
         return (
             self.dry_I_11,
@@ -2121,6 +2169,11 @@ class Rocket:
         )
         self.nozzle_position = self.motor.nozzle_position * _ + self.motor_position
         self.total_mass_flow_rate = self.motor.total_mass_flow_rate
+        self._evaluate_mass_properties()
+
+    def _evaluate_mass_properties(self):
+        """Work out again everything that depends on the rocket's mass, center
+        of mass and inertia, after its motor or its payloads changed."""
         self.evaluate_dry_mass()
         self.evaluate_structural_mass_ratio()
         self.evaluate_total_mass()
@@ -3274,6 +3327,76 @@ class Rocket:
             (sensor, sensor.to_event(position, sensor._attached_rockets[self] - 1))
         )
 
+    def add_deployable(self, deployable, position):
+        """Puts a payload aboard the rocket, which carries it until it is
+        released.
+
+        While aboard, the payload counts in the rocket's dry mass, center of
+        mass and inertia, at its total mass and its inertia about its center
+        of mass, both at its own t=0; its surfaces, parachutes and anything
+        else on its Rocket act only once it flies free. A Flight flies the
+        rocket as one body, with the payload aboard the whole time: to
+        release it at its ``ejection`` Event, fly the rocket with
+        :class:`rocketpy.simulation.mission.Mission`.
+
+        Parameters
+        ----------
+        deployable : Deployable
+            The payload, with its own Rocket, which must use the same
+            ``coordinate_system_orientation`` as this rocket.
+        position : int, float
+            Where the origin of the payload Rocket's coordinate system sits
+            in this rocket's coordinate system, in meters: the same kind of
+            number :meth:`add_motor` takes.
+
+        Returns
+        -------
+        None
+        """
+        # Checked by what it has: Deployable imports Rocket
+        if not all(
+            hasattr(deployable, attribute)
+            for attribute in ("name", "rocket", "ejection", "ejection_delta_v")
+        ):
+            raise TypeError(f"add_deployable takes a Deployable, got {deployable!r}.")
+        if (
+            isinstance(position, bool)
+            or not isinstance(position, numbers.Real)
+            or not math.isfinite(position)
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r}: position must be a finite "
+                f"number, got {position!r}."
+            )
+        if deployable.rocket is self:
+            raise ValueError(
+                f"Deployable {deployable.name!r}: a rocket cannot carry itself."
+            )
+        if deployable.rocket.deployables:
+            raise NotImplementedError(
+                f"Deployable {deployable.name!r}: its rocket carries payloads of "
+                "its own, and a payload cannot carry payloads yet."
+            )
+        if (
+            deployable.rocket.coordinate_system_orientation
+            != self.coordinate_system_orientation
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r}: its rocket's "
+                "coordinate_system_orientation must be that of the rocket "
+                f"carrying it, {self.coordinate_system_orientation!r}."
+            )
+        if any(
+            aboard is deployable or aboard.name == deployable.name
+            for aboard, _ in self.deployables
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r} is already aboard this rocket, "
+                "or another one with that name is."
+            )
+        self.deployables.append((deployable, position))
+        self._evaluate_mass_properties()
+
     def add_air_brakes(
         self,
         drag_coefficient_curve,
@@ -3872,6 +3995,9 @@ class Rocket:
             "_controllers": self._controllers,
             "continuous_controllers": list(self._continuous_controllers),
             "sensors": self.sensors,
+            "deployables": [
+                [deployable, position] for deployable, position in self.deployables
+            ],
         }
 
         if kwargs.get("include_outputs", False):
@@ -3964,7 +4090,7 @@ class Rocket:
         -------
         Rocket
             The rocket, with its motor, surfaces, rail buttons, parachutes,
-            sensors, air brakes and controllers.
+            sensors, payloads, air brakes and controllers.
         """
         rocket = cls._new_from_dict(data)
         rocket.stability_phase = data.get("stability_phase", "power_off")
@@ -3991,6 +4117,10 @@ class Rocket:
 
         for sensor, position in data["sensors"]:
             rocket.add_sensor(sensor, position)
+
+        # Saved before payloads could be aboard a rocket, when there were none
+        for deployable, position in data.get("deployables", []):
+            rocket.add_deployable(deployable, position)
 
         # Saved before air brakes were aerodynamic surfaces, when they acted at
         # the center of dry mass

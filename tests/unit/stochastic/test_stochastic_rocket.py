@@ -15,6 +15,7 @@ from rocketpy import (
     StochasticNoseCone,
     TrapezoidalFin,
 )
+from rocketpy.rocket.multistage import Deployable, at_apogee
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic import (
@@ -551,3 +552,27 @@ def test_a_continuous_controller_given_with_air_brakes_is_carried_once(
     sampled = stochastic_calisto.create_object()
 
     assert len(sampled.continuous_controllers) == 1
+
+
+def test_a_created_rocket_carries_the_payloads_of_the_rocket_it_mirrors(
+    calisto_robust, cesaroni_m1670
+):
+    payload_rocket = Rocket(
+        radius=0.05,
+        mass=2.0,
+        inertia=(0.1, 0.1, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+    payload = Deployable("payload", payload_rocket, ejection=at_apogee())
+    calisto_robust.add_deployable(payload, 0.4)
+    stochastic = StochasticRocket(rocket=calisto_robust, mass=(15.0, 1.0))
+    stochastic.add_motor(cesaroni_m1670, position=(-1.255, 0))
+
+    created = stochastic.create_object()
+
+    assert created.deployables == [(payload, 0.4)]
+    assert created.total_mass(0) == pytest.approx(
+        created.mass + cesaroni_m1670.total_mass(0) + 2.0
+    )
