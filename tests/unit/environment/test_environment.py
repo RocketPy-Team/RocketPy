@@ -1474,10 +1474,8 @@ def test_pressure_isa_discretization_bounds(example_plain_env):
 
 
 def test_pressure_isa_base_values_follow_each_layer_formula(example_plain_env):
-    """Each tabulated base pressure of the Standard Atmosphere must equal the
-    previous layer's formula carried from its own base to the next base
-    geopotential height. A mistyped entry anywhere in the table fails here,
-    not only at 80 km.
+    """Each base temperature and pressure of the Standard Atmosphere table must
+    follow from the layer below it, so a mistyped entry fails here.
     """
 
     # Arrange
@@ -1491,6 +1489,11 @@ def test_pressure_isa_base_values_follow_each_layer_formula(example_plain_env):
 
     # Act and assert
     for i in range(len(base_height) - 1):
+        npt.assert_allclose(
+            base_temperature[i + 1],
+            base_temperature[i] + beta[i] * (base_height[i + 1] - base_height[i]),
+            err_msg=f"base temperature at {base_height[i + 1]} m geopotential",
+        )
         if beta[i] != 0:
             expected = base_pressure[i] * (
                 1
@@ -1540,6 +1543,7 @@ def test_pressure_isa_between_80_and_81_km_matches_closed_form(example_plain_env
 
     # Assert: rtol leaves room for the spline interpolation error
     npt.assert_allclose(pressure, closed_form, rtol=1e-2)
+
 
 @pytest.mark.parametrize(
     "model, expected_factor",
