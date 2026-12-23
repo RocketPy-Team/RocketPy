@@ -480,23 +480,25 @@ def test_rail_buttons_forces(flight_calisto_custom_wind):
     """
     test = flight_calisto_custom_wind
     atol = 5e-3
-    assert pytest.approx(0.769471, abs=atol) == test.max_rail_button1_normal_force
-    assert pytest.approx(9.034170, abs=atol) == test.max_rail_button1_shear_force
-    assert pytest.approx(5.135214, abs=atol) == test.max_rail_button2_normal_force
-    assert pytest.approx(15.020664, abs=atol) == test.max_rail_button2_shear_force
+    assert pytest.approx(9.034170, abs=atol) == test.max_rail_button1_normal_force
+    assert pytest.approx(0.769471, abs=atol) == test.max_rail_button1_shear_force
+    assert pytest.approx(15.020664, abs=atol) == test.max_rail_button2_normal_force
+    assert pytest.approx(5.135214, abs=atol) == test.max_rail_button2_shear_force
 
 
 @pytest.mark.parametrize(
     "rocket_fixture", ["calisto_robust", "calisto_nose_to_tail_robust"]
 )
-@pytest.mark.parametrize("angular_position", [0, 45])
+@pytest.mark.parametrize("angular_position", [0, 30, 45])
 def test_rail_buttons_share_the_weight_in_still_air(
     rocket_fixture, angular_position, example_spaceport_env, request
 ):
     """Without wind the only load across the rail is the weight component
     m g cos(inclination). It acts at the center of mass, so by statics the upper
     button takes the fraction (z_cm - z_lower) / (z_upper - z_lower) of it. The
-    coordinate system orientation of the rocket must not change the result.
+    normal force is the part along the radius of the buttons, and the shear is the
+    tangential part. The coordinate system orientation of the rocket must not
+    change the result.
 
     Parameters
     ----------
@@ -504,8 +506,8 @@ def test_rail_buttons_share_the_weight_in_still_air(
         Name of the rocket fixture. The two fixtures are the same rocket
         described with opposite coordinate system orientations.
     angular_position : int
-        Angular position of the buttons, in degrees. It changes how the force is
-        split into normal and shear, but not its size.
+        Angular position of the buttons in the "tail_to_nose" orientation, in
+        degrees. The same place is at 360 - angular_position in the other one.
     example_spaceport_env : rocketpy.Environment
         Environment without wind.
     """
@@ -515,7 +517,7 @@ def test_rail_buttons_share_the_weight_in_still_air(
     rocket.set_rail_buttons(
         upper_button_position=z_upper * rocket._csys,
         lower_button_position=z_lower * rocket._csys,
-        angular_position=angular_position,
+        angular_position=angular_position * rocket._csys % 360,
     )
     flight = Flight(
         rocket=rocket,
@@ -530,19 +532,27 @@ def test_rail_buttons_share_the_weight_in_still_air(
     weight = rocket.total_mass(t) * flight.env.gravity(flight.z(t))
     load = weight * np.cos(np.radians(85))
     upper_share = (z_cm - z_lower) / (z_upper - z_lower)
+    # Parts of the weight direction along the radius of the buttons and tangential
+    # to it. The x position of the buttons is in the user's frame
+    attitude = Matrix.transformation(flight.out_of_rail_state[6:10])
+    down = attitude.transpose @ Vector([0, 0, -1]) / np.cos(np.radians(85))
+    position = rocket.rail_buttons[0].position
+    radial_x = position.x * rocket._csys / rocket.radius
+    radial_y = position.y / rocket.radius
+    radial = down.x * radial_x + down.y * radial_y
+    tangential = down.x * radial_y - down.y * radial_x
 
     # Act
-    upper = np.hypot(
-        flight.rail_button1_normal_force(t), flight.rail_button1_shear_force(t)
-    )
-    lower = np.hypot(
-        flight.rail_button2_normal_force(t), flight.rail_button2_shear_force(t)
-    )
+    normal1, shear1 = flight.rail_button1_normal_force, flight.rail_button1_shear_force
+    normal2, shear2 = flight.rail_button2_normal_force, flight.rail_button2_shear_force
 
     # Assert
+    upper, lower = load * upper_share, load * (1 - upper_share)
     assert min(load) > 10
-    assert upper == pytest.approx(load * upper_share, rel=1e-3)
-    assert lower == pytest.approx(load * (1 - upper_share), rel=1e-3)
+    assert normal1(t) == pytest.approx(upper * radial, rel=1e-3, abs=1e-6)
+    assert shear1(t) == pytest.approx(upper * tangential, rel=1e-3, abs=1e-6)
+    assert normal2(t) == pytest.approx(lower * radial, rel=1e-3, abs=1e-6)
+    assert shear2(t) == pytest.approx(lower * tangential, rel=1e-3, abs=1e-6)
 
 
 @pytest.mark.parametrize(
@@ -594,14 +604,17 @@ def test_rail_buttons_forces_balance_the_loads(
     weight_x, weight_y = weight * down.x, weight * down.y
     z_cm = -rocket.com_to_cdm_function(t)
 
-    # Act: body frame components of the force of each button on the rail
-    angle = np.radians(30)
+    # Act: body frame components of the force of each button on the rail. The
+    # normal is along the radius of the button, whose x is in the user's frame
+    position = rocket.rail_buttons[0].position
+    radial_x = position.x * rocket._csys / rocket.radius
+    radial_y = position.y / rocket.radius
     normal1, shear1 = flight.rail_button1_normal_force, flight.rail_button1_shear_force
     normal2, shear2 = flight.rail_button2_normal_force, flight.rail_button2_shear_force
-    x1 = normal1(t) * np.cos(angle) - shear1(t) * np.sin(angle)
-    y1 = normal1(t) * np.sin(angle) + shear1(t) * np.cos(angle)
-    x2 = normal2(t) * np.cos(angle) - shear2(t) * np.sin(angle)
-    y2 = normal2(t) * np.sin(angle) + shear2(t) * np.cos(angle)
+    x1 = normal1(t) * radial_x + shear1(t) * radial_y
+    y1 = normal1(t) * radial_y - shear1(t) * radial_x
+    x2 = normal2(t) * radial_x + shear2(t) * radial_y
+    y2 = normal2(t) * radial_y - shear2(t) * radial_x
 
     # Assert
     assert x1 + x2 == pytest.approx(flight.R1(t) + weight_x, abs=1e-6)
@@ -618,7 +631,8 @@ def test_rail_buttons_forces_with_a_single_button(
     calisto_robust, example_spaceport_env
 ):
     """A single rail button is given as two buttons at the same position. They
-    cannot balance a moment, but must still carry the weight across the rail.
+    cannot balance a moment, but must still carry the weight across the rail, half
+    each. At an angular position of 0 it is all normal force.
 
     Parameters
     ----------
@@ -640,9 +654,10 @@ def test_rail_buttons_forces_with_a_single_button(
     t = 0.5 * flight.out_of_rail_time
     weight = calisto_robust.total_mass(t) * flight.env.gravity(flight.z(t))
 
-    total = flight.rail_button1_shear_force(t) + flight.rail_button2_shear_force(t)
+    half = weight * np.cos(np.radians(85)) / 2
 
-    assert total == pytest.approx(weight * np.cos(np.radians(85)), rel=1e-3)
+    assert flight.rail_button1_normal_force(t) == pytest.approx(half, rel=1e-3)
+    assert flight.rail_button2_normal_force(t) == pytest.approx(half, rel=1e-3)
 
 
 def test_max_values(flight_calisto_robust):

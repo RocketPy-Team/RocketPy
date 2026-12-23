@@ -104,15 +104,15 @@ def test_bending_moment_zero_with_default_button_height(calisto_motorless):
     assert calisto_motorless.rail_buttons[0].component.button_height is None
 
 
+@pytest.mark.parametrize("angular_position", [0, 45, 100])
 def test_bending_moments_with_opposite_coordinate_system_orientations(
-    calisto_robust, calisto_nose_to_tail_robust, example_spaceport_env
+    calisto_robust, calisto_nose_to_tail_robust, example_spaceport_env, angular_position
 ):
     """The same rocket described with opposite coordinate system orientations
-    must give the same bending moments when the buttons are at an angular
-    position of 0 or 360 degrees, as in these fixtures. At other angles, such
-    as 45 degrees, they still differ, because the split of the button forces
-    into normal and shear depends on the orientation. The moments are compared
-    in a crosswind and while both buttons are on the rail.
+    must give the same bending moments. The angular position is measured in the
+    opposite direction in each orientation, so the same buttons are at
+    angular_position in one and at 360 - angular_position in the other. The
+    moments are compared in a crosswind and while both buttons are on the rail.
 
     Parameters
     ----------
@@ -122,6 +122,9 @@ def test_bending_moments_with_opposite_coordinate_system_orientations(
         The same rocket with the "nose_to_tail" orientation.
     example_spaceport_env : rocketpy.Environment
         Environment to be used, to which a constant wind is added.
+    angular_position : int
+        Angular position of the buttons in the "tail_to_nose" orientation, in
+        degrees.
     """
     # Arrange
     example_spaceport_env.set_atmospheric_model(
@@ -131,6 +134,11 @@ def test_bending_moments_with_opposite_coordinate_system_orientations(
     # Act
     moments = []
     for rocket in (calisto_robust, calisto_nose_to_tail_robust):
+        rocket.set_rail_buttons(
+            upper_button_position=0.082 * rocket._csys,
+            lower_button_position=-0.618 * rocket._csys,
+            angular_position=angular_position * rocket._csys % 360,
+        )
         rocket.rail_buttons[0].component.button_height = 0.02
         flight = Flight(
             rocket=rocket,
