@@ -1,3 +1,4 @@
+import copy
 import inspect
 import json
 import logging
@@ -552,6 +553,27 @@ def _flutter_prints(
     )
 
 
+def _set_mass_without_motor(rocket, mass):
+    """Set the mass of a rocket without motor and update all dependent values."""
+    rocket.mass = float(mass)
+    rocket.evaluate_dry_mass()
+    rocket.evaluate_structural_mass_ratio()
+    rocket.evaluate_total_mass()
+    rocket.evaluate_center_of_dry_mass()
+    rocket.evaluate_nozzle_to_cdm()
+    rocket.evaluate_center_of_mass()
+    rocket.evaluate_dry_inertias()
+    rocket.evaluate_inertias()
+    rocket.evaluate_reduced_mass()
+    rocket.evaluate_thrust_to_weight()
+    rocket.evaluate_center_of_pressure()
+    rocket.evaluate_surfaces_cp_to_cdm()
+    rocket.evaluate_stability_margin()
+    rocket.evaluate_static_margin()
+    rocket.evaluate_com_to_cdm_function()
+    rocket.evaluate_nozzle_gyration_tensor()
+
+
 def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     """Returns a Function object that estimates the apogee of a rocket given
     its mass (no motor). The function will use the rocket's mass as the
@@ -590,17 +612,11 @@ def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     # Imported lazily to avoid a circular import (Flight imports utilities).
     from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
 
-    rocket = flight.rocket
+    rocket = copy.deepcopy(flight.rocket)
 
     def apogee(mass):
         # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
+        _set_mass_without_motor(rocket, mass)
         # Then we can run the flight simulation
         test_flight = Flight(
             rocket=rocket,
@@ -663,17 +679,11 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     # Imported lazily to avoid a circular import (Flight imports utilities).
     from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
 
-    rocket = flight.rocket
+    rocket = copy.deepcopy(flight.rocket)
 
     def liftoff_speed(mass):
         # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
+        _set_mass_without_motor(rocket, mass)
         # Then we can run the flight simulation
         test_flight = Flight(
             rocket=rocket,

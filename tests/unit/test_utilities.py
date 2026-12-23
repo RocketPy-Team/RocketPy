@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, TrapezoidalFins, utilities
+from rocketpy import Flight, Function, Rocket, TrapezoidalFins, utilities
 
 
 @pytest.mark.parametrize(
@@ -93,6 +93,67 @@ def test_liftoff_by_mass(mock_show, flight):  # pylint: disable=unused-argument
     assert abs(f(15) - 26.054819726081266) < 1e-6
     assert abs(f(20) - 22.703279913437058) < 1e-6
     assert f.plot() is None
+
+
+@pytest.mark.parametrize(
+    "by_mass, flight_value",
+    [
+        (utilities.apogee_by_mass, lambda f: f.apogee - f.env.elevation),
+        (utilities.liftoff_speed_by_mass, lambda f: f.out_of_rail_velocity),
+    ],
+)
+def test_by_mass_keeps_the_rocket_of_the_flight(
+    by_mass, flight_value, cesaroni_m1670, example_plain_env
+):
+    """The caller's rocket keeps its mass, and each result equals the flight of
+    a rocket built with that mass.
+
+    Parameters
+    ----------
+    by_mass : function
+        The utility under test.
+    flight_value : function
+        Returns the value of a Flight that the utility estimates.
+    cesaroni_m1670 : rocketpy.SolidMotor
+        Motor of the rocket. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+
+    def fly(mass):
+        rocket = Rocket(
+            radius=0.0635,
+            mass=mass,
+            inertia=(6.321, 6.321, 0.034),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0,
+            coordinate_system_orientation="tail_to_nose",
+        )
+        rocket.add_motor(cesaroni_m1670, position=-1.373)
+        rocket.set_rail_buttons(0.082, -0.618)
+        rocket.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+        rocket.add_trapezoidal_fins(
+            n=4, root_chord=0.12, tip_chord=0.06, span=0.11, position=-1.04956
+        )
+        rocket.add_parachute("main", cd_s=10, trigger="apogee")
+        return Flight(
+            rocket=rocket,
+            environment=example_plain_env,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+            terminate_on_apogee=True,
+        )
+
+    flight = fly(14.426)
+    rocket = flight.rocket
+    before = (rocket.mass, rocket.total_mass(0), rocket.dry_mass)
+
+    result = by_mass(flight, min_mass=10, max_mass=30, points=2, plot=False)
+
+    assert (rocket.mass, rocket.total_mass(0), rocket.dry_mass) == before
+    assert result(30) == pytest.approx(flight_value(fly(30)), rel=1e-6)
 
 
 def test_fin_flutter_analysis(flight_calisto_custom_wind):
