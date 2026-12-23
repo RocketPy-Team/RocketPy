@@ -4275,18 +4275,17 @@ class Flight:
                 )
             )
 
-        rail_button1_normal_force = F11 * np.cos(angular_position_rad) + F12 * np.sin(
-            angular_position_rad
-        )
-        rail_button1_shear_force = F11 * -np.sin(angular_position_rad) + F12 * np.cos(
-            angular_position_rad
-        )
-        rail_button2_normal_force = F21 * np.cos(angular_position_rad) + F22 * np.sin(
-            angular_position_rad
-        )
-        rail_button2_shear_force = F21 * -np.sin(angular_position_rad) + F22 * np.cos(
-            angular_position_rad
-        )
+        # Direction from the axis of the rocket to the buttons, in the body frame.
+        # The angular position is measured from the y axis, and the x axis of the
+        # user's coordinate system is inverted for "nose_to_tail" rockets.
+        radial_x = -self.rocket._csys * np.sin(angular_position_rad)
+        radial_y = np.cos(angular_position_rad)
+
+        # The normal force is along that direction and the shear is tangential
+        rail_button1_normal_force = F11 * radial_x + F12 * radial_y
+        rail_button1_shear_force = F11 * radial_y - F12 * radial_x
+        rail_button2_normal_force = F21 * radial_x + F22 * radial_y
+        rail_button2_shear_force = F21 * radial_y - F22 * radial_x
 
         return (
             rail_button1_normal_force,

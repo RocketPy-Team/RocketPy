@@ -366,14 +366,16 @@ def test_udot_rail2_reports_the_force_on_the_lower_button():
         + mass * arm * (phi_ddot * math.cos(phi) - phi_dot**2 * math.sin(phi))
     )
 
-    # Rebuild the force of the button on the rail from its two components
+    # Rebuild the force of the button on the rail from its two components: the
+    # normal is along the radius of the button and the shear is tangential
     angle = flight.rocket.rail_buttons[0].component.angular_position_rad
+    radial_x, radial_y = -math.sin(angle), math.cos(angle)
     normal = flight.rail_button2_normal_force(time)
     shear = flight.rail_button2_shear_force(time)
     force_body = np.array(
         [
-            normal * math.cos(angle) - shear * math.sin(angle),
-            normal * math.sin(angle) + shear * math.cos(angle),
+            normal * radial_x + shear * radial_y,
+            normal * radial_y - shear * radial_x,
             0.0,
         ]
     )
