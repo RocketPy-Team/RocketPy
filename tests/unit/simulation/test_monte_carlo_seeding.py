@@ -1,5 +1,6 @@
 import json
 import os
+from functools import partial
 from time import time
 
 import multiprocess
@@ -50,7 +51,17 @@ def _sampled_inputs(analysis):
     return inputs
 
 
-def _a_run(tmp_path, stem, models, *, parallel=False, workers=None, seed=None, count=4):
+def _a_run(
+    tmp_path,
+    stem,
+    models,
+    *,
+    parallel=False,
+    workers=None,
+    seed=None,
+    count=4,
+    data_collector=None,
+):
     environment, rocket, flight = models
     analysis = MonteCarlo(
         filename=str(tmp_path / stem),
@@ -58,6 +69,7 @@ def _a_run(tmp_path, stem, models, *, parallel=False, workers=None, seed=None, c
         rocket=rocket,
         flight=flight,
         export_list=["max_speed", "t_final"],
+        data_collector=data_collector,
     )
     analysis.simulate(
         number_of_simulations=count,
@@ -210,6 +222,12 @@ def _worker_start_method(request):
     multiprocess.set_start_method(previous, force=True)
 
 
+def _record_worker_pid(_flight, barrier):
+    """Wait for each worker to finish a flight before any can take another."""
+    barrier.wait()
+    return os.getpid()
+
+
 @pytest.mark.usefixtures("worker_start_method")
 @pytest.mark.parametrize("workers", [2, pytest.param(4, marks=pytest.mark.slow)])
 def test_an_index_keeps_its_inputs_across_start_methods(models, tmp_path, workers):
@@ -217,15 +235,32 @@ def test_an_index_keeps_its_inputs_across_start_methods(models, tmp_path, worker
     if (os.cpu_count() or 1) < workers:
         pytest.skip(f"needs {workers} workers")
 
-    serial = _a_run(tmp_path, "serial", models, seed=42)
+    serial = _a_run(tmp_path, "serial", models, seed=42, count=workers)
+    barrier = multiprocess.Barrier(workers, timeout=180)
     parallel = _a_run(
-        tmp_path, "parallel", models, parallel=True, workers=workers, seed=42
+        tmp_path,
+        "parallel",
+        models,
+        parallel=True,
+        workers=workers,
+        seed=42,
+        count=workers,
+        data_collector={"worker_pid": partial(_record_worker_pid, barrier=barrier)},
     )
 
     expected = _sampled_inputs(serial)
-    assert set(expected) == set(range(4))
+    assert set(expected) == set(range(workers))
     assert _sampled_inputs(parallel) == expected
     assert os.path.getsize(parallel.error_file) == 0
+
+    serial_outputs = sorted(serial.outputs_log, key=lambda row: row["index"])
+    parallel_outputs = sorted(parallel.outputs_log, key=lambda row: row["index"])
+    for outputs in (serial_outputs, parallel_outputs):
+        assert [row["index"] for row in outputs] == list(range(workers))
+    assert len({row["worker_pid"] for row in parallel_outputs}) == workers
+    for serial_row, parallel_row in zip(serial_outputs, parallel_outputs):
+        for name in ("max_speed", "t_final"):
+            assert parallel_row[name] == pytest.approx(serial_row[name])
 
 
 class _ALockNobodyContends:
