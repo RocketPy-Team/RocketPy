@@ -9,6 +9,7 @@ from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic import (
     StochasticFreeFormFins,
     StochasticParachute,
+    StochasticRailButtons,
     StochasticRocket,
     StochasticTrapezoidalFins,
 )
@@ -280,3 +281,34 @@ def test_an_eccentricity_half_that_was_left_out_is_still_drawn(calisto):
 
     assert "cp_eccentricity_y" in stochastic.last_rnd_dict
     assert stochastic.last_rnd_dict["cp_eccentricity_y"] == rocket.cp_eccentricity_y
+
+
+@pytest.mark.parametrize("button_height", [None, 0.02])
+def test_create_object_keeps_the_rail_button_height(calisto, button_height):
+    """Without the height, the flight reports no rail button bending moments."""
+    rail_buttons = calisto.set_rail_buttons(0.2, -0.5)
+    rail_buttons.button_height = button_height
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(rail_buttons, lower_button_position=0.001)
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.button_height == button_height
+
+
+def test_create_object_randomizes_the_rail_button_height(calisto):
+    """The sampled height is the one that is recorded and put on the rocket."""
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(
+            rail_buttons=calisto.set_rail_buttons(0.2, -0.5),
+            button_height=(0.02, 0.001),
+        ),
+        lower_button_position=0.001,
+    )
+
+    rocket = stochastic.create_object()
+
+    height = rocket.rail_buttons[0].component.button_height
+    assert height == pytest.approx(0.02, abs=0.01)
+    assert stochastic.last_rnd_dict["rail_buttons"][0]["button_height"] == height

@@ -855,11 +855,12 @@ class StochasticRocket(StochasticModel):
                 lower_button_position_rnd,
                 upper_button_position_rnd,
             ) = self._create_rail_buttons(component_rail_buttons)
-            rocket.set_rail_buttons(
+            rocket_rail_buttons = rocket.set_rail_buttons(
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
             )
+            rocket_rail_buttons.button_height = rail_buttons.button_height
 
         for parachute in self.parachutes:
             # The sampled object itself. Passing a subset of its fields back to
