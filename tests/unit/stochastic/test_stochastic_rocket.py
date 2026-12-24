@@ -293,7 +293,7 @@ def test_each_air_brake_keeps_its_own_controller(
     second_controller.sampling_rate = 100
     second_controller.initial_observed_variables = [1]
 
-    def second_function(
+    def second_function(  # pylint: disable=unused-argument
         time, sampling_rate, state, state_history, observed, interactive
     ):
         return None
