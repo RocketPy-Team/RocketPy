@@ -49,6 +49,12 @@ Other generic forecasts can also be imported.
     ``cache=True`` nothing is saved on disk.
 
 
+.. note::
+
+    The examples on this page are shown as static code (they are not executed
+    during the documentation build) because they download live data. Run them
+    locally to see the resulting atmospheric plots.
+
 .. _global-forecast-system:
 
 Global Forecast System (GFS)
@@ -63,7 +69,7 @@ Set the atmospheric model to ``forecast`` and specify that GFS is the file you w
 Note that since data is downloaded from a remote OPeNDAP server, this line of code can
 take longer than usual.
 
-.. jupyter-execute::
+.. code-block:: python
 
     from datetime import datetime, timedelta
     from rocketpy import Environment
@@ -93,7 +99,7 @@ global forecast alternative to traditional physics-only models.
 
 RocketPy supports the latest AIGFS global forecast through THREDDS.
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_aigfs = Environment(date=tomorrow)
     env_aigfs.set_atmospheric_model(type="forecast", file="AIGFS")
