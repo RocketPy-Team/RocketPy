@@ -1,5 +1,6 @@
 import logging
 import os
+import warnings
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -216,32 +217,74 @@ def test_fin_flutter_analysis_with_individual_fins():
     assert results[1] == pytest.approx(results[0], rel=1e-12)
 
 
-def test_fin_flutter_analysis_warns_about_different_fin_geometries():
-    """A fin set and individual fins with another geometry must not be
-    silently reduced to one of them: a warning is issued and the last fins
-    added are used."""
-    fin_set = TrapezoidalFins(
-        n=4, root_chord=0.1, tip_chord=0.05, span=0.08, rocket_radius=0.05
-    )
-    individual_fins = _individual_fins(0.15, 0.06, 0.1)
-
-    with pytest.warns(UserWarning, match="More than one fin geometry"):
-        flutter_mach, _ = utilities.fin_flutter_analysis(
-            fin_thickness=0.003,
-            shear_modulus=2.6e9,
-            flight=_constant_flight([fin_set, *individual_fins], 50000, 0.8),
-            see_prints=False,
-            see_graphs=False,
-        )
-    expected_mach, _ = utilities.fin_flutter_analysis(
+def _flutter_mach_at_liftoff(fins, **kwargs):
+    flutter_mach, _ = utilities.fin_flutter_analysis(
         fin_thickness=0.003,
         shear_modulus=2.6e9,
-        flight=_constant_flight(individual_fins, 50000, 0.8),
+        flight=_constant_flight(fins, 50000, 0.8),
         see_prints=False,
         see_graphs=False,
+        **kwargs,
+    )
+    return flutter_mach(0)
+
+
+@pytest.mark.parametrize("small_fin_first", [False, True])
+def test_fin_flutter_analysis_uses_critical_fin_geometry(small_fin_first):
+    """With fins of different geometries, the one with the lowest flutter Mach
+    number must be analyzed and named in a warning, whatever the order in which
+    the fins were added."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.1, rocket_radius=0.05
+    )
+    small_fin = TrapezoidalFin(
+        angular_position=45,
+        root_chord=0.05,
+        tip_chord=0.03,
+        span=0.03,
+        rocket_radius=0.05,
+    )
+    fins = [small_fin, fin_set] if small_fin_first else [fin_set, small_fin]
+
+    with pytest.warns(UserWarning, match=r"root chord 0\.15 m, tip chord 0\.06 m"):
+        flutter_mach = _flutter_mach_at_liftoff(fins)
+
+    critical = _flutter_mach_at_liftoff([fin_set])
+    assert flutter_mach == pytest.approx(critical, rel=1e-12)
+    assert critical < _flutter_mach_at_liftoff([small_fin])
+
+
+def test_fin_flutter_analysis_critical_geometry_ignores_order():
+    """A geometry that appears again later must not change the result."""
+    fin_a = _individual_fins(0.15, 0.06, 0.1)
+    fin_b = _individual_fins(0.1, 0.05, 0.08)
+
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        aba = _flutter_mach_at_liftoff([*fin_a[:2], *fin_b, *fin_a[2:]])
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        ba = _flutter_mach_at_liftoff([*fin_b, *fin_a])
+
+    expected = min(_flutter_mach_at_liftoff(fin_a), _flutter_mach_at_liftoff(fin_b))
+    assert aba == pytest.approx(expected, rel=1e-12)
+    assert ba == pytest.approx(expected, rel=1e-12)
+
+
+def test_fin_flutter_analysis_does_not_warn_for_rounding_differences():
+    """Fins whose dimensions differ only by rounding error are one geometry."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.3, rocket_radius=0.05
+    )
+    fin = TrapezoidalFin(
+        angular_position=45,
+        root_chord=0.15,
+        tip_chord=0.06,
+        span=0.1 * 3,
+        rocket_radius=0.05,
     )
 
-    assert flutter_mach(0) == pytest.approx(expected_mach(0), rel=1e-12)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _flutter_mach_at_liftoff([fin_set, fin])
 
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):

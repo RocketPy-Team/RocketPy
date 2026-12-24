@@ -315,7 +315,8 @@ def fin_flutter_analysis(
     Both fin sets (``TrapezoidalFins``) and individual fins
     (``TrapezoidalFin``) are considered. Currently, this function analyzes a
     single fin geometry: if fins with different geometries are added, the
-    last one added to the rocket is used and a warning is issued.
+    critical one (the geometry with the lowest flutter Mach number) is used
+    and a warning naming it is issued.
 
     Parameters
     ----------
@@ -344,29 +345,32 @@ def fin_flutter_analysis(
         The Safety Factor for the fin flutter as a function of time, defined as
         the flutter Mach Number divided by the freestream Mach Number.
     """
-    # Collect the geometry of every trapezoidal fin set and individual fin,
-    # keeping the order in which they were added to the rocket
+    # Collect the distinct geometries of every trapezoidal fin set and
+    # individual fin
     fin_geometries = []
     for aero_surface in flight.rocket.aerodynamic_surfaces.get_by_type(
         (TrapezoidalFins, TrapezoidalFin)
     ):
         geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
-        if geometry in fin_geometries:
-            fin_geometries.remove(geometry)
-        fin_geometries.append(geometry)
+        if not any(np.allclose(geometry, other) for other in fin_geometries):
+            fin_geometries.append(geometry)
 
     if not fin_geometries:  # pragma: no cover
         raise AttributeError(
             "There is no TrapezoidalFins or TrapezoidalFin in the rocket, can't "
             "run Flutter Analysis."
         )
+    # Pressure and Mach number do not depend on the fin, so the geometry with
+    # the lowest flutter Mach number is the critical one for the whole flight
+    root_chord, tip_chord, span = min(fin_geometries, key=_flutter_geometry_factor)
     if len(fin_geometries) > 1:
         warnings.warn(
-            "More than one fin geometry found. Only the last one added will be "
-            "used in the flutter analysis."
+            "More than one fin geometry found. Only the critical one (root chord "
+            f"{root_chord} m, tip chord {tip_chord} m, span {span} m), which has "
+            "the lowest flutter Mach number, is used in the flutter analysis.",
+            stacklevel=2,
         )
 
-    root_chord, tip_chord, span = fin_geometries[-1]
     surface_area = (tip_chord + root_chord) * span / 2
     aspect_ratio = span * span / surface_area
     lambda_ = tip_chord / root_chord
@@ -397,6 +401,15 @@ def fin_flutter_analysis(
     # silently discarded (they were previously only returned when
     # ``see_graphs=False`` and otherwise only logged at INFO level).
     return flutter_mach, safety_factor
+
+
+def _flutter_geometry_factor(geometry):
+    """Returns the part of the squared flutter Mach number that depends on the
+    fin geometry, for a fixed fin thickness. Lower values flutter first."""
+    root_chord, tip_chord, span = geometry
+    aspect_ratio = span * span / ((tip_chord + root_chord) * span / 2)
+    lambda_ = tip_chord / root_chord
+    return (aspect_ratio + 2) / (root_chord**3 * aspect_ratio**3 * (lambda_ + 1))
 
 
 def _flutter_mach_number(
