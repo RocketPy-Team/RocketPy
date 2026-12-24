@@ -1546,9 +1546,10 @@ def test_pressure_isa_between_80_and_81_km_matches_closed_form(example_plain_env
 
 
 # Published values of the U.S. Standard Atmosphere, 1976 (NOAA-S/T 76-1562),
-# at geopotential altitude, transcribed from the standard's tables (SI units);
-# none of them is computed here. Every layer base of the model, down to -2 km
-# and up to the top of the table. (h_geopotential [m], T [K], p [Pa])
+# at geopotential altitude, transcribed from public copies of the standard's
+# tables (SI units); the rows marked below come from the layer formulas of the
+# standard instead. Every layer base of the model, down to -2 km and up to the
+# top of the table. (h_geopotential [m], T [K], p [Pa])
 _USSA_1976_LAYER_BASES = [
     (-2e3, 301.15, 1.27774e5),
     (0.0, 288.15, 1.01325e5),
@@ -1561,24 +1562,28 @@ _USSA_1976_LAYER_BASES = [
     (80e3, 196.65, 8.86280e-1),
 ]
 
-# One mid-layer point per layer, plus 30 km close to the upper knot of its
-# layer. (h_geopotential [m], T [K], p [Pa], relative tolerance on p and rho)
+# One mid-layer point per layer, plus -0.5 km and 75 km. Between the layer
+# bases the spline of `pressure_ISA` stays within 1.3e-4 of the standard up to
+# 71 km (within 2e-5 at the points below) and reaches about 1e-3 near 80 km,
+# so the pressure tolerance can be tight enough down there to catch a 1 %
+# error in the lapse rate `beta` of the layer.
+# (h_geopotential [m], T [K], p [Pa], relative tolerance on p, on rho)
 _USSA_1976_MID_LAYER = [
-    (-1e3, 294.65, 1.13929e5, 5e-4),  # -2 to 0 km
-    (5e3, 255.65, 5.40199e4, 5e-4),  # 0 to 11 km
-    (15e3, 216.65, 1.20446e4, 5e-4),  # 11 to 20 km
-    (25e3, 221.65, 2.51102e3, 5e-4),  # 20 to 32 km
-    (30e3, 226.65, 1.17187e3, 5e-4),  # 20 to 32 km
-    (40e3, 251.05, 2.77522e2, 5e-4),  # 32 to 47 km
-    (60e3, 245.45, 2.03143e1, 5e-4),  # 51 to 71 km
-    # 71 to 80 km. Not a transcribed table row: p is the value given by the
-    # layer formulas of the standard, to be checked against the printed table.
-    # The 100 samples of pressure_ISA leave a residual of 8.5e-4 here once the
-    # 80 km base pressure is right, hence the 1e-3.
-    (79.5e3, 197.65, 0.96649, 1e-3),
+    (-1e3, 294.65, 1.13929e5, 2e-5, 5e-4),  # -2 to 0 km
+    (-0.5e3, 291.4, 1.07478e5, 2e-5, 5e-4),  # -2 to 0 km, from the formulas
+    (5e3, 255.65, 5.40199e4, 2e-5, 5e-4),  # 0 to 11 km
+    (15e3, 216.65, 1.20446e4, 2e-5, 5e-4),  # 11 to 20 km
+    (25e3, 221.65, 2.51102e3, 2e-5, 5e-4),  # 20 to 32 km
+    (30e3, 226.65, 1.17187e3, 2e-5, 5e-4),  # 20 to 32 km
+    (40e3, 251.05, 2.77522e2, 2e-5, 5e-4),  # 32 to 47 km
+    (60e3, 245.45, 2.03143e1, 2e-5, 5e-4),  # 51 to 71 km
+    (75e3, 206.65, 2.06792, 2e-5, 5e-4),  # 71 to 80 km, from the formulas
+    # Same layer, from the formulas. The natural end condition of the
+    # `pressure_ISA` spline leaves a residual of 8.5e-4 here, hence the 1e-3.
+    (79.5e3, 197.65, 0.96649, 1e-3, 1e-3),
 ]
 
-_USSA_1976_GAS_CONSTANT = 287.05287  # R* / M0 in J/(kg K), as in the standard
+_USSA_1976_GAS_CONSTANT = 287.05287  # J/(kg K), ISO 2533 (USSA 1976: 287.0531)
 
 
 def _at_geopotential_height(env, h_geopotential):
@@ -1586,19 +1591,21 @@ def _at_geopotential_height(env, h_geopotential):
     return geopotential_height_to_geometric_height(h_geopotential, env.earth_radius)
 
 
-def _assert_published_pressure_and_density(env, geometric_height, T_ref, p_ref, rtol):
-    """The spline discretisation of pressure_ISA costs up to 2e-4 in relative
-    error, hence the 5e-4 margin by default. Density is checked as
+def _assert_published_pressure_and_density(
+    env, geometric_height, t_ref, p_ref, ptol, rtol
+):
+    """Check `env` against a published value of the standard: pressure to
+    `ptol` relative, density to `rtol` relative, with density checked as
     p / (R_specific T).
     """
-    assert abs(env.pressure(geometric_height) / p_ref - 1.0) <= rtol
-    rho_ref = p_ref / (_USSA_1976_GAS_CONSTANT * T_ref)
+    assert abs(env.pressure(geometric_height) / p_ref - 1.0) <= ptol
+    rho_ref = p_ref / (_USSA_1976_GAS_CONSTANT * t_ref)
     assert abs(env.density(geometric_height) / rho_ref - 1.0) <= rtol
 
 
-@pytest.mark.parametrize("h_geopotential, T_ref, p_ref", _USSA_1976_LAYER_BASES)
+@pytest.mark.parametrize("h_geopotential, t_ref, p_ref", _USSA_1976_LAYER_BASES)
 def test_standard_atmosphere_layer_bases_match_published_values(
-    example_plain_env, h_geopotential, T_ref, p_ref
+    example_plain_env, h_geopotential, t_ref, p_ref
 ):
     """The default atmosphere must reproduce the published U.S. Standard
     Atmosphere, 1976 (NOAA-S/T 76-1562) at every layer base: temperature to
@@ -1608,28 +1615,31 @@ def test_standard_atmosphere_layer_bases_match_published_values(
     geometric_height = _at_geopotential_height(example_plain_env, h_geopotential)
     # Temperature is piecewise linear, so the base values are exact up to
     # rounding.
-    assert abs(example_plain_env.temperature(geometric_height) - T_ref) <= 1e-3
+    assert abs(example_plain_env.temperature(geometric_height) - t_ref) <= 1e-3
     _assert_published_pressure_and_density(
-        example_plain_env, geometric_height, T_ref, p_ref, 5e-4
+        example_plain_env, geometric_height, t_ref, p_ref, 5e-4, 5e-4
     )
 
 
-@pytest.mark.parametrize("h_geopotential, T_ref, p_ref, rtol", _USSA_1976_MID_LAYER)
+@pytest.mark.parametrize(
+    "h_geopotential, t_ref, p_ref, ptol, rtol", _USSA_1976_MID_LAYER
+)
 def test_standard_atmosphere_mid_layer_matches_published_values(
-    example_plain_env, h_geopotential, T_ref, p_ref, rtol
+    example_plain_env, h_geopotential, t_ref, p_ref, ptol, rtol
 ):
-    """Pressure and density of the default atmosphere must match the published
-    U.S. Standard Atmosphere, 1976 (NOAA-S/T 76-1562) between the layer
-    bases, to 5e-4 relative (1e-3 at 79.5 km, see the table above).
-    Temperature is not
-    asserted here: it is
-    interpolated linearly in geometric height between the converted base
-    knots, while the standard is linear in geopotential height, which leaves
-    an inherent difference of a few hundredths of a kelvin in mid-layer.
+    """The default atmosphere must match the published U.S. Standard
+    Atmosphere, 1976 (NOAA-S/T 76-1562) between the layer bases: pressure to
+    2e-5 relative, density to 5e-4, temperature to 0.05 K, and 1e-3 on
+    pressure and density at 79.5 km (see the table above).
+
+    Mid-layer temperature differs from the standard by a few hundredths of a
+    kelvin, because the model is linear in geometric height and the standard
+    in geopotential height.
     """
     geometric_height = _at_geopotential_height(example_plain_env, h_geopotential)
+    assert abs(example_plain_env.temperature(geometric_height) - t_ref) <= 0.05
     _assert_published_pressure_and_density(
-        example_plain_env, geometric_height, T_ref, p_ref, rtol
+        example_plain_env, geometric_height, t_ref, p_ref, ptol, rtol
     )
 
 
