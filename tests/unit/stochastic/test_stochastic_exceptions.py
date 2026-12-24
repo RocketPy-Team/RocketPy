@@ -82,6 +82,18 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="airfoil_tuple_length",
         ),
         pytest.param(
+            lambda: _model_with_mass()._validate_airfoil(
+                [([[0, 0, 0], [1, 1, 1]], "degrees")]
+            ),
+            StochasticValueError,
+            id="airfoil_shape_n_by_3",
+        ),
+        pytest.param(
+            lambda: _model_with_mass()._validate_airfoil([([0, 1, 2], "degrees")]),
+            StochasticValueError,
+            id="airfoil_one_dimensional",
+        ),
+        pytest.param(
             lambda: _model_with_mass()._validate_airfoil("naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
@@ -150,6 +162,20 @@ def test_stochastic_model_inputs_raise_the_matching_error(build, error):
         build()
     with pytest.raises(AssertionError):
         build()
+
+
+@pytest.mark.parametrize(
+    "airfoil",
+    [
+        [([[0.0, 0.0], [1.0, 1.0]], "degrees")],
+        [("naca0012", "degrees")],
+        [(lambda x: x, "degrees")],
+    ],
+    ids=["n_by_2_array", "file_path", "function"],
+)
+def test_airfoil_inputs_that_are_in_shape_are_accepted(airfoil):
+    """A (n, 2) array, a file path and a Function source stay valid."""
+    _model_with_mass()._validate_airfoil(airfoil)
 
 
 def test_wrong_flight_inputs_raise_the_matching_error(flight_calisto_robust):
