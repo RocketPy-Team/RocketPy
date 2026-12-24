@@ -1,3 +1,4 @@
+import inspect
 from numbers import Real
 
 import numpy as np
@@ -311,8 +312,8 @@ def test_none_takes_away_a_declared_eccentricity(calisto, add_them, axis, other)
     after_reseed = next(stochastic.dict_generator())
 
     for generated in (before_reseed, after_reseed):
-        assert _axis_name(add_them, axis) not in generated
-        assert _axis_name(add_them, other) in generated
+        assert generated[_axis_name(add_them, axis)] == 0
+        assert generated[_axis_name(add_them, other)] != 0
 
 
 @ECCENTRICITY_AXES
@@ -328,8 +329,8 @@ def test_a_cleared_eccentricity_stays_cleared_when_left_out(
     stochastic._set_stochastic(7)
     generated = next(stochastic.dict_generator())
 
-    assert _axis_name(add_them, axis) not in generated
-    assert _axis_name(add_them, other) in generated
+    assert generated[_axis_name(add_them, axis)] == 0
+    assert generated[_axis_name(add_them, other)] != 0
 
 
 @ECCENTRICITY_AXES
@@ -360,12 +361,12 @@ def test_a_cleared_eccentricity_can_be_configured_again(calisto, add_them, axis,
     getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
     getattr(stochastic, add_them)(**{axis: None})
     stochastic._set_stochastic(7)
-    assert axis_name not in next(stochastic.dict_generator())
+    assert next(stochastic.dict_generator())[axis_name] == 0
 
     getattr(stochastic, add_them)(**{axis: (0.5, 0.003)})
     stochastic._set_stochastic(7)
 
-    assert axis_name in next(stochastic.dict_generator())
+    assert next(stochastic.dict_generator())[axis_name] != 0
     assert getattr(stochastic, axis_name)[:2] == (0.5, 0.003)
 
 
@@ -401,4 +402,45 @@ def test_a_refused_call_does_not_clear_an_eccentricity(calisto, add_them, axis, 
         getattr(stochastic, add_them)(**{axis: None, other: object()})
     stochastic._set_stochastic(7)
 
-    assert _axis_name(add_them, axis) in next(stochastic.dict_generator())
+    assert next(stochastic.dict_generator())[_axis_name(add_them, axis)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_keeps_its_constant_when_left_out(
+    calisto, add_them, axis, other
+):
+    """Leaving out a cleared axis must not read the rocket's value again."""
+    axis_name = _axis_name(add_them, axis)
+    setattr(calisto, axis_name, 0.25)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: None})
+
+    setattr(calisto, axis_name, 0.9)
+    getattr(stochastic, add_them)(**{other: 0.002})
+
+    assert getattr(stochastic, axis_name) == [0.25]
+
+
+@ECCENTRICITY_AXES
+def test_declaring_a_cleared_eccentricity_again_draws_the_same_samples(
+    calisto, add_them, axis, other
+):
+    """The same declarations and seed give the same samples after a removal."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+    stochastic._set_stochastic(7)
+    expected = next(stochastic.dict_generator())
+
+    getattr(stochastic, add_them)(**{axis: None})
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator()) == expected
+
+
+@pytest.mark.parametrize("add_them", ["add_cp_eccentricity", "add_thrust_eccentricity"])
+def test_an_omitted_eccentricity_is_readable_in_the_signature(add_them):
+    """The documentation shows the defaults through their ``repr``."""
+    signature = str(inspect.signature(getattr(StochasticRocket, add_them)))
+
+    assert signature == "(self, x=<omitted>, y=<omitted>)"

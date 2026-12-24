@@ -11,9 +11,17 @@ from rocketpy.stochastic.custom_sampler import CustomSampler
 
 from ..tools import _seed_sequence_to_int, get_distribution
 
-# Default of an argument whose explicit ``None`` means something else than
-# leaving it out.
-_OMITTED = object()
+
+class _Omitted:
+    """Default of an argument whose explicit ``None`` means something else than
+    leaving it out.
+    """
+
+    def __repr__(self):
+        return "<omitted>"
+
+
+_OMITTED = _Omitted()
 
 
 def _snapshot_of(value):
@@ -202,9 +210,11 @@ class StochasticModel:
         and y in one call and a y that will not validate must not leave x
         already replaced.
 
-        ``None`` removes an earlier declaration, which leaves the input at its
-        nominal value. ``_OMITTED`` leaves the declaration alone, so that an
-        axis nobody mentioned is not taken away.
+        ``None`` replaces an earlier declaration with the nominal value. The
+        input keeps its entry, so its nominal is not read again when a later
+        call leaves it out, and declaring it again does not change the order of
+        the draws. ``_OMITTED`` leaves the declaration alone, so that an axis
+        nobody mentioned is not taken away.
         """
         inputs = tuple(inputs)
         # A declared input the caller left out keeps what it had: not validated
@@ -233,9 +243,7 @@ class StochasticModel:
             self.__nominal_values.update(kept)
             raise
         for name, value in inputs:
-            if value is None:
-                self.__stochastic_dict.pop(name, None)
-            elif value is not _OMITTED:
+            if value is not _OMITTED:
                 self.__stochastic_dict[name] = value
         return validated
 
