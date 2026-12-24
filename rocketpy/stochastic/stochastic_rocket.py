@@ -813,13 +813,20 @@ class StochasticRocket(StochasticModel):
         rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
 
+        # An eccentricity that was never declared for sampling still
+        # belongs to the nominal rocket: dropping it would simulate a
+        # rocket without the offsets it was handed. Nothing is drawn
+        # for it, so the random stream is unchanged.
         if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
             cp_ecc_x, cp_ecc_y = self._create_eccentricities(
                 self.cp_eccentricity_x,
                 self.cp_eccentricity_y,
                 "cp_eccentricity",
             )
-            rocket.add_cp_eccentricity(cp_ecc_x, cp_ecc_y)
+        else:
+            cp_ecc_x = self.obj.cp_eccentricity_x
+            cp_ecc_y = self.obj.cp_eccentricity_y
+        rocket.add_cp_eccentricity(cp_ecc_x, cp_ecc_y)
         if hasattr(self, "thrust_eccentricity_x") and hasattr(
             self, "thrust_eccentricity_y"
         ):
@@ -828,7 +835,15 @@ class StochasticRocket(StochasticModel):
                 self.thrust_eccentricity_y,
                 "thrust_eccentricity",
             )
-            rocket.add_thrust_eccentricity(thrust_ecc_x, thrust_ecc_y)
+        else:
+            thrust_ecc_x = self.obj.thrust_eccentricity_x
+            thrust_ecc_y = self.obj.thrust_eccentricity_y
+        rocket.add_thrust_eccentricity(thrust_ecc_x, thrust_ecc_y)
+        # The CM eccentricity has no stochastic counterpart. Assign it
+        # directly: add_cm_eccentricity would also rewrite the CP and
+        # thrust eccentricities to -x, -y, undoing a sampled value.
+        rocket.cm_eccentricity_x = self.obj.cm_eccentricity_x
+        rocket.cm_eccentricity_y = self.obj.cm_eccentricity_y
 
         for component_motor in self.motors:
             motor, position_rnd = self._create_motor(component_motor)
