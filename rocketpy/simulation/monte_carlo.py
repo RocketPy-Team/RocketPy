@@ -1863,8 +1863,8 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
     def export_ellipses_to_kml(  # pylint: disable=too-many-statements
         self,
         filename,
-        origin_lat,
-        origin_lon,
+        origin_lat=None,
+        origin_lon=None,
         type="all",  # TODO: Don't use "type" as a parameter name, it's a reserved word  # pylint: disable=redefined-builtin
         resolution=100,
         colors=("ffff0000", "ff00ff00"),  # impact, apogee
@@ -1877,10 +1877,14 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         ----------
         filename : str
             Name to the KML exported file.
-        origin_lat : float
-            Latitude coordinate of Ellipses' geometric center, in degrees.
-        origin_lon : float
-            Longitude coordinate of Ellipses' geometric center, in degrees.
+        origin_lat : float, optional
+            Latitude coordinate of Ellipses' geometric center, in degrees. If
+            ``None``, defaults to the nominal environment's latitude. Must be
+            provided together with ``origin_lon`` or omitted together.
+        origin_lon : float, optional
+            Longitude coordinate of Ellipses' geometric center, in degrees. If
+            ``None``, defaults to the nominal environment's longitude. Must be
+            provided together with ``origin_lat`` or omitted together.
         type : str, optional
             Type of ellipses to be exported. Options are: 'all', 'impact' and
             'apogee'. Default is 'all', it exports both apogee and impact ellipses.
@@ -1908,10 +1912,17 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             different location. However, this approach is not accurate for\
             large distances offsets, as the atmospheric conditions may change.
         """
-        # TODO: The lat and lon should be optional arguments, we can get it from the env
         # Retrieve monte carlo data por apogee and impact XY position
         if type not in ["all", "impact", "apogee"]:
             raise ValueError("Invalid type. Options are 'all', 'impact' and 'apogee'")
+
+        if (origin_lat is None) != (origin_lon is None):
+            raise ValueError(
+                "Both origin_lat and origin_lon must be provided, or neither."
+            )
+        if origin_lat is None and origin_lon is None:
+            origin_lat = self.environment.obj.latitude
+            origin_lon = self.environment.obj.longitude
 
         apogee_x = np.array([])
         apogee_y = np.array([])

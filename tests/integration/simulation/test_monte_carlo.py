@@ -153,6 +153,48 @@ def test_monte_carlo_export_ellipses_to_kml(monte_carlo_calisto_pre_loaded, tmp_
     assert (tmp_path / "monte_carlo_class_example.kml").exists()
 
 
+def test_monte_carlo_export_ellipses_to_kml_default_origin(
+    monte_carlo_calisto_pre_loaded,
+):
+    """Tests export_ellipses_to_kml defaulting to the nominal environment origin."""
+    filename = "monte_carlo_default_origin.kml"
+    try:
+        assert (
+            monte_carlo_calisto_pre_loaded.export_ellipses_to_kml(
+                filename=filename,
+                type="all",
+            )
+            is None
+        )
+        env = monte_carlo_calisto_pre_loaded.environment.obj
+        with open(filename, "r", encoding="utf-8") as kml_file:
+            content = kml_file.read()
+        assert f"{env.longitude},{env.latitude}" in content
+    finally:
+        if os.path.exists(filename):
+            os.remove(filename)
+        _post_test_file_cleanup()
+
+
+@pytest.mark.parametrize(
+    ("origin_lat", "origin_lon"),
+    [
+        (32.990254, None),
+        (None, -106.974998),
+    ],
+)
+def test_monte_carlo_export_ellipses_to_kml_partial_origin_raises(
+    monte_carlo_calisto_pre_loaded, origin_lat, origin_lon
+):
+    """Tests that passing only one of origin_lat/origin_lon raises ValueError."""
+    with pytest.raises(ValueError, match="origin_lat and origin_lon"):
+        monte_carlo_calisto_pre_loaded.export_ellipses_to_kml(
+            filename="should_not_exist.kml",
+            origin_lat=origin_lat,
+            origin_lon=origin_lon,
+        )
+
+
 @pytest.mark.slow
 def test_monte_carlo_callback(monte_carlo_calisto):
     """Tests the data_collector argument of the MonteCarlo class.
