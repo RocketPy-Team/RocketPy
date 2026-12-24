@@ -346,10 +346,11 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         variable_data = surface_data[variable]
 
         # Get values for variable on the four nearest points
-        z11 = variable_data[time_index, lon_index - 1, lat_index - 1]
-        z12 = variable_data[time_index, lon_index - 1, lat_index]
-        z21 = variable_data[time_index, lon_index, lat_index - 1]
-        z22 = variable_data[time_index, lon_index, lat_index]
+        # The file stores latitude before longitude
+        z11 = variable_data[time_index, lat_index - 1, lon_index - 1]
+        z12 = variable_data[time_index, lat_index, lon_index - 1]
+        z21 = variable_data[time_index, lat_index - 1, lon_index]
+        z22 = variable_data[time_index, lat_index, lon_index]
 
         # Compute interpolated value on desired lat lon pair
         value = bilinear_interpolation(
@@ -398,10 +399,11 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         variable_data = pressure_level_data[variable]
 
         # Get values for variable on the four nearest points
-        z11 = variable_data[time_index, :, lon_index - 1, lat_index - 1]
-        z12 = variable_data[time_index, :, lon_index - 1, lat_index]
-        z21 = variable_data[time_index, :, lon_index, lat_index - 1]
-        z22 = variable_data[time_index, :, lon_index, lat_index]
+        # The file stores latitude before longitude
+        z11 = variable_data[time_index, :, lat_index - 1, lon_index - 1]
+        z12 = variable_data[time_index, :, lat_index, lon_index - 1]
+        z21 = variable_data[time_index, :, lat_index - 1, lon_index]
+        z22 = variable_data[time_index, :, lat_index, lon_index]
 
         # Compute interpolated value on desired lat lon pair
         value_list_as_a_function_of_pressure_level = bilinear_interpolation(

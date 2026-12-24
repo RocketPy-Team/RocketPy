@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import matplotlib as plt
 from matplotlib import pyplot
+import netCDF4
 import numpy as np
 import pytest
 
@@ -438,3 +439,66 @@ def test_pressure_level_wind_profile_uses_velocity_components(env_analysis):
     vy = hour_data["wind_velocity_y"](height)
     speed = hour_data["wind_speed"](height)
     assert speed == pytest.approx((vx**2 + vy**2) ** 0.5, rel=1e-6)
+
+
+def test_weather_file_values_are_interpolated_at_the_launch_site(tmp_path):
+    """The files store latitude before longitude. On a grid with fewer latitudes
+    than longitudes, swapping them reads other points or runs out of the grid."""
+    latitudes = np.array([40.0, 39.0, 38.0])
+    longitudes = np.array([-10.0, -9.0, -8.0, -7.0, -6.0])
+    levels = np.array([1000.0, 900.0, 800.0])
+    latitude, longitude = 38.25, -6.5
+
+    def value(level, lat, lon):
+        # Linear in lat and lon, so bilinear interpolation is exact
+        return 1000 * (level + 1) + 10 * lat + lon
+
+    def write(path, names, dimensions, values):
+        with netCDF4.Dataset(path, "w") as data:
+            for name, axis in dimensions.items():
+                data.createDimension(name, len(axis))
+                data.createVariable(name, "f8", (name,))[:] = axis
+            data["time"].units = "hours since 2026-01-01 00:00:00"
+            for name in names:
+                data.createVariable(name, "f8", tuple(dimensions))[:] = values
+
+    surface_file = str(tmp_path / "surface.nc")
+    write(
+        surface_file,
+        ["u100", "v100", "u10", "v10", "t2m", "cbh", "i10fg", "sp", "tp", "z"],
+        {"time": [12.0], "latitude": latitudes, "longitude": longitudes},
+        value(0, latitudes[:, None], longitudes)[None],
+    )
+    pressure_level_file = str(tmp_path / "pressure_levels.nc")
+    write(
+        pressure_level_file,
+        ["z", "u", "v", "t"],
+        {
+            "time": [12.0],
+            "level": levels,
+            "latitude": latitudes,
+            "longitude": longitudes,
+        },
+        value(np.arange(3)[:, None, None], latitudes[:, None], longitudes)[None],
+    )
+    with (
+        patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots"),
+        patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints"),
+        patch.object(EnvironmentAnalysis, "_EnvironmentAnalysis__check_requirements"),
+    ):
+        analysis = EnvironmentAnalysis(
+            start_date=datetime(2026, 1, 1),
+            end_date=datetime(2026, 1, 2),
+            latitude=latitude,
+            longitude=longitude,
+            timezone="UTC",
+            surface_data_file=surface_file,
+            pressure_level_data_file=pressure_level_file,
+        )
+
+    surface = analysis.original_surface_data["2026.1.1"]["12"]
+    sounding = analysis.original_pressure_level_data["2026.1.1"]["12"]
+
+    expected = [value(level, latitude, longitude) for level in range(3)]
+    assert surface["surface_temperature"] == pytest.approx(expected[0])
+    np.testing.assert_allclose(sounding["temperature"].source[:, 1], expected)
