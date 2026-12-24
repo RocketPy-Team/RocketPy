@@ -782,37 +782,8 @@ class StochasticRocket(StochasticModel):
         y_rnd = drawn_once(eccentricity + "_y", stochastic_y)
         return x_rnd, y_rnd
 
-    def create_object(self):
-        """Creates and returns a Rocket object from the randomly generated input
-        arguments.
-
-        Returns
-        -------
-        rocket : Rocket
-            Rocket object with the randomly generated input arguments.
-        """
-        generated_dict = next(self.dict_generator())
-        rocket = Rocket(
-            radius=generated_dict["radius"],
-            mass=generated_dict["mass"],
-            inertia=(
-                generated_dict["I_11_without_motor"],
-                generated_dict["I_22_without_motor"],
-                generated_dict["I_33_without_motor"],
-                generated_dict["I_12_without_motor"],
-                generated_dict["I_13_without_motor"],
-                generated_dict["I_23_without_motor"],
-            ),
-            power_off_drag=generated_dict["power_off_drag"],
-            power_on_drag=generated_dict["power_on_drag"],
-            center_of_mass_without_motor=generated_dict["center_of_mass_without_motor"],
-            coordinate_system_orientation=generated_dict[
-                "coordinate_system_orientation"
-            ],
-        )
-        rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
-        rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
-
+    def _set_eccentricities(self, rocket):
+        """Sets the CP, thrust and CM eccentricities of a sampled rocket."""
         # An eccentricity that was never declared for sampling still
         # belongs to the nominal rocket: dropping it would simulate a
         # rocket without the offsets it was handed. Nothing is drawn
@@ -844,6 +815,39 @@ class StochasticRocket(StochasticModel):
         # thrust eccentricities to -x, -y, undoing a sampled value.
         rocket.cm_eccentricity_x = self.obj.cm_eccentricity_x
         rocket.cm_eccentricity_y = self.obj.cm_eccentricity_y
+
+    def create_object(self):
+        """Creates and returns a Rocket object from the randomly generated input
+        arguments.
+
+        Returns
+        -------
+        rocket : Rocket
+            Rocket object with the randomly generated input arguments.
+        """
+        generated_dict = next(self.dict_generator())
+        rocket = Rocket(
+            radius=generated_dict["radius"],
+            mass=generated_dict["mass"],
+            inertia=(
+                generated_dict["I_11_without_motor"],
+                generated_dict["I_22_without_motor"],
+                generated_dict["I_33_without_motor"],
+                generated_dict["I_12_without_motor"],
+                generated_dict["I_13_without_motor"],
+                generated_dict["I_23_without_motor"],
+            ),
+            power_off_drag=generated_dict["power_off_drag"],
+            power_on_drag=generated_dict["power_on_drag"],
+            center_of_mass_without_motor=generated_dict["center_of_mass_without_motor"],
+            coordinate_system_orientation=generated_dict[
+                "coordinate_system_orientation"
+            ],
+        )
+        rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
+        rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
+
+        self._set_eccentricities(rocket)
 
         for component_motor in self.motors:
             motor, position_rnd = self._create_motor(component_motor)
