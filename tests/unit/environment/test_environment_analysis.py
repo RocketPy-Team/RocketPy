@@ -441,11 +441,13 @@ def test_pressure_level_wind_profile_uses_velocity_components(env_analysis):
     assert speed == pytest.approx((vx**2 + vy**2) ** 0.5, rel=1e-6)
 
 
-def test_weather_file_values_are_interpolated_at_the_launch_site(tmp_path):
+@pytest.mark.parametrize("file_offset", [0, 360])
+def test_weather_file_values_are_interpolated_at_the_launch_site(tmp_path, file_offset):
     """The files store latitude before longitude. On a grid with fewer latitudes
-    than longitudes, swapping them reads other points or runs out of the grid."""
+    than longitudes, swapping them reads other points or runs out of the grid.
+    The longitudes of a file range from -180 to 180 or from 0 to 360."""
     latitudes = np.array([40.0, 39.0, 38.0])
-    longitudes = np.array([-10.0, -9.0, -8.0, -7.0, -6.0])
+    longitudes = np.array([-10.0, -9.0, -8.0, -7.0, -6.0]) + file_offset
     levels = np.array([1000.0, 900.0, 800.0])
     latitude, longitude = 38.25, -6.5
 
@@ -499,6 +501,6 @@ def test_weather_file_values_are_interpolated_at_the_launch_site(tmp_path):
     surface = analysis.original_surface_data["2026.1.1"]["12"]
     sounding = analysis.original_pressure_level_data["2026.1.1"]["12"]
 
-    expected = [value(level, latitude, longitude) for level in range(3)]
+    expected = [value(level, latitude, longitude + file_offset) for level in range(3)]
     assert surface["surface_temperature"] == pytest.approx(expected[0])
     np.testing.assert_allclose(sounding["temperature"].source[:, 1], expected)

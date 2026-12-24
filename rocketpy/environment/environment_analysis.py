@@ -315,6 +315,13 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
 
         return index
 
+    def __longitude_near(self, file_longitude):
+        """Launch site longitude in the convention of the weather file, given
+        one of the file longitudes next to it. Example: -10 becomes 350 if the
+        file ranges from 0 to 360."""
+        turns = round((file_longitude - self.longitude) / 360)
+        return self.longitude + 360 * turns
+
     def __extract_surface_data_value(
         self, surface_data, variable, indices, lon_array, lat_array
     ):
@@ -354,7 +361,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
 
         # Compute interpolated value on desired lat lon pair
         value = bilinear_interpolation(
-            x=self.longitude,
+            x=self.__longitude_near(lon_array[lon_index]),
             y=self.latitude,
             x1=lon_array[lon_index - 1],
             x2=lon_array[lon_index],
@@ -407,7 +414,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
 
         # Compute interpolated value on desired lat lon pair
         value_list_as_a_function_of_pressure_level = bilinear_interpolation(
-            x=self.longitude,
+            x=self.__longitude_near(lon_array[lon_index]),
             y=self.latitude,
             x1=lon_array[lon_index - 1],
             x2=lon_array[lon_index],
