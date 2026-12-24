@@ -153,16 +153,17 @@ def _forecast_plot_with_imperial_heights():
     return plots, wind_speed, heights_agl_ft
 
 
-def _write_weather_file(path):
-    """Writes a weather file with times at 2020-01-01 00:00 and 06:00 UTC."""
+def _write_weather_file(path, times=(0.0, 6.0)):
+    """Writes a weather file whose time variable takes *times* hours since
+    2020-01-01 00:00 UTC."""
     with netCDF4.Dataset(path, "w") as dataset:
-        dataset.createDimension("time", 2)
+        dataset.createDimension("time", len(times) or None)
         dataset.createDimension("level", 1)
         dataset.createDimension("latitude", 3)
         dataset.createDimension("longitude", 3)
         time = dataset.createVariable("time", "f8", ("time",))
         time.units = "hours since 2020-01-01 00:00:00"
-        time[:] = [0.0, 6.0]
+        time[:] = np.array(times, dtype=float)
         dataset.createVariable("level", "f8", ("level",))[:] = [1000.0]
         dataset.createVariable("latitude", "f8", ("latitude",))[:] = [
             31.0,
@@ -226,6 +227,59 @@ def test_no_time_in_requested_range_raises_value_error(
     assert (
         "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in message
     )
+    assert weather_file in message
+
+
+def test_unsorted_file_reports_earliest_and_latest_time(tmp_path):
+    """The coverage message uses the earliest and latest times even when the
+    file's times are not in ascending order."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "weather.nc", times=(6.0, 0.0))
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        EnvironmentAnalysis(
+            start_date=datetime(2030, 6, 1),
+            end_date=datetime(2030, 6, 30),
+            start_hour=6,
+            end_hour=18,
+            latitude=32.990254,
+            longitude=-106.974998,
+            timezone="UTC",
+            surface_data_file=weather_file,
+            pressure_level_data_file=weather_file,
+        )
+
+    # Assert
+    assert "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in str(
+        exc_info.value
+    )
+
+
+def test_weather_file_without_time_steps_raises_value_error(tmp_path):
+    """A weather file with no time steps raises a ValueError naming the file,
+    not an IndexError."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "empty.nc", times=())
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        EnvironmentAnalysis(
+            start_date=datetime(2030, 6, 1),
+            end_date=datetime(2030, 6, 30),
+            start_hour=6,
+            end_hour=18,
+            latitude=32.990254,
+            longitude=-106.974998,
+            timezone="UTC",
+            surface_data_file=weather_file,
+            pressure_level_data_file=weather_file,
+        )
+
+    # Assert
+    message = str(exc_info.value)
+    assert weather_file in message
+    assert "has no time steps" in message
 
 
 @patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
@@ -234,9 +288,10 @@ def test_pressure_level_data_without_time_in_range_raises_value_error(
     _mock_prints, _mock_plots, tmp_path
 ):
     """The pressure level parser raises the same ValueError when no time of
-    the file is in the requested range."""
+    the file is in the requested range, naming the pressure level file."""
     # Arrange
-    weather_file = _write_weather_file(tmp_path / "weather.nc")
+    surface_file = _write_weather_file(tmp_path / "surface.nc")
+    pressure_file = _write_weather_file(tmp_path / "pressure_levels.nc")
     analysis = EnvironmentAnalysis(
         start_date=datetime(2030, 6, 1),
         end_date=datetime(2030, 6, 30),
@@ -245,8 +300,8 @@ def test_pressure_level_data_without_time_in_range_raises_value_error(
         latitude=32.990254,
         longitude=-106.974998,
         timezone="UTC",
-        surface_data_file=weather_file,
-        pressure_level_data_file=weather_file,
+        surface_data_file=surface_file,
+        pressure_level_data_file=pressure_file,
     )
 
     # Act
@@ -262,6 +317,8 @@ def test_pressure_level_data_without_time_in_range_raises_value_error(
     assert (
         "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in message
     )
+    assert pressure_file in message
+    assert surface_file not in message
 
 
 def test_wind_speed_profile_grid_handles_string_forecast_keys():

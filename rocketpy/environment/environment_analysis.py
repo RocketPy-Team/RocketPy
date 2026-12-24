@@ -435,13 +435,15 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                 f"{(lat_array[-1], lon_array[-1])}."
             )
 
-    def __get_time_entries(self, time_num_array):
+    def __get_time_entries(self, time_num_array, data_file):
         """Select the times of a weather file within the analysis range.
 
         Parameters
         ----------
         time_num_array : netCDF4.Variable
             The time variable of the weather file.
+        data_file : str
+            Path of the weather file, named in the error messages.
 
         Returns
         -------
@@ -452,8 +454,12 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         Raises
         ------
         ValueError
-            If no time of the file falls within the requested ranges.
+            If the file has no time steps, or if no time of the file falls
+            within the requested ranges.
         """
+        if len(time_num_array) == 0:
+            raise ValueError(f"The weather file {data_file} has no time steps.")
+
         time_entries = []
         for time_index, time_num in enumerate(time_num_array):
             date_string, hour_string, date_time = time_num_to_date_string(
@@ -471,14 +477,16 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             time_entries.append((time_index, date_string, hour_string))
 
         if not time_entries:
+            # The times in the file need not be sorted, so report the earliest
+            # and latest values rather than the first and last entries.
             _, _, first_date_time = time_num_to_date_string(
-                time_num_array[0],
+                time_num_array[:].min(),
                 time_num_array.units,
                 self.preferred_timezone,
                 calendar="gregorian",
             )
             _, _, last_date_time = time_num_to_date_string(
-                time_num_array[-1],
+                time_num_array[:].max(),
                 time_num_array.units,
                 self.preferred_timezone,
                 calendar="gregorian",
@@ -486,8 +494,8 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             raise ValueError(
                 "The requested date range "
                 f"[{self.start_date}, {self.end_date}) and hour range "
-                f"[{self.start_hour}, {self.end_hour}) have no data in the "
-                "given file, which covers "
+                f"[{self.start_hour}, {self.end_hour}) have no data in "
+                f"{data_file}, which covers "
                 f"{first_date_time} to {last_date_time}."
             )
 
@@ -691,7 +699,9 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         self.__check_coordinates_inside_grid(lon_index, lat_index, lon_array, lat_array)
 
         # Loop through time and save all values
-        time_entries = self.__get_time_entries(time_num_array)
+        time_entries = self.__get_time_entries(
+            time_num_array, self.pressure_level_data_file
+        )
         for time_index, date_string, hour_string in time_entries:
             # Make sure keys exist
             if date_string not in dictionary:
@@ -888,7 +898,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         self.__check_coordinates_inside_grid(lon_index, lat_index, lon_array, lat_array)
 
         # Loop through time and save all values
-        time_entries = self.__get_time_entries(time_num_array)
+        time_entries = self.__get_time_entries(time_num_array, self.surface_data_file)
         for time_index, date_string, hour_string in time_entries:
             # Make sure keys exist
             if date_string not in dictionary:
