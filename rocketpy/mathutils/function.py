@@ -3257,7 +3257,8 @@ class Function:  # pylint: disable=too-many-public-methods
         datapoints : int, optional
             The number of points in which the integral will be evaluated for
             plotting it, which draws lines between each evaluated point.
-            The default value is 100.
+            If None and the Function is given by a dataset, the integral is
+            evaluated at the points of the dataset. The default value is 100.
 
         Returns
         -------
@@ -3278,7 +3279,13 @@ class Function:  # pylint: disable=too-many-public-methods
             lower = self.source[0, 0] if lower is None else lower
             upper = self.source[-1, 0] if upper is None else upper
 
-            x_data = np.linspace(lower, upper, datapoints)
+            if datapoints is None:
+                x = self.source[:, 0]
+                x_data = np.concatenate(
+                    ([lower], x[(x > lower) & (x < upper)], [upper])
+                )
+            else:
+                x_data = np.linspace(lower, upper, datapoints)
 
             if self.__dom_dim__ == 1:
                 y_data = self._evaluator.definite_integral(lower, x_data)

@@ -746,8 +746,11 @@ class MassFlowRateBasedTank(Tank):
         discretize : int, optional
             Number of points to discretize fluid inputs. If the mass flow
             rate inputs are uniformly discretized (have the same time steps)
-            this parameter may be set to None. Otherwise, an uniform
-            discretization will be applied based on the discretize value.
+            this parameter may be set to None. In this case, constant and
+            callable flow rates are evaluated at the time steps of the others,
+            and at least one flow rate must be an array or a ``.csv`` file.
+            Otherwise, an uniform discretization will be applied based on the
+            discretize value.
             The default is 100.
         temperature : int, float, callable, string, array, Function
             Temperature inside the tank as a function of time in K. If a callable
@@ -1035,11 +1038,26 @@ class MassFlowRateBasedTank(Tank):
                 *self.flux_time, self.discretize, "linear"
             )
         else:
-            # Discretize densities for backward compatibility
-            self._liquid_density.set_discrete_based_on_model(
-                self.liquid_mass_flow_rate_in
+            flow_rates = (
+                self.liquid_mass_flow_rate_in,
+                self.gas_mass_flow_rate_in,
+                self.liquid_mass_flow_rate_out,
+                self.gas_mass_flow_rate_out,
             )
-            self._gas_density.set_discrete_based_on_model(self.gas_mass_flow_rate_in)
+            model = next((rate for rate in flow_rates if rate.is_array_source()), None)
+            if model is None:
+                raise ValueError(
+                    f"The tank '{self.name}' needs at least one mass flow rate given "
+                    + "as an array or a .csv file when discretize is None."
+                )
+            # Constant and callable flow rates take the time steps and the linear
+            # interpolation of the data
+            for rate in flow_rates:
+                if not rate.is_array_source():
+                    rate.set_discrete_based_on_model(model, keep_self=False)
+            # Discretize densities for backward compatibility
+            self._liquid_density.set_discrete_based_on_model(model)
+            self._gas_density.set_discrete_based_on_model(model)
 
     def to_dict(self, **kwargs):
         data = super().to_dict(**kwargs)

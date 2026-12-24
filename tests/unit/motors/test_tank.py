@@ -628,3 +628,63 @@ def test_tank_names_itself_when_the_error_is_too_large(tank_type, error):
     a value outside the domain of a Function."""
     with pytest.raises(ValueError, match="underfilled|overfilled"):
         _tank_with_error(tank_type, error)
+
+
+def _sampled_flow_rate_tank(**flow_rates):
+    """MassFlowRateBasedTank that uses the time steps of its flow rate data."""
+    params = {
+        "liquid_mass_flow_rate_in": 0,
+        "gas_mass_flow_rate_in": 0,
+        "liquid_mass_flow_rate_out": 0,
+        "gas_mass_flow_rate_out": 0,
+        **flow_rates,
+    }
+    return MassFlowRateBasedTank(
+        name="Sampled Tank",
+        geometry=CylindricalTank(radius=0.1, height=1.2),
+        flux_time=3,
+        liquid=Fluid(name="LOX", density=1141),
+        gas=Fluid(name="N2", density=200),
+        initial_liquid_mass=20,
+        initial_gas_mass=0.5,
+        discretize=None,
+        **params,
+    )
+
+
+@pytest.mark.parametrize(
+    "flow_in", [0, lambda t: 0 * t, [(0, 0), (0.5, 0), (2, 0), (3, 0)]]
+)
+def test_mass_flow_rate_tank_without_discretization(flow_in):
+    """With discretize=None the masses are the integrals of the sampled flow
+    rates at their own time steps, also when other flow rates are constants or
+    callables."""
+    # Arrange
+    time = np.array([0, 0.5, 2, 3])
+    liquid_out = np.array([5, 4, 3, 1])
+
+    # Act
+    tank = _sampled_flow_rate_tank(
+        liquid_mass_flow_rate_in=flow_in,
+        gas_mass_flow_rate_in=flow_in,
+        liquid_mass_flow_rate_out=np.column_stack((time, liquid_out)),
+        gas_mass_flow_rate_out=0.1,
+    )
+
+    # Assert
+    drained = spi.cumulative_trapezoid(liquid_out, time, initial=0)
+    npt.assert_allclose(tank.liquid_mass.x_array, time)
+    npt.assert_allclose(tank.liquid_mass.y_array, 20 - drained)
+    npt.assert_allclose(tank.gas_mass.y_array, 0.5 - 0.1 * time)
+    npt.assert_allclose(tank.net_mass_flow_rate.y_array, -liquid_out - 0.1)
+    volume = tank.geometry.volume
+    for t in time:
+        npt.assert_allclose(
+            volume(tank.liquid_height(t)), tank.liquid_mass(t) / 1141, rtol=1e-3
+        )
+
+
+def test_mass_flow_rate_tank_without_discretization_needs_sampled_data():
+    """discretize=None has no time steps to use if no flow rate is sampled."""
+    with pytest.raises(ValueError, match="'Sampled Tank' needs at least one"):
+        _sampled_flow_rate_tank(liquid_mass_flow_rate_out=5)
