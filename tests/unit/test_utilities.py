@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import threading
@@ -7,7 +8,15 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Flight, Function, Rocket, TrapezoidalFins, utilities
+from rocketpy import (
+    Barometer,
+    Flight,
+    Function,
+    Rocket,
+    TrapezoidalFins,
+    utilities,
+)
+from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
 
 
 @pytest.mark.parametrize(
@@ -157,8 +166,8 @@ def test_by_mass_keeps_the_rocket_of_the_flight(
     assert result(30) == pytest.approx(flight_value(fly(30)), rel=1e-6)
 
 
-def _fly_to_apogee(rocket, environment):
-    """Fly a rocket with the settings that the by-mass tests share."""
+def _fly_to_apogee(rocket, environment, **settings):
+    """Fly a rocket with the launch conditions that the by-mass tests share."""
     return Flight(
         rocket=rocket,
         environment=environment,
@@ -166,6 +175,7 @@ def _fly_to_apogee(rocket, environment):
         inclination=85,
         heading=0,
         terminate_on_apogee=True,
+        **settings,
     )
 
 
@@ -213,11 +223,11 @@ def test_apogee_by_mass_with_cm_eccentricity(
         assert list(calisto.surfaces_cp_to_cdm[surface]) == list(position)
 
 
-def test_apogee_by_mass_with_controller_holding_air_brakes(
+def test_apogee_by_mass_with_controller_holding_rocket_parts(
     calisto_robust, example_plain_env
 ):
-    """A controller that reaches the air brakes through a closure moves the air
-    brakes of the simulated rocket.
+    """A controller that reaches a sensor and the air brakes through a closure
+    reads and moves those of the simulated rocket.
 
     Parameters
     ----------
@@ -229,8 +239,12 @@ def test_apogee_by_mass_with_controller_holding_air_brakes(
 
     def controller(time, sampling_rate, state, history, observed, brakes):
         # pylint: disable=unused-argument
-        air_brakes.deployment_level = 1 if time > 4 else 0
+        above_1500_m = time > 4 and barometer.measurement < pressure_at_1500_m
+        air_brakes.deployment_level = 1 if above_1500_m else 0
 
+    pressure_at_1500_m = example_plain_env.pressure(1500)
+    barometer = Barometer(sampling_rate=50)
+    calisto_robust.add_sensor(barometer, position=0)
     air_brakes = calisto_robust.add_air_brakes(
         drag_coefficient_curve=lambda deployment, mach: 1.5 * deployment,
         controller_function=controller,
@@ -302,6 +316,88 @@ def test_by_mass_restores_the_mass_after_a_failed_simulation(
             utilities.apogee_by_mass(flight, 10, 30, points=2, plot=False)
 
     assert (rocket.mass, rocket.total_mass(0), rocket.dry_mass) == before
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"time_overshoot": False},
+        {"ode_solver": "RK45", "rtol": 1e-5, "atol": 1e-2, "max_time_step": 0.1},
+        {"equations_of_motion": "solid_propulsion"},
+        {"simulation_mode": "3 DOF"},
+        {"initial_solution": [4, 0, 0, 500, 0, 0, 150, 1, 0, 0, 0, 0, 0, 0]},
+    ],
+    ids=", ".join,
+)
+def test_by_mass_keeps_the_settings_of_the_flight(
+    settings, calisto_air_brakes_clamp_on, example_plain_env
+):
+    """At the mass of the flight's rocket, both utilities return the values of
+    the flight, also when it does not use the default settings.
+
+    Parameters
+    ----------
+    settings : dict
+        Arguments of the Flight that differ from the default.
+    calisto_air_brakes_clamp_on : rocketpy.Rocket
+        Rocket with controlled air brakes. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    flight = _fly_to_apogee(calisto_air_brakes_clamp_on, example_plain_env, **settings)
+    mass = flight.rocket.mass
+
+    speed = utilities.liftoff_speed_by_mass(
+        flight, min_mass=mass, max_mass=mass + 1, points=2, plot=False
+    )
+    apogee = _apogee_at_own_mass(flight)
+
+    assert speed(mass) == pytest.approx(flight.out_of_rail_velocity, rel=1e-6)
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-6)
+
+
+def test_apogee_by_mass_after_the_max_time_of_the_flight(
+    calisto_robust, example_plain_env
+):
+    """A mass that reaches apogee after the max_time of the flight still gets
+    its apogee.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    # Apogee is at 25.2 s for this rocket and at 25.6 s for one of 10 kg
+    flight = _fly_to_apogee(
+        calisto_robust, example_plain_env, max_time=25.3, max_time_step=0.1
+    )
+    mass = flight.rocket.mass
+
+    result = utilities.apogee_by_mass(flight, 10, mass, points=2, plot=False)
+
+    assert result(10) > result(mass) > 3000
+
+
+def test_apogee_by_mass_of_a_loaded_flight(calisto_robust, example_plain_env):
+    """A flight loaded without simulating it again lacks some settings, so the
+    defaults apply.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+    data = json.dumps(flight, cls=RocketPyEncoder)
+    loaded_flight = json.loads(data, cls=RocketPyDecoder, resimulate=False)
+
+    apogee = _apogee_at_own_mass(loaded_flight)
+
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-5)
 
 
 def test_fin_flutter_analysis(flight_calisto_custom_wind):
