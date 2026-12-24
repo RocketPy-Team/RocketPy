@@ -133,7 +133,7 @@ and longitude points within North America.
 We will use **SpacePort America** for this, represented by coordinates
 32.988528, -106.975056 (32°59'18.7"N 106°58'30.2"W).
 
-.. jupyter-execute::
+.. code-block:: python
 
     now = datetime.now()
     now_plus_twelve = now + timedelta(hours=12)
