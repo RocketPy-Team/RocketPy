@@ -164,3 +164,47 @@ def test_plot_comparison_draws_horizontal_box_plots_without_deprecated_arguments
 
     assert _box_plot_x_range(plt.gcf().axes[0]) == (100, 600)
     mock_show.assert_called_once()
+
+
+CONVERGENCE = {"apogee": list(np.linspace(3000, 3100, 50))}
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_plots_one_point_per_sample_size(mock_show):  # pylint: disable=unused-argument
+    """The statistic is drawn at n_points sample sizes, ending at the total
+    number of results."""
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    assert monte_carlo.plots.convergence("apogee", n_points=10, random_state=1) is None
+
+    line = plt.gca().get_lines()[0]
+    assert len(line.get_xdata()) == 10
+    assert line.get_xdata()[-1] == 50
+    assert line.get_ydata()[-1] == pytest.approx(np.mean(CONVERGENCE["apogee"]))
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_caps_the_points_at_the_number_of_results(mock_show):  # pylint: disable=unused-argument
+    """Asking for more points than results gives one point per sample size
+    from 2 to the number of results."""
+    monte_carlo = MockMonteCarlo({"apogee": [1.0, 2.0, 3.0, 4.0]})
+
+    monte_carlo.plots.convergence("apogee", n_points=20, random_state=1)
+
+    assert list(plt.gca().get_lines()[0].get_xdata()) == [2, 3, 4]
+
+
+def test_convergence_rejects_an_unknown_attribute():
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    with pytest.raises(ValueError, match="not found in results"):
+        monte_carlo.plots.convergence("max_mach")
+
+
+def test_convergence_saves_to_a_file(tmp_path):
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+    filename = tmp_path / "convergence.png"
+
+    monte_carlo.plots.convergence("apogee", random_state=1, filename=str(filename))
+
+    assert filename.exists()

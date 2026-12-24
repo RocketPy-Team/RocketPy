@@ -40,8 +40,6 @@ from rocketpy.tools import (
     import_optional_dependency,
 )
 
-# TODO: Create evolution plots to analyze convergence
-
 
 # simulate() writes one JSON object per line and reads that same shape back, so
 # this is the only format it can both resume from and overwrite safely.
