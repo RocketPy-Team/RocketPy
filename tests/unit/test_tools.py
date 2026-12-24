@@ -381,8 +381,8 @@ def test_seed_sequence_to_int_keeps_the_full_width():
 def test_geopotential_conversions_match_standard_atmosphere(
     geopotential_height, geometric_height
 ):
-    """The default Earth radius reproduces the layer heights tabulated in the
-    U.S. Standard Atmosphere, 1976."""
+    """With the default Earth radius, the layer heights of the U.S. Standard
+    Atmosphere, 1976 are matched within 1 m up to 32 km."""
     geopotential = geopotential_height * 9.80665
 
     from_height = geopotential_height_to_geometric_height(geopotential_height)
