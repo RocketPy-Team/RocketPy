@@ -103,16 +103,36 @@ def test_the_reseed_covers_every_collection_create_object_uses(stochastic_calist
     """
     rocket = stochastic_calisto
     tree = ast.parse(inspect.getsource(type(rocket).create_object).lstrip())
+
+    def _iterated_collection(node):
+        # ``enumerate(self.air_brakes)`` iterates the collection just as
+        # surely as ``self.air_brakes`` does; unwrap it or the scan reports
+        # the collection as never sampled.
+        target = node.iter
+        if (
+            isinstance(target, ast.Call)
+            and isinstance(target.func, ast.Name)
+            and target.func.id == "enumerate"
+            and len(target.args) == 1
+        ):
+            target = target.args[0]
+        if (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+            and not target.attr.startswith("_")
+        ):
+            return target.attr
+        return None
+
     iterated = {
-        node.iter.attr
+        collection
         for node in ast.walk(tree)
         # Comprehensions too. This scan exists to catch a collection added
         # later, and one written as a comprehension would slip past a For walk.
         if isinstance(node, (ast.For, ast.comprehension))
-        and isinstance(node.iter, ast.Attribute)
-        and isinstance(node.iter.value, ast.Name)
-        and node.iter.value.id == "self"
-        and not node.iter.attr.startswith("_")
+        for collection in [_iterated_collection(node)]
+        if collection is not None
     }
     declared = set(type(rocket)._stochastic_collections())
 
@@ -225,8 +245,8 @@ def test_two_air_brakes_with_one_spec_stay_independent(
     """The air brakes are a plain list, so they take a different route through
     the reseed than the positioned collections do.
 
-    About the streams only. Both are added with one controller because the
-    rocket keeps a single one, which is a separate problem recorded in #1172.
+    About the streams only; both brakes share one controller here, which is
+    fine now that each brake keeps the controller it was added with.
     """
     for _ in range(2):
         stochastic_calisto.add_air_brakes(

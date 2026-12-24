@@ -1,3 +1,4 @@
+import copy
 from numbers import Real
 
 import numpy as np
@@ -7,6 +8,7 @@ from rocketpy.rocket.aero_surface import FreeFormFins
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic import (
+    StochasticAirBrakes,
     StochasticFreeFormFins,
     StochasticParachute,
     StochasticRocket,
@@ -280,3 +282,46 @@ def test_an_eccentricity_half_that_was_left_out_is_still_drawn(calisto):
 
     assert "cp_eccentricity_y" in stochastic.last_rnd_dict
     assert stochastic.last_rnd_dict["cp_eccentricity_y"] == rocket.cp_eccentricity_y
+
+
+def test_each_air_brake_keeps_its_own_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """Two air brakes added with two controllers flew the second controller
+    twice: the rocket kept a single ``air_brake_controller``, overwritten by
+    every ``add_air_brakes`` call, and ``create_object`` built every
+    controller from it. The first brake silently flew the wrong control
+    law, sampling rate and initial observed variables.
+    """
+    first_controller = calisto_air_brakes_clamp_on._controllers[0]
+    second_controller = copy.copy(first_controller)
+    second_controller.sampling_rate = 100
+
+    def second_function(
+        time, sampling_rate, state, state_history, observed, interactive
+    ):
+        return None
+
+    second_controller.base_controller_function = second_function
+
+    for controller in (first_controller, second_controller):
+        stochastic_calisto.add_air_brakes(
+            StochasticAirBrakes(
+                air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+                deployment_level=(0.5, 0.1),
+            ),
+            controller,
+        )
+
+    stochastic_calisto._set_stochastic(42)
+    rocket = stochastic_calisto.create_object()
+
+    assert len(rocket.air_brakes) == 2
+    assert [c.sampling_rate for c in rocket._controllers] == [10, 100]
+    assert rocket._controllers[0].base_controller_function is (
+        first_controller.base_controller_function
+    )
+    assert rocket._controllers[1].base_controller_function is second_function
+    # Each controller drives its own brake, in add order.
+    assert rocket._controllers[0].interactive_objects is rocket.air_brakes[0]
+    assert rocket._controllers[1].interactive_objects is rocket.air_brakes[1]
