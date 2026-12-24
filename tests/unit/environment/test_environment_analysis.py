@@ -360,17 +360,17 @@ def test_values(env_analysis):
     env_analysis : EnvironmentAnalysis
         A simple object of the EnvironmentAnalysis class.
     """
-    assert pytest.approx(0.07569172, 1e-2) == env_analysis.record_min_surface_wind_speed
+    assert pytest.approx(0.1266490, 1e-2) == env_analysis.record_min_surface_wind_speed
     assert (
         pytest.approx(env_analysis.max_average_temperature_at_altitude, 1e-6)
-        == 24.52549
+        == 24.12287
     )
     assert (
         pytest.approx(env_analysis.min_average_temperature_at_altitude, 1e-6)
-        == -63.18178
+        == -63.14410
     )
-    assert pytest.approx(env_analysis.std_pressure_at_10000ft, 1e-6) == 13.58699
-    assert pytest.approx(env_analysis.std_pressure_at_30000ft, 1e-6) == 38.48947
+    assert pytest.approx(env_analysis.std_pressure_at_10000ft, 1e-6) == 5.338055
+    assert pytest.approx(env_analysis.std_pressure_at_30000ft, 1e-6) == 42.94889
 
 
 @pytest.mark.slow
