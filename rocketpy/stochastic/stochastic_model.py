@@ -752,45 +752,6 @@ class StochasticModel:
             )
         return sampler
 
-    def _validate_airfoil(self, airfoil):
-        """
-        Validate airfoil input.
-
-        Parameters
-        ----------
-        airfoil : list[tuple]
-            List of tuples with two items.
-
-        Raises
-        ------
-        StochasticTypeError, StochasticValueError
-            If the input is not in a valid format.
-        """
-        # TODO: The _validate_airfoil should be defined in a child class.
-        if airfoil is not None:
-            if not (
-                isinstance(airfoil, list)
-                and all(isinstance(member, tuple) for member in airfoil)
-            ):
-                raise StochasticTypeError("`airfoil` must be a list of tuples")
-            for member in airfoil:
-                if not len(member) == 2:
-                    raise StochasticValueError("`airfoil` tuples must have length 2")
-                if not isinstance(member[1], str):
-                    raise StochasticTypeError(
-                        "`airfoil` tuples must have a string as the second item"
-                    )
-                if isinstance(member[0], list):
-                    if len(np.shape(member[0])) != 2 and np.shape(member[0])[1] != 2:
-                        raise StochasticValueError(
-                            "`airfoil` tuples must have shape (n,2)"
-                        )
-                elif not isinstance(member[0], str) and not callable(member[0]):
-                    raise StochasticTypeError(
-                        "`airfoil` tuples must have a string or Function as "
-                        "the first item"
-                    )
-
     def dict_generator(self):
         """
         Generate a dictionary with randomly generated input arguments.

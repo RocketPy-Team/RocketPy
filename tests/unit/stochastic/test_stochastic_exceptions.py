@@ -33,6 +33,12 @@ def _free_form_fins(fins, shape_points):
     return StochasticFreeFormFins(free_form_fins=fins, shape_points=shape_points)
 
 
+def _fin_model():
+    # _validate_airfoil only lives on the fin models and uses no instance
+    # state, so skip the fin construction and call it on a bare instance.
+    return object.__new__(StochasticFreeFormFins)
+
+
 @pytest.mark.parametrize("error", [StochasticTypeError, StochasticValueError])
 def test_stochastic_errors_keep_their_old_and_new_bases(error):
     assert issubclass(error, RocketPyError)
@@ -77,12 +83,12 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="custom_sampler",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil([("naca", "x", "y")]),
+            lambda: _fin_model()._validate_airfoil([("naca", "x", "y")]),
             StochasticValueError,
             id="airfoil_tuple_length",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil("naca"),
+            lambda: _fin_model()._validate_airfoil("naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
         ),

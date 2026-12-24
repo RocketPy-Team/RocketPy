@@ -21,6 +21,53 @@ from .custom_sampler import CustomSampler
 from .stochastic_model import StochasticModel
 
 
+class _StochasticFinsMixin:
+    """Airfoil validation shared by the stochastic fin models.
+
+    Only the fin models accept an ``airfoil`` input, so the validation
+    lives here instead of on ``StochasticModel``, where every stochastic
+    model would expose it.
+    """
+
+    def _validate_airfoil(self, airfoil):
+        """
+        Validate airfoil input.
+
+        Parameters
+        ----------
+        airfoil : list[tuple]
+            List of tuples with two items.
+
+        Raises
+        ------
+        StochasticTypeError, StochasticValueError
+            If the input is not in a valid format.
+        """
+        if airfoil is not None:
+            if not (
+                isinstance(airfoil, list)
+                and all(isinstance(member, tuple) for member in airfoil)
+            ):
+                raise StochasticTypeError("`airfoil` must be a list of tuples")
+            for member in airfoil:
+                if not len(member) == 2:
+                    raise StochasticValueError("`airfoil` tuples must have length 2")
+                if not isinstance(member[1], str):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string as the second item"
+                    )
+                if isinstance(member[0], list):
+                    if len(np.shape(member[0])) != 2 and np.shape(member[0])[1] != 2:
+                        raise StochasticValueError(
+                            "`airfoil` tuples must have shape (n,2)"
+                        )
+                elif not isinstance(member[0], str) and not callable(member[0]):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string or Function as "
+                        "the first item"
+                    )
+
+
 class StochasticNoseCone(StochasticModel):
     """The ``StochasticNoseCone`` class inherits from the StochasticModel. This
     class is used to store a ``NoseCone`` object along with the uncertainty
@@ -119,7 +166,7 @@ class StochasticNoseCone(StochasticModel):
         return NoseCone(**generated_dict)
 
 
-class StochasticTrapezoidalFins(StochasticModel):
+class StochasticTrapezoidalFins(_StochasticFinsMixin, StochasticModel):
     """A Stochastic Trapezoidal Fins class that inherits from StochasticModel.
 
     See Also
@@ -224,7 +271,7 @@ class StochasticTrapezoidalFins(StochasticModel):
         return TrapezoidalFins(**generated_dict)
 
 
-class StochasticEllipticalFins(StochasticModel):
+class StochasticEllipticalFins(_StochasticFinsMixin, StochasticModel):
     """A Stochastic Elliptical Fins class that inherits from StochasticModel.
 
     See Also
@@ -311,7 +358,7 @@ class StochasticEllipticalFins(StochasticModel):
         return EllipticalFins(**generated_dict)
 
 
-class StochasticFreeFormFins(StochasticModel):
+class StochasticFreeFormFins(_StochasticFinsMixin, StochasticModel):
     """A Stochastic Free Form Fins class that inherits from StochasticModel.
 
     See Also
