@@ -507,6 +507,25 @@ def test_integral_function_at_dataset_points():
     assert np.allclose(partial.source, [(0.5, 0), (1, 0.75), (3, 4.75)])
 
 
+def test_integral_function_at_dataset_points_is_linear_between_them():
+    """The integral must not oscillate between unevenly spaced points."""
+    func = Function([(0, 0), (1, 0), (1.01, 5), (3, 5)], interpolation="linear")
+
+    integral = func.integral_function(datapoints=None)
+
+    assert np.isclose(integral(0.5), 0)
+    assert np.isclose(integral(2), 0.025 + 0.99 * 5)
+
+
+def test_integral_function_at_dataset_points_with_a_step():
+    """A repeated point is a step, and the integral has one value there."""
+    func = Function([(0, 0), (1, 0), (1, 3), (3, 3)], interpolation="linear")
+
+    integral = func.integral_function(datapoints=None)
+
+    assert np.allclose(integral.source, [(0, 0), (1, 0), (3, 6)])
+
+
 def test_identity_function():
     """Tests the identity_function method of the Function class.
     Both with respect to return instances and expected behaviour.
