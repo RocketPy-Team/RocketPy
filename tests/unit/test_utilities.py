@@ -6,7 +6,8 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, TrapezoidalFins, utilities
+from rocketpy import Function, TrapezoidalFin, TrapezoidalFins, utilities
+from rocketpy.rocket.components import Components
 
 
 @pytest.mark.parametrize(
@@ -155,11 +156,7 @@ def test_fin_flutter_analysis_matches_martin(
         rocket_radius=0.05,
         sweep_length=sweep * inch,
     )
-    flight = SimpleNamespace(
-        rocket=SimpleNamespace(fins=[fins]),
-        pressure=Function([(0, pressure * psi), (1, pressure * psi)]),
-        mach_number=Function([(0, 0.8), (1, 0.8)]),
-    )
+    flight = _constant_flight([fins], pressure * psi, 0.8)
 
     flutter_mach, safety_factor = utilities.fin_flutter_analysis(
         fin_thickness=thickness * inch,
@@ -171,6 +168,80 @@ def test_fin_flutter_analysis_matches_martin(
 
     assert flutter_mach(0) == pytest.approx(expected, rel=1e-9)
     assert safety_factor(0) == pytest.approx(expected / 0.8, rel=1e-9)
+
+
+def _constant_flight(fins, pressure, mach_number):
+    """Minimal stand-in for a Flight with constant pressure and Mach number,
+    whose rocket has the given fins added in order."""
+    surfaces = Components()
+    for fin in fins:
+        surfaces.add(fin, 0)
+    return SimpleNamespace(
+        rocket=SimpleNamespace(aerodynamic_surfaces=surfaces),
+        pressure=Function([(0, pressure), (1, pressure)]),
+        mach_number=Function([(0, mach_number), (1, mach_number)]),
+    )
+
+
+def _individual_fins(root_chord, tip_chord, span):
+    return [
+        TrapezoidalFin(
+            angular_position=angle,
+            root_chord=root_chord,
+            tip_chord=tip_chord,
+            span=span,
+            rocket_radius=0.05,
+        )
+        for angle in (0, 90, 180, 270)
+    ]
+
+
+def test_fin_flutter_analysis_with_individual_fins():
+    """A rocket with only individual TrapezoidalFin objects must be analyzed,
+    giving the same result as a fin set with the same geometry."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.1, rocket_radius=0.05
+    )
+    results = []
+    for fins in ([fin_set], _individual_fins(0.15, 0.06, 0.1)):
+        flutter_mach, _ = utilities.fin_flutter_analysis(
+            fin_thickness=0.003,
+            shear_modulus=2.6e9,
+            flight=_constant_flight(fins, 50000, 0.8),
+            see_prints=False,
+            see_graphs=False,
+        )
+        results.append(flutter_mach(0))
+
+    assert results[1] == pytest.approx(results[0], rel=1e-12)
+
+
+def test_fin_flutter_analysis_warns_about_different_fin_geometries():
+    """A fin set and individual fins with another geometry must not be
+    silently reduced to one of them: a warning is issued and the last fins
+    added are used."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.1, tip_chord=0.05, span=0.08, rocket_radius=0.05
+    )
+    individual_fins = _individual_fins(0.15, 0.06, 0.1)
+
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        flutter_mach, _ = utilities.fin_flutter_analysis(
+            fin_thickness=0.003,
+            shear_modulus=2.6e9,
+            flight=_constant_flight([fin_set, *individual_fins], 50000, 0.8),
+            see_prints=False,
+            see_graphs=False,
+        )
+    expected_mach, _ = utilities.fin_flutter_analysis(
+        fin_thickness=0.003,
+        shear_modulus=2.6e9,
+        flight=_constant_flight(individual_fins, 50000, 0.8),
+        see_prints=False,
+        see_graphs=False,
+    )
+
+    assert flutter_mach(0) == pytest.approx(expected_mach(0), rel=1e-12)
 
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):

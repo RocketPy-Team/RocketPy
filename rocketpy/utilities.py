@@ -17,7 +17,7 @@ from ._encoders import RocketPyDecoder, RocketPyEncoder
 from .environment.environment import Environment
 from .mathutils.function import Function
 from .plots.plot_helpers import show_or_save_plot
-from .rocket.aero_surface import TrapezoidalFins
+from .rocket.aero_surface import TrapezoidalFin, TrapezoidalFins
 
 if TYPE_CHECKING:  # pragma: no cover
     from .simulation.flight import Flight
@@ -312,8 +312,10 @@ def fin_flutter_analysis(
     method, so it is not conservative.
     These results are only estimates of a real problem and may not be useful for
     fins made from non-isotropic materials.
-    Currently, this function works if only a single set of fins is added,
-    otherwise it will use the last set of fins added to the rocket.
+    Both fin sets (``TrapezoidalFins``) and individual fins
+    (``TrapezoidalFin``) are considered. Currently, this function analyzes a
+    single fin geometry: if fins with different geometries are added, the
+    last one added to the rocket is used and a warning is issued.
 
     Parameters
     ----------
@@ -342,26 +344,32 @@ def fin_flutter_analysis(
         The Safety Factor for the fin flutter as a function of time, defined as
         the flutter Mach Number divided by the freestream Mach Number.
     """
-    found_fin = False
-    surface_area = None
-    aspect_ratio = None
-    lambda_ = None
+    # Collect the geometry of every trapezoidal fin set and individual fin,
+    # keeping the order in which they were added to the rocket
+    fin_geometries = []
+    for aero_surface in flight.rocket.aerodynamic_surfaces.get_by_type(
+        (TrapezoidalFins, TrapezoidalFin)
+    ):
+        geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
+        if geometry in fin_geometries:
+            fin_geometries.remove(geometry)
+        fin_geometries.append(geometry)
 
-    # First, we need identify if there is at least one fin set in the rocket
-    for aero_surface in flight.rocket.fins:
-        if isinstance(aero_surface, TrapezoidalFins):
-            root_chord = aero_surface.root_chord
-            surface_area = (aero_surface.tip_chord + root_chord) * aero_surface.span / 2
-            aspect_ratio = aero_surface.span * aero_surface.span / surface_area
-            lambda_ = aero_surface.tip_chord / root_chord
-            if not found_fin:
-                found_fin = True
-            else:
-                warnings.warn("More than one fin set found. The last one will be used.")
-    if not found_fin:  # pragma: no cover
+    if not fin_geometries:  # pragma: no cover
         raise AttributeError(
-            "There is no TrapezoidalFins in the rocket, can't run Flutter Analysis."
+            "There is no TrapezoidalFins or TrapezoidalFin in the rocket, can't "
+            "run Flutter Analysis."
         )
+    if len(fin_geometries) > 1:
+        warnings.warn(
+            "More than one fin geometry found. Only the last one added will be "
+            "used in the flutter analysis."
+        )
+
+    root_chord, tip_chord, span = fin_geometries[-1]
+    surface_area = (tip_chord + root_chord) * span / 2
+    aspect_ratio = span * span / surface_area
+    lambda_ = tip_chord / root_chord
 
     # Calculate variables
     flutter_mach = _flutter_mach_number(
