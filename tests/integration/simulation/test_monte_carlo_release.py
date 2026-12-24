@@ -340,12 +340,7 @@ def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):
 def test_convergence_with_a_batch_size_of_one_waits_for_a_second_result(
     release_study,
 ):
-    """A fresh study with ``batch_size=1`` must not bootstrap a lone result.
-
-    The first batch leaves a single row, and ``scipy.stats.bootstrap`` needs at
-    least two, so the study has to keep running instead of raising on its very
-    first batch.
-    """
+    """A fresh ``batch_size=1`` study must not bootstrap a lone result."""
     history = release_study.simulate_convergence(
         target_attribute="max_speed",
         tolerance=1e-12,

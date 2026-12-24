@@ -750,13 +750,7 @@ def test_simulate_convergence_accepts_the_smallest_budget():
 
 
 def test_simulate_convergence_waits_for_the_minimum_number_of_results():
-    """A loose tolerance must not accept the width of a lucky pair of results.
-
-    The first width is computed at two results, and a bootstrap interval on two
-    draws is roughly the gap between them, so two flights that happen to land
-    close together would look converged. The tolerance is only accepted once the
-    study holds ``min_simulations`` results.
-    """
+    """A loose tolerance must wait for ``min_simulations`` results."""
     mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)  # always inside tolerance
 
     history = mc.simulate_convergence(
