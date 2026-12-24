@@ -491,12 +491,18 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                 self.preferred_timezone,
                 calendar="gregorian",
             )
+            empty_hour_note = ""
+            if self.start_hour >= self.end_hour:
+                empty_hour_note = (
+                    f" The hour range [{self.start_hour}, {self.end_hour}) is empty."
+                )
             raise ValueError(
                 "The requested date range "
                 f"[{self.start_date}, {self.end_date}) and hour range "
-                f"[{self.start_hour}, {self.end_hour}) have no data in "
-                f"{data_file}, which covers "
-                f"{first_date_time} to {last_date_time}."
+                f"[{self.start_hour}, {self.end_hour}) have no data in {data_file}."
+                f"{empty_hour_note} A time matches only when both its date and its "
+                "hour are in range, and the file's time steps may have gaps. Its "
+                f"first and last times are {first_date_time} and {last_date_time}."
             )
 
         return time_entries

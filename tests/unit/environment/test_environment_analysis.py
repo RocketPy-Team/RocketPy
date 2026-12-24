@@ -203,7 +203,8 @@ def test_no_time_in_requested_range_raises_value_error(
     tmp_path, start_date, end_date, start_hour, end_hour, requested
 ):
     """A range outside the file, or an hour range with no hour in it, raises
-    a ValueError naming the requested range and the period of the file."""
+    a ValueError naming the requested range, the file, and its first and last
+    times."""
     # Arrange
     weather_file = _write_weather_file(tmp_path / "weather.nc")
 
@@ -224,10 +225,16 @@ def test_no_time_in_requested_range_raises_value_error(
     # Assert
     message = str(exc_info.value)
     assert requested in message
-    assert (
-        "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in message
-    )
     assert weather_file in message
+    assert (
+        "A time matches only when both its date and its hour are in range, and the "
+        "file's time steps may have gaps. Its first and last times are "
+        "2020-01-01 00:00:00+00:00 and 2020-01-01 06:00:00+00:00." in message
+    )
+    if start_hour >= end_hour:
+        assert "The hour range [6, 6) is empty." in message
+    else:
+        assert "is empty." not in message
 
 
 def test_unsorted_file_reports_earliest_and_latest_time(tmp_path):
@@ -251,8 +258,9 @@ def test_unsorted_file_reports_earliest_and_latest_time(tmp_path):
         )
 
     # Assert
-    assert "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in str(
-        exc_info.value
+    assert (
+        "Its first and last times are 2020-01-01 00:00:00+00:00 and "
+        "2020-01-01 06:00:00+00:00." in str(exc_info.value)
     )
 
 
@@ -315,7 +323,8 @@ def test_pressure_level_data_without_time_in_range_raises_value_error(
         "and hour range [6, 18)" in message
     )
     assert (
-        "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in message
+        "Its first and last times are 2020-01-01 00:00:00+00:00 and "
+        "2020-01-01 06:00:00+00:00." in message
     )
     assert pressure_file in message
     assert surface_file not in message
