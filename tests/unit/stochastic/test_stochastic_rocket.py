@@ -467,3 +467,21 @@ def test_rejected_air_brakes_add_keeps_the_controller(
 
     assert stochastic_calisto.air_brakes == [brakes]
     assert stochastic_calisto.air_brake_controller is controller
+
+
+@pytest.mark.parametrize("declared, expected", [(None, 0.02), ([0.03], 0.03)])
+def test_rail_button_height_reaches_the_created_rocket(calisto, declared, expected):
+    """The height used to be dropped, so sampled flights reported zero rail
+    button bending moments.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5, button_height=0.02)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(rail_buttons=buttons, button_height=declared),
+        lower_button_position=0.001,
+    )
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.button_height == expected
+    assert stochastic.last_rnd_dict["rail_buttons"][0]["button_height"] == expected
