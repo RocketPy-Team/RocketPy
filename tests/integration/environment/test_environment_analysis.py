@@ -6,6 +6,7 @@ import matplotlib as plt
 import pytest
 
 from rocketpy import Environment
+from rocketpy.units import convert_units
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -69,4 +70,18 @@ def test_exports(mock_show, env_analysis):  # pylint: disable=unused-argument
 @pytest.mark.slow
 @patch("matplotlib.pyplot.show")
 def test_create_environment_object(mock_show, env_analysis):  # pylint: disable=unused-argument
-    assert isinstance(env_analysis.create_environment_object(), Environment)
+    env = env_analysis.create_environment_object()
+
+    assert isinstance(env, Environment)
+    assert env.elevation > 0
+    for name, profile in (
+        ("temperature", env_analysis.average_temperature_profile),
+        ("wind_velocity_x", env_analysis.average_wind_velocity_x_profile),
+        ("wind_velocity_y", env_analysis.average_wind_velocity_y_profile),
+    ):
+        expected = (
+            convert_units(profile[0], "degC", "K")
+            if name == "temperature"
+            else profile[0]
+        )
+        assert getattr(env, name)(env.elevation) == pytest.approx(expected)
