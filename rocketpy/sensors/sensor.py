@@ -190,9 +190,9 @@ class Sensor(ABC):
 
     def _reset(self, simulated_rocket):
         """Reset the sensor data for a new simulation."""
-        self._random_walk_drift = (
-            Vector([0, 0, 0]) if isinstance(self._random_walk_drift, Vector) else 0
-        )
+        self._counter = 0
+        self._random_walk_drift = 0
+        self._placement_drifts = []
         self.measured_data = []
         if self._attached_rockets[simulated_rocket] > 1:
             self.measured_data = [
@@ -511,7 +511,7 @@ class InertialSensor(Sensor):
 
         self.orientation = orientation
         self.cross_axis_sensitivity = cross_axis_sensitivity
-        self._random_walk_drift = Vector([0, 0, 0])
+        self._placement_drifts = []
 
         # rotation matrix and normal vector
         if any(isinstance(row, (tuple, list)) for row in orientation):  # matrix
@@ -598,10 +598,15 @@ class InertialSensor(Sensor):
         random_walk_step = Vector(
             [self._rng.normal(0, self.random_walk_variance[i] ** 0.5) for i in range(3)]
         ) & (self.random_walk_density / self.sampling_rate**0.5)
-        self._random_walk_drift += random_walk_step
+        # The placement counter advances when the measurement is saved.
+        if self._counter == len(self._placement_drifts):
+            self._placement_drifts.append(Vector([0, 0, 0]))
+        self._placement_drifts[self._counter] += random_walk_step
 
         # add noise
-        value += white_noise + self._random_walk_drift + self.constant_bias
+        value += (
+            white_noise + self._placement_drifts[self._counter] + self.constant_bias
+        )
 
         return value
 
