@@ -383,8 +383,9 @@ class Tank(ABC):
         # Check for zero liquid volume
         bound_volume = self.liquid_volume < 1e-4 * self.geometry.total_volume
         if bound_volume.any():
-            # TODO: pending Function setter impl.
-            centroid.y_array[bound_volume] = self.geometry.bottom
+            source = centroid.source.copy()
+            source[bound_volume, 1] = self.geometry.bottom
+            centroid.set_source(source)
             centroid.set_interpolation()
             centroid.set_extrapolation()
 
@@ -411,8 +412,9 @@ class Tank(ABC):
         # Check for zero gas volume
         bound_volume = self.gas_volume < 1e-4 * self.geometry.total_volume
         if bound_volume.any():
-            # TODO: pending Function setter impl.
-            centroid.y_array[bound_volume] = self.liquid_height.y_array[bound_volume]
+            source = centroid.source.copy()
+            source[bound_volume, 1] = self.liquid_height.y_array[bound_volume]
+            centroid.set_source(source)
             centroid.set_interpolation()
             centroid.set_extrapolation()
 
@@ -439,8 +441,9 @@ class Tank(ABC):
             self.fluid_mass < 0.001 * self.geometry.total_volume * self._gas_density
         )
         if bound_mass.any():
-            # TODO: pending Function setter impl.
-            center_of_mass.y_array[bound_mass] = self.geometry.bottom
+            source = center_of_mass.source.copy()
+            source[bound_mass, 1] = self.geometry.bottom
+            center_of_mass.set_source(source)
             center_of_mass.set_interpolation()
             center_of_mass.set_extrapolation()
 

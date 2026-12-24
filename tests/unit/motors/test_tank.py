@@ -628,3 +628,31 @@ def test_tank_names_itself_when_the_error_is_too_large(tank_type, error):
     a value outside the domain of a Function."""
     with pytest.raises(ValueError, match="underfilled|overfilled"):
         _tank_with_error(tank_type, error)
+
+
+@pytest.mark.parametrize(
+    "attribute", ["liquid_center_of_mass", "gas_center_of_mass", "center_of_mass"]
+)
+def test_tank_center_of_mass_source_matches_clamped_values(attribute):
+    """The clamped centers of mass of a drained tank must be stored in the
+    Function source, not only in its evaluation, so that serialization and
+    Functions rebuilt from the source give the same values."""
+    tank = MassFlowRateBasedTank(
+        name="draining tank",
+        geometry=CylindricalTank(0.1, 1 / np.pi),
+        flux_time=(0, 10),
+        initial_liquid_mass=9,
+        initial_gas_mass=0.001,
+        liquid=Fluid("water", 1000),
+        gas=Fluid("air", 1),
+        liquid_mass_flow_rate_in=0,
+        liquid_mass_flow_rate_out=0.9,
+        gas_mass_flow_rate_in=0,
+        gas_mass_flow_rate_out=0,
+    )
+    center_of_mass = getattr(tank, attribute)
+
+    assert center_of_mass.source[-1, 1] == pytest.approx(center_of_mass(10))
+    npt.assert_allclose(
+        center_of_mass.source[:, 1], center_of_mass(center_of_mass.source[:, 0])
+    )
