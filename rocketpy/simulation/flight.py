@@ -664,7 +664,9 @@ class Flight:
         )
         self.flight_phases.add_phase(self.max_time)
 
-        # Simulate flight
+        # Simulate flight with fresh parachute pressure signals.
+        for parachute in self.parachutes:
+            parachute._reset_pressure_signals()
         self.__simulate(verbose)
 
         # Initialize prints and plots objects

@@ -85,6 +85,39 @@ def setup_rocket_with_given_static_margin(rocket, static_margin):
 # Tests
 
 
+@pytest.mark.filterwarnings(
+    "error::RuntimeWarning:rocketpy.mathutils._calc.polation_1d"
+)
+def test_repeated_flight_resets_parachute_pressure_signals(
+    calisto_robust, example_plain_env
+):
+    """Reusing a rocket must start fresh pressure traces and seeded noise (#1283)."""
+    for parachute in calisto_robust.parachutes:
+        parachute._set_noise_seed(42)
+
+    flight_kwargs = {
+        "rocket": calisto_robust,
+        "environment": example_plain_env,
+        "rail_length": 5.2,
+        "inclination": 85,
+        "heading": 0,
+    }
+    Flight(**flight_kwargs)
+    first_signals = [
+        (np.array(p.clean_pressure_signal), np.array(p.noise_signal))
+        for p in calisto_robust.parachutes
+    ]
+
+    Flight(**flight_kwargs)
+
+    for parachute, (clean, noise) in zip(calisto_robust.parachutes, first_signals):
+        second_clean = np.array(parachute.clean_pressure_signal)
+        assert len(second_clean) == len(clean)
+        assert np.all(np.diff(second_clean[:, 0]) > 0)
+        np.testing.assert_array_equal(parachute.noise_signal, noise)
+        np.testing.assert_allclose(second_clean, clean)
+
+
 def _make_impact_event_state():
     flight = object.__new__(Flight)
     flight.env = SimpleNamespace(elevation=0)
