@@ -195,3 +195,56 @@ def test_seedsequence_sensor_seed_is_json_serializable():
     assert decoded["seed"].state == seed.state
     restored = Accelerometer.from_dict(decoded)
     assert restored.to_dict()["seed"].state == seed.state
+
+
+def _barometer_walk(seed, sampling_rate=100, density=0.01):
+    return Barometer(
+        sampling_rate=sampling_rate,
+        noise_density=0,
+        random_walk_density=density,
+        seed=seed,
+    )
+
+
+def test_barometer_random_walk_accumulates():
+    """A single barometer sums each random walk step into its own drift (#1317)."""
+    sampling_rate = 100
+    density = 0.01
+    n = 16
+    sensor = _barometer_walk(42, sampling_rate, density)
+
+    samples = [sensor.apply_noise(0.0) for _ in range(n)]
+
+    # Each measurement draws one white-noise normal and one random-walk normal.
+    draws = np.random.default_rng(42).standard_normal((n, 2))[:, 1]
+    expected = np.cumsum(draws) * density / np.sqrt(sampling_rate)
+    np.testing.assert_allclose(samples, expected, atol=1e-15)
+
+
+@pytest.mark.parametrize("placements", [2, 3])
+def test_barometer_placements_have_independent_walks(placements):
+    """A barometer added more than once keeps one random walk per placement.
+
+    Flight measures every placement of the sensor at each sampling instant, in
+    the order the sensor was added. Without a drift per placement, the same
+    drift collects one step per placement and grows by sqrt(placements) (#1317).
+    """
+    sampling_rate = 100
+    density = 0.01
+    n = 8
+    sensor = _barometer_walk(42, sampling_rate, density)
+    rocket = object()
+    sensor._attached_rockets[rocket] = placements
+    rng = np.random.default_rng(42)
+
+    for _ in range(2):
+        sensor._reset(rocket)
+        for _ in range(n):
+            for _ in range(placements):
+                sample = sensor.apply_noise(0.0)
+                sensor._save_data((0.0, sample))
+        draws = rng.standard_normal((n, placements, 2))[:, :, 1]
+        expected = np.cumsum(draws, axis=0) * density / np.sqrt(sampling_rate)
+        for placement in range(placements):
+            got = [value for _, value in sensor.measured_data[placement]]
+            np.testing.assert_allclose(got, expected[:, placement], atol=1e-15)
