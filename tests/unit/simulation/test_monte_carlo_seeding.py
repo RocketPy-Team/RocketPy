@@ -45,7 +45,9 @@ def _seed_for(index):
 def _sampled_inputs(analysis):
     with open(analysis.input_file, "r", encoding="utf-8") as written:
         rows = [json.loads(line) for line in written if line.strip()]
-    return {row["index"]: _what_was_drawn(row) for row in rows}
+    inputs = {row["index"]: _what_was_drawn(row) for row in rows}
+    assert len(inputs) == len(rows), "duplicate simulation index"
+    return inputs
 
 
 def _a_run(tmp_path, stem, models, *, parallel=False, workers=None, seed=None, count=4):
@@ -198,32 +200,32 @@ def test_an_appended_run_carries_the_same_stream_on(models, tmp_path):
     assert _sampled_inputs(part) == _sampled_inputs(whole)
 
 
-@pytest.fixture(name="spawned_workers")
-def _spawned_workers():
-    """Start workers the way Windows does, wherever the test happens to run."""
-    was = multiprocess.get_start_method()
-    multiprocess.set_start_method("spawn", force=True)
+@pytest.fixture(name="worker_start_method", params=["spawn", "forkserver"])
+def _worker_start_method(request):
+    if request.param not in multiprocess.get_all_start_methods():
+        pytest.skip(f"{request.param} is unavailable on this platform")
+    previous = multiprocess.get_start_method()
+    multiprocess.set_start_method(request.param, force=True)
     yield
-    multiprocess.set_start_method(was, force=True)
+    multiprocess.set_start_method(previous, force=True)
 
 
-@pytest.mark.usefixtures("spawned_workers")
-@pytest.mark.skipif(os.cpu_count() < 4, reason="needs four workers to be four")
-@pytest.mark.slow
-def test_an_index_keeps_its_inputs_when_the_workers_are_spawned(models, tmp_path):
-    """The same guarantee on the start method Windows uses.
+@pytest.mark.usefixtures("worker_start_method")
+@pytest.mark.parametrize("workers", [2, pytest.param(4, marks=pytest.mark.slow)])
+def test_an_index_keeps_its_inputs_across_start_methods(models, tmp_path, workers):
+    """Workers that unpickle the models must reproduce every serial draw once."""
+    if (os.cpu_count() or 1) < workers:
+        pytest.skip(f"needs {workers} workers")
 
-    A spawned child rebuilds the models by unpickling rather than inheriting
-    them, so this is a different question from the one above and was worth
-    asking separately: the first version of these tests compared serialized
-    callables, which differ between processes for a value nothing varies.
-    """
     serial = _a_run(tmp_path, "serial", models, seed=42)
-    two = _a_run(tmp_path, "two", models, parallel=True, workers=2, seed=42)
-    four = _a_run(tmp_path, "four", models, parallel=True, workers=4, seed=42)
+    parallel = _a_run(
+        tmp_path, "parallel", models, parallel=True, workers=workers, seed=42
+    )
 
-    assert _sampled_inputs(serial) == _sampled_inputs(two)
-    assert _sampled_inputs(serial) == _sampled_inputs(four)
+    expected = _sampled_inputs(serial)
+    assert set(expected) == set(range(4))
+    assert _sampled_inputs(parallel) == expected
+    assert os.path.getsize(parallel.error_file) == 0
 
 
 class _ALockNobodyContends:
