@@ -186,6 +186,36 @@ class StochasticRocket(StochasticModel):
         """The names of every attribute holding nested stochastic objects."""
         return cls._POSITIONED_COLLECTIONS + cls._PLAIN_COLLECTIONS
 
+    def _validate_new_component(self, component):
+        """Reject a stochastic wrapper that is already on this rocket.
+
+        One wrapper belongs to one collection entry: stored twice, both
+        entries share one generator and one seed, so they sample identically
+        instead of independently, and a positioned wrapper keeps only its
+        second position. Two components need two wrappers; wrapping the
+        same deterministic object twice stays supported, since each call
+        builds a separate wrapper. A wrapper also belongs to one rocket:
+        sharing one between rockets is not enforced here, but the second
+        rocket's reseed would replace the generator the first samples from.
+
+        Raises
+        ------
+        StochasticValueError
+            If the wrapper is already stored on this rocket.
+        """
+        stored = []
+        for name in self._POSITIONED_COLLECTIONS:
+            stored.extend(entry.component for entry in getattr(self, name))
+        for name in self._PLAIN_COLLECTIONS:
+            stored.extend(getattr(self, name))
+        if any(component is other for other in stored):
+            raise StochasticValueError(
+                "This stochastic component is already added to the rocket. "
+                "One stochastic wrapper belongs to one component: create a "
+                "separate wrapper for the second component instead of "
+                "adding the same wrapper twice."
+            )
+
     def _set_stochastic(self, seed=None):
         """Set the stochastic attributes for Components, positions and
         inputs.
@@ -272,6 +302,7 @@ class StochasticRocket(StochasticModel):
                 motor = StochasticSolidMotor(solid_motor=motor)
             elif isinstance(motor, GenericMotor):
                 motor = StochasticGenericMotor(generic_motor=motor)
+        self._validate_new_component(motor)
         self.__components_map[motor] = position
         self.motors.add(motor, self._validate_position(motor, position))
 
@@ -302,6 +333,7 @@ class StochasticRocket(StochasticModel):
             # parameter after their own surface (`nosecone`, `tail`, ...), so
             # there is no one keyword that reaches all of them.
             surfaces = stochastic_type(surfaces)
+        self._validate_new_component(surfaces)
         self.__components_map[surfaces] = positions
         self.aerodynamic_surfaces.add(
             surfaces, self._validate_position(surfaces, positions)
@@ -412,6 +444,7 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(parachute, Parachute):
             parachute = StochasticParachute(parachute=parachute)
+        self._validate_new_component(parachute)
         self.parachutes.append(parachute)
 
     def set_rail_buttons(
@@ -434,6 +467,7 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(rail_buttons, RailButtons):
             rail_buttons = StochasticRailButtons(rail_buttons=rail_buttons)
+        self._validate_new_component(rail_buttons)
         self.__components_map[rail_buttons] = lower_button_position
         self.rail_buttons.add(
             rail_buttons, self._validate_position(rail_buttons, lower_button_position)
@@ -455,7 +489,7 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(air_brakes, AirBrakes):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
-
+        self._validate_new_component(air_brakes)
         self.air_brakes.append(air_brakes)
         self.air_brake_controller = controller
 

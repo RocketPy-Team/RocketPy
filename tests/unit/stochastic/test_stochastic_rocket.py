@@ -3,6 +3,7 @@ from numbers import Real
 import numpy as np
 import pytest
 
+from rocketpy.exceptions import StochasticValueError
 from rocketpy.rocket.aero_surface import FreeFormFins
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
@@ -280,3 +281,50 @@ def test_an_eccentricity_half_that_was_left_out_is_still_drawn(calisto):
 
     assert "cp_eccentricity_y" in stochastic.last_rnd_dict
     assert stochastic.last_rnd_dict["cp_eccentricity_y"] == rocket.cp_eccentricity_y
+
+
+def test_the_same_parachute_wrapper_cannot_be_added_twice(
+    stochastic_calisto, calisto_main_chute
+):
+    """Stored twice, both entries are one object: the second reseed
+    overwrites the first, so the two parachutes sample identically instead
+    of independently. See #1172."""
+    stochastic_calisto.parachutes = []
+    chute = StochasticParachute(parachute=calisto_main_chute, cd_s=0.1, lag=0.2)
+    stochastic_calisto.add_parachute(chute)
+
+    with pytest.raises(StochasticValueError, match="already added"):
+        stochastic_calisto.add_parachute(chute)
+
+    assert stochastic_calisto.parachutes == [chute]
+
+
+def test_the_same_surface_wrapper_cannot_be_added_at_two_positions(
+    calisto_robust, calisto_trapezoidal_fins
+):
+    """A positioned wrapper stored twice keeps only its second position,
+    and both entries are reset from it. See #1172."""
+    stochastic = StochasticRocket(rocket=calisto_robust, radius=0.0127 / 2)
+    fins = StochasticTrapezoidalFins(calisto_trapezoidal_fins)
+    stochastic.add_trapezoidal_fins(fins, position=-1.0)
+
+    with pytest.raises(StochasticValueError, match="already added"):
+        stochastic.add_trapezoidal_fins(fins, position=-0.5)
+
+    assert len(stochastic.aerodynamic_surfaces) == 1
+
+
+def test_two_wrappers_around_one_parachute_are_seeded_independently(
+    stochastic_calisto, calisto_main_chute
+):
+    """The supported way to fly two of one component: wrap it twice. Each
+    wrapper is a separate entry and takes its own seed. See #1172."""
+    stochastic_calisto.parachutes = []
+    first = StochasticParachute(parachute=calisto_main_chute, cd_s=0.1, lag=0.2)
+    second = StochasticParachute(parachute=calisto_main_chute, cd_s=0.1, lag=0.2)
+    stochastic_calisto.add_parachute(first)
+    stochastic_calisto.add_parachute(second)
+
+    stochastic_calisto._set_stochastic(99)
+
+    assert first._seed != second._seed
