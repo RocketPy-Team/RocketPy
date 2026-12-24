@@ -118,6 +118,45 @@ def test_repeated_flight_resets_parachute_pressure_signals(
         np.testing.assert_allclose(second_clean, clean)
 
 
+@pytest.mark.filterwarnings(
+    "error::RuntimeWarning:rocketpy.mathutils._calc.polation_1d"
+)
+def test_continued_flight_preserves_parachute_samples(
+    calisto_robust, example_plain_env
+):
+    """Resuming a flight preserves earlier observations and advances the noise stream."""
+    kwargs = dict(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+    )
+    chute = calisto_robust.parachutes[0]
+    chute._set_noise_seed(42)
+    first = Flight(**kwargs, max_time=1)
+    rng_state = chute._rng.bit_generator.state
+    reference = np.random.default_rng()
+    reference.bit_generator.state = rng_state
+    expected_noise = chute.noise_corr[0] * chute.noise_signal[-1][1] + chute.noise_corr[
+        1
+    ] * reference.normal(chute.noise_bias, chute.noise_deviation)
+    previous = np.array(chute.clean_pressure_signal)
+    noise = np.array(chute.noise_signal)
+    cutoff = first.t_final
+
+    Flight(**kwargs, initial_solution=first, max_time=2)
+
+    kept = previous[previous[:, 0] < cutoff]
+    samples = np.array(chute.clean_pressure_signal)
+    np.testing.assert_allclose(samples[: len(kept)], kept)
+    assert samples[-1, 0] > cutoff
+    assert np.all(np.diff(samples[:, 0]) > 0)
+    prior_noise = noise[noise[:, 0] < cutoff]
+    np.testing.assert_allclose(chute.noise_signal[: len(prior_noise)], prior_noise)
+    assert chute.noise_signal[len(prior_noise)][1] == pytest.approx(expected_noise)
+
+
 def _make_impact_event_state():
     flight = object.__new__(Flight)
     flight.env = SimpleNamespace(elevation=0)

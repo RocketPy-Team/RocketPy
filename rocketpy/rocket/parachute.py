@@ -305,10 +305,21 @@ class Parachute:
                 + beta * self._rng.normal(noise[0], noise[1])
             )
 
-    def _reset_pressure_signals(self):
+    def _reset_pressure_signals(self, resume_time=None):
         """Start a new pressure trace when a parachute is flown again."""
         if not self.clean_pressure_signal:
             # Keep the initial noise sample on the first flight.
+            return
+        if resume_time is not None:
+            # A continuation shares the previous leg's samples and noise generator.
+            self.clean_pressure_signal = [
+                sample
+                for sample in self.clean_pressure_signal
+                if sample[0] < resume_time
+            ]
+            self.noise_signal = [
+                sample for sample in self.noise_signal if sample[0] < resume_time
+            ] or self.noise_signal[:1]
             return
         if self._seed is not None:
             self._rng = np.random.default_rng(self._seed)
