@@ -4,9 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import matplotlib as plt
-from matplotlib import pyplot
+import netCDF4
 import numpy as np
 import pytest
+from matplotlib import pyplot
 
 from rocketpy import EnvironmentAnalysis, Function
 from rocketpy.plots.environment_analysis_plots import _EnvironmentAnalysisPlots
@@ -150,6 +151,117 @@ def _forecast_plot_with_imperial_heights():
     plots = object.__new__(_EnvironmentAnalysisPlots)
     plots.env_analysis = analysis
     return plots, wind_speed, heights_agl_ft
+
+
+def _write_weather_file(path):
+    """Writes a weather file with times at 2020-01-01 00:00 and 06:00 UTC."""
+    with netCDF4.Dataset(path, "w") as dataset:
+        dataset.createDimension("time", 2)
+        dataset.createDimension("level", 1)
+        dataset.createDimension("latitude", 3)
+        dataset.createDimension("longitude", 3)
+        time = dataset.createVariable("time", "f8", ("time",))
+        time.units = "hours since 2020-01-01 00:00:00"
+        time[:] = [0.0, 6.0]
+        dataset.createVariable("level", "f8", ("level",))[:] = [1000.0]
+        dataset.createVariable("latitude", "f8", ("latitude",))[:] = [
+            31.0,
+            33.0,
+            35.0,
+        ]
+        dataset.createVariable("longitude", "f8", ("longitude",))[:] = [
+            -109.0,
+            -107.0,
+            -105.0,
+        ]
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "start_date, end_date, start_hour, end_hour, requested",
+    [
+        (
+            datetime(2030, 6, 1),
+            datetime(2030, 6, 30),
+            6,
+            18,
+            "[2030-06-01 00:00:00+00:00, 2030-06-30 00:00:00+00:00) "
+            "and hour range [6, 18)",
+        ),
+        (
+            datetime(2020, 1, 1),
+            datetime(2020, 1, 2),
+            6,
+            6,
+            "[2020-01-01 00:00:00+00:00, 2020-01-02 00:00:00+00:00) "
+            "and hour range [6, 6)",
+        ),
+    ],
+)
+def test_no_time_in_requested_range_raises_value_error(
+    tmp_path, start_date, end_date, start_hour, end_hour, requested
+):
+    """A range outside the file, or an hour range with no hour in it, raises
+    a ValueError naming the requested range and the period of the file."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "weather.nc")
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        EnvironmentAnalysis(
+            start_date=start_date,
+            end_date=end_date,
+            start_hour=start_hour,
+            end_hour=end_hour,
+            latitude=32.990254,
+            longitude=-106.974998,
+            timezone="UTC",
+            surface_data_file=weather_file,
+            pressure_level_data_file=weather_file,
+        )
+
+    # Assert
+    message = str(exc_info.value)
+    assert requested in message
+    assert (
+        "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in message
+    )
+
+
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints")
+def test_pressure_level_data_without_time_in_range_raises_value_error(
+    _mock_prints, _mock_plots, tmp_path
+):
+    """The pressure level parser raises the same ValueError when no time of
+    the file is in the requested range."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "weather.nc")
+    analysis = EnvironmentAnalysis(
+        start_date=datetime(2030, 6, 1),
+        end_date=datetime(2030, 6, 30),
+        start_hour=6,
+        end_hour=18,
+        latitude=32.990254,
+        longitude=-106.974998,
+        timezone="UTC",
+        surface_data_file=weather_file,
+        pressure_level_data_file=weather_file,
+    )
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        _ = analysis.original_pressure_level_data
+
+    # Assert
+    message = str(exc_info.value)
+    assert (
+        "[2030-06-01 00:00:00+00:00, 2030-06-30 00:00:00+00:00) "
+        "and hour range [6, 18)" in message
+    )
+    assert (
+        "which covers 2020-01-01 00:00:00+00:00 to 2020-01-01 06:00:00+00:00" in message
+    )
 
 
 def test_wind_speed_profile_grid_handles_string_forecast_keys():
