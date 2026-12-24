@@ -251,7 +251,9 @@ class StochasticRocket(StochasticModel):
         Parameters
         ----------
         motor : StochasticMotor or Motor
-            The motor to be added to the stochastic rocket.
+            The motor to be added to the stochastic rocket. Only
+            ``SolidMotor`` and ``GenericMotor`` are supported directly; other
+            motor types must be wrapped in a ``GenericMotor`` first.
         position : tuple, list, int, float, optional
             The position of the motor.
         """
@@ -272,6 +274,13 @@ class StochasticRocket(StochasticModel):
                 motor = StochasticSolidMotor(solid_motor=motor)
             elif isinstance(motor, GenericMotor):
                 motor = StochasticGenericMotor(generic_motor=motor)
+            else:
+                raise StochasticTypeError(
+                    f"`motor` of type {type(motor).__name__} is not supported by "
+                    "StochasticRocket; the supported motor types are SolidMotor "
+                    "and GenericMotor. Wrap the motor in a GenericMotor as a "
+                    "workaround."
+                )
         self.__components_map[motor] = position
         self.motors.add(motor, self._validate_position(motor, position))
 

@@ -3,6 +3,7 @@ from numbers import Real
 import numpy as np
 import pytest
 
+from rocketpy.exceptions import StochasticTypeError
 from rocketpy.rocket.aero_surface import FreeFormFins
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
@@ -280,3 +281,23 @@ def test_an_eccentricity_half_that_was_left_out_is_still_drawn(calisto):
 
     assert "cp_eccentricity_y" in stochastic.last_rnd_dict
     assert stochastic.last_rnd_dict["cp_eccentricity_y"] == rocket.cp_eccentricity_y
+
+
+@pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
+def test_an_unsupported_motor_type_raises_a_typed_error(
+    request, calisto_robust, motor_fixture
+):
+    """A raw HybridMotor or LiquidMotor used to be stored as is and only fail
+    later in ``_create_get_position`` with an unrelated ``AttributeError`` on
+    ``.obj``. It must now raise a ``StochasticTypeError`` that names the class
+    and points at the supported types and the GenericMotor workaround."""
+    motor = request.getfixturevalue(motor_fixture)
+    stochastic = StochasticRocket(rocket=calisto_robust)
+
+    with pytest.raises(StochasticTypeError) as excinfo:
+        stochastic.add_motor(motor, position=-1.0)
+
+    message = str(excinfo.value)
+    assert type(motor).__name__ in message
+    assert "SolidMotor" in message
+    assert "GenericMotor" in message
