@@ -1,3 +1,4 @@
+import inspect
 import logging
 import urllib
 from pathlib import Path
@@ -497,10 +498,30 @@ class _MonteCarloPlots:
             raise ValueError(
                 f"confidence_level must be between 0 and 1, got {confidence_level}"
             )
-        if not isinstance(n_points, int) or n_points <= 0:
+        if not isinstance(n_points, (int, np.integer)) or n_points <= 0:
             raise ValueError(f"n_points must be a positive integer, got {n_points}")
+        if not isinstance(n_resamples, (int, np.integer)) or n_resamples <= 0:
+            raise ValueError(
+                f"n_resamples must be a positive integer, got {n_resamples}"
+            )
 
-        data = np.asarray(results[attribute], dtype=float)
+        try:
+            data = np.asarray(results[attribute], dtype=float)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"'{attribute}' must hold one number per simulation to plot "
+                "its convergence."
+            ) from error
+        if data.ndim != 1:
+            raise ValueError(
+                f"'{attribute}' must hold one number per simulation to plot "
+                f"its convergence, got values of shape {data.shape[1:]}."
+            )
+        if not np.all(np.isfinite(data)):
+            raise ValueError(
+                f"'{attribute}' has NaN, None or infinite values, so its "
+                "convergence cannot be plotted."
+            )
         if data.size < 2:
             raise ValueError(
                 f"At least 2 results are needed to plot the convergence of "
@@ -509,7 +530,12 @@ class _MonteCarloPlots:
 
         # The bootstrap needs at least two samples, so the smallest size is 2
         sample_sizes = np.unique(
-            np.linspace(2, data.size, min(n_points, data.size - 1)).round().astype(int)
+            np.linspace(data.size, 2, min(n_points, data.size - 1)).round().astype(int)
+        )
+        # scipy.stats.bootstrap passes ``axis`` to statistics that accept it,
+        # so do the same for the point estimate
+        statistic_kwargs = (
+            {"axis": 0} if "axis" in inspect.signature(statistic).parameters else {}
         )
         rng = np.random.default_rng(random_state)
         values, lows, highs = [], [], []
@@ -523,7 +549,7 @@ class _MonteCarloPlots:
                 random_state=rng,
                 method="percentile",
             ).confidence_interval
-            values.append(statistic(sample))
+            values.append(statistic(sample, **statistic_kwargs))
             lows.append(interval.low)
             highs.append(interval.high)
 
@@ -535,7 +561,7 @@ class _MonteCarloPlots:
             lows,
             highs,
             alpha=0.3,
-            label=f"{confidence_level:.0%} confidence interval",
+            label=f"{confidence_level * 100:g}% confidence interval",
         )
         ax.set_xlabel("Number of simulations")
         ax.set_ylabel(attribute)
