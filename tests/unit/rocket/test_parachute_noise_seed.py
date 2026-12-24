@@ -106,6 +106,17 @@ def test_set_noise_seed_redraws_the_initial_noise_sample():
     assert len(seeded.noise_signal) == 1
 
 
+def test_set_noise_seed_on_a_flown_parachute_drops_its_signals():
+    flown = _parachute(1)
+    flown.clean_pressure_signal.append([0.0, 101325.0])
+    flown.noise_signal.append([0.0, flown.noise_function()])
+
+    flown._set_noise_seed(5)
+
+    assert not flown.clean_pressure_signal
+    assert flown.noise_signal == _parachute(5).noise_signal
+
+
 def test_stochastic_parachute_threads_seed_into_created_object():
     template = _parachute(None, noise=(0, 8.3, 0.5))
     stochastic = StochasticParachute(template)

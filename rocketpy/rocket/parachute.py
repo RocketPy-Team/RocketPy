@@ -96,7 +96,8 @@ class Parachute:
         Tuple with the correlation between noise and time.
     Parachute.noise_signal : list of tuple
         List of (t, noise signal) corresponding to signal passed to
-        trigger function. Completed after running a simulation.
+        trigger function. Completed after running a simulation. This and the
+        other signals hold the samples of the latest simulation only.
     Parachute.noisy_pressure_signal : list of tuple
         List of (t, noisy pressure signal) that is passed to the
         trigger function. Completed after running a simulation.
@@ -287,15 +288,10 @@ class Parachute:
         noise : tuple, list
             List in the format (mean, standard deviation, time-correlation).
         """
-        self.noisy_pressure_signal = []
-        self.clean_pressure_signal = []
         self.noise_bias = noise[0]
         self.noise_deviation = noise[1]
-        self.__draw_initial_noise()
+        self._reset_signals()
         self.noise_corr = (noise[2], (1 - noise[2] ** 2) ** 0.5)
-        self.clean_pressure_signal_function = Function(0)
-        self.noisy_pressure_signal_function = Function(0)
-        self.noise_signal_function = Function(0)
         alpha, beta = self.noise_corr
         if noise == (0, 0, 0):
             self.noise_function = lambda: 0.0
@@ -305,18 +301,28 @@ class Parachute:
                 + beta * self._rng.normal(noise[0], noise[1])
             )
 
-    def __draw_initial_noise(self):
-        """Starts the noise signal with one sample from the current RNG."""
+    def _reset_signals(self):
+        """Empties the pressure signals and starts the noise signal again with
+        one sample from the current RNG.
+
+        New lists are created, so references to the earlier ones keep their
+        data.
+        """
+        self.noisy_pressure_signal = []
+        self.clean_pressure_signal = []
         self.noise_signal = [
             [-1e-6, self._rng.normal(self.noise_bias, self.noise_deviation)]
         ]
+        self.clean_pressure_signal_function = Function(0)
+        self.noisy_pressure_signal_function = Function(0)
+        self.noise_signal_function = Function(0)
 
     def _set_noise_seed(self, seed):
-        """Reseeds the noise and redraws the unseeded first sample, before any
-        Flight. Used by ``StochasticParachute`` and ``from_dict``."""
+        """Reseeds the noise and restarts the signals with a seeded first
+        sample. Used by ``StochasticParachute`` and ``from_dict``."""
         self._seed = seed
         self._rng = np.random.default_rng(seed)
-        self.__draw_initial_noise()
+        self._reset_signals()
 
     def __evaluate_trigger_function(self, trigger):  # pylint: disable=too-many-statements
         """This is used to set the triggerfunc attribute that will be used to

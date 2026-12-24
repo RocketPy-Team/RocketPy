@@ -1,5 +1,6 @@
 import json
 import os
+import warnings
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -233,6 +234,53 @@ def test_initial_solution_from_flight_sets_initial_time(
 
     # Assert
     assert second.t_initial == first.solution[-1][0]
+
+
+def test_flying_a_rocket_again_restarts_parachute_pressure_signals(
+    calisto_robust, example_plain_env
+):
+    """Each Flight must record its own parachute pressure signals, not append
+    them to the ones left by an earlier Flight of the same rocket.
+
+    Arrange: fly a rocket that carries parachutes with noise.
+    Act: fly the same rocket again.
+    Assert: each signal is as long as in the first flight, time only increases
+    and no RuntimeWarning is raised.
+    """
+
+    # Arrange
+    def fly():
+        return Flight(
+            rocket=calisto_robust,
+            environment=example_plain_env,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+            terminate_on_apogee=True,
+        )
+
+    signals = ("clean_pressure_signal", "noise_signal")
+    fly()
+    first_lengths = [
+        len(getattr(parachute, signal))
+        for parachute in calisto_robust.parachutes
+        for signal in signals
+    ]
+
+    # Act
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        fly()
+
+    # Assert
+    second_signals = [
+        getattr(parachute, signal)
+        for parachute in calisto_robust.parachutes
+        for signal in signals
+    ]
+    assert [len(signal) for signal in second_signals] == first_lengths
+    for signal in second_signals:
+        assert np.all(np.diff([time for time, _ in signal]) > 0)
 
 
 def test_initial_stability_margin(flight_calisto_custom_wind):

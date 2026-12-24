@@ -632,6 +632,11 @@ class Flight:
         if self.rail_length <= 0:  # pragma: no cover
             raise ValueError("Rail length must be a positive value.")
         self.parachutes = self.rocket.parachutes[:]
+        # Drop the signals left by an earlier flight. Unused parachutes are left
+        # alone so that their noise stream is not advanced.
+        for parachute in self.parachutes:
+            if parachute.clean_pressure_signal:
+                parachute._reset_signals()
         self.inclination = inclination
         self.heading = heading
         self.max_time = max_time
