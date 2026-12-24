@@ -215,13 +215,12 @@ def _converge_by_threes(
     parallel=False,
     tolerance=1e-12,
     max_simulations=12,
-    batch_size=3,
 ):
     history = study.simulate_convergence(
         target_attribute="max_speed",
         tolerance=tolerance,
         max_simulations=max_simulations,
-        batch_size=batch_size,
+        batch_size=3,
         parallel=parallel,
         n_workers=2 if parallel else None,
         min_simulations=2,

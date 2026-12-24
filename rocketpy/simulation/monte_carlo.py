@@ -84,20 +84,16 @@ def _validate_convergence_inputs(
             "'min_simulations' must be an integer of at least 2, got "
             f"{min_simulations!r}."
         )
-    if not isinstance(tolerance, (int, float)) or tolerance <= 0:
+    if (
+        not isinstance(tolerance, Real)
+        or isinstance(tolerance, bool)
+        or not tolerance > 0
+    ):
         raise ValueError(f"'tolerance' must be a positive number, got {tolerance!r}.")
     if not 0 < target_confidence < 1:
         raise ValueError(
             "'target_confidence' must be between 0 and 1 (exclusive), got "
             f"{target_confidence!r}."
-        )
-    if max_simulations < min_simulations:
-        warnings.warn(
-            f"max_simulations ({max_simulations}) is below min_simulations "
-            f"({min_simulations}): the study can never stop on the tolerance "
-            "and will run its full budget.",
-            UserWarning,
-            stacklevel=_caller_stacklevel(),
         )
 
 
@@ -166,6 +162,43 @@ def _caller_stacklevel():
     while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE_DIR):
         frame, level = frame.f_back, level + 1
     return level
+
+
+def _warn_budget_below_minimum(max_simulations, min_simulations):
+    """Warn when a study that will run cannot reach its tolerance floor."""
+    if max_simulations >= min_simulations:
+        return
+    warnings.warn(
+        f"max_simulations ({max_simulations}) is below min_simulations "
+        f"({min_simulations}): the study can never stop on the tolerance "
+        "and will run its full budget.",
+        UserWarning,
+        stacklevel=_caller_stacklevel(),
+    )
+
+
+def _check_finished_or_warn_budget(
+    study, max_simulations, min_simulations, random_seed
+):
+    """Handle a finished study, or warn when a run cannot reach the floor."""
+    if study.num_of_loaded_sims >= max_simulations:
+        # A finished study runs no batch, so simulate() never compares the
+        # requested seed with the one recorded in the logs.
+        input_file = getattr(study, "_input_file", None)
+        if (
+            random_seed is not None
+            and input_file is not None
+            and os.path.exists(input_file)
+        ):
+            _checkpoint_seed(_checkpoint_rows(input_file), random_seed)
+        warnings.warn(
+            f"The logs already hold {study.num_of_loaded_sims} simulations, at "
+            f"least max_simulations={max_simulations}, so nothing was run and "
+            "no confidence interval width was computed.",
+            stacklevel=_caller_stacklevel(),
+        )
+    else:
+        _warn_budget_below_minimum(max_simulations, min_simulations)
 
 
 def _log_stamp(*paths):
@@ -1066,8 +1099,9 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             ``min_simulations`` results, so a shorter budget produces one entry
             per batch that leaves two or more results. The last element
             corresponds to the width when the simulation stopped for either
-            meeting the tolerance or reaching the maximum number of simulations.
-            Empty, with a warning, when the logs already hold at least
+            meeting the tolerance, reaching the maximum number of simulations,
+            or being NaN, which stops the study at any size. Empty, with a
+            warning, when the logs already hold at least
             ``max_simulations`` rows: nothing runs. A ``random_seed`` different
             from the seed they record raises ``ValueError``.
         """
@@ -1084,22 +1118,9 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             _study_seed(random_seed)
 
         self.import_outputs(self.filename.with_suffix(".outputs.txt"))
-        if self.num_of_loaded_sims >= max_simulations:
-            # A finished study runs no batch, so simulate() never compares the
-            # requested seed with the one recorded in the logs.
-            input_file = getattr(self, "_input_file", None)
-            if (
-                random_seed is not None
-                and input_file is not None
-                and os.path.exists(input_file)
-            ):
-                _checkpoint_seed(_checkpoint_rows(input_file), random_seed)
-            warnings.warn(
-                f"The logs already hold {self.num_of_loaded_sims} simulations, at "
-                f"least max_simulations={max_simulations}, so nothing was run and "
-                "no confidence interval width was computed.",
-                stacklevel=2,
-            )
+        _check_finished_or_warn_budget(
+            self, max_simulations, min_simulations, random_seed
+        )
         confidence_interval_history = []
 
         while self.num_of_loaded_sims < max_simulations:
@@ -1114,10 +1135,12 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 random_seed=random_seed,
             )
 
-            # scipy.stats.bootstrap needs two or more observations, so the first
-            # batch of a fresh study with batch_size=1 cannot be summarised yet.
-            # Keep simulating until the logs hold two rows.
-            if self.num_of_loaded_sims < 2:
+            # scipy.stats.bootstrap needs two or more observations of the target
+            # attribute, so the first batch of a fresh study with batch_size=1
+            # cannot be summarised yet. Count values, not log rows: a collector
+            # added later leaves the requested attribute with fewer values.
+            target_count = len(self.results.get(target_attribute, ()))
+            if target_count < 2:
                 continue
 
             ci = self.estimate_confidence_interval(
@@ -1142,9 +1165,9 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 break
 
             # The tolerance is only meaningful once the study holds enough
-            # results: a width computed from a handful of them is noise that a
-            # loose tolerance would read as convergence.
-            if width <= tolerance and self.num_of_loaded_sims >= min_simulations:
+            # values of the target attribute: a width computed from a handful
+            # of them is noise that a loose tolerance would read as convergence.
+            if width <= tolerance and target_count >= min_simulations:
                 break
 
         return confidence_interval_history

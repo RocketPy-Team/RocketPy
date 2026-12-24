@@ -243,6 +243,7 @@ def test_estimate_confidence_interval_raises_type_error_for_invalid_statistic():
         ({"min_simulations": "20"}, "min_simulations"),
         ({"tolerance": 0}, "tolerance"),
         ({"tolerance": -1.0}, "tolerance"),
+        ({"tolerance": float("nan")}, "tolerance"),
         ({"target_confidence": 1.5}, "target_confidence"),
         ({"target_confidence": 0}, "target_confidence"),
         ({"random_seed": -1}, "random_seed"),
@@ -255,6 +256,20 @@ def test_simulate_convergence_validates_inputs(kwargs, match):
     mc = MockMonteCarlo()
     with pytest.raises(ValueError, match=match):
         mc.simulate_convergence(**kwargs)
+
+
+@pytest.mark.parametrize("tolerance", [np.float32(0.5), np.int64(1)])
+def test_simulate_convergence_accepts_numpy_numeric_tolerance(tolerance):
+    """NumPy numeric scalars are real numbers, not validation failures."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=tolerance,
+        max_simulations=20,
+        batch_size=20,
+        min_simulations=2,
+    )
+    assert history == [0.1]
 
 
 # --- CSV and JSON export/import tests ---
@@ -598,6 +613,7 @@ class ConvergenceMockMonteCarlo(MonteCarlo):
         self._width_model = width_model
         self.simulate_calls = 0
         self.estimate_calls = []
+        self.results = {}
 
     def import_outputs(self, *args, **kwargs):  # no-op, avoids file I/O
         pass
@@ -606,6 +622,10 @@ class ConvergenceMockMonteCarlo(MonteCarlo):
         # pylint: disable=arguments-differ
         self.simulate_calls += 1
         self.num_of_loaded_sims = number_of_simulations
+        self.results["apogee_time"] = [0.0] * number_of_simulations
+        self.results["max_speed"] = [0.0] * number_of_simulations
+        self.results["single_point"] = [0.0] * number_of_simulations
+        self.results["empty_attribute"] = [0.0] * number_of_simulations
 
     def estimate_confidence_interval(self, attribute, confidence_level=0.95, **kwargs):
         # pylint: disable=arguments-differ,unused-argument
@@ -649,6 +669,7 @@ def test_simulate_convergence_refuses_a_bad_seed_with_nothing_to_run(
     """A bad seed is refused even when the logs already hold every simulation."""
     mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
     mc.num_of_loaded_sims = 50
+    mc.results = {"apogee_time": [0.0] * 50}
 
     with pytest.raises(error, match="random_seed"):
         mc.simulate_convergence(max_simulations=50, random_seed=random_seed)
@@ -660,6 +681,7 @@ def test_simulate_convergence_runs_nothing_when_the_study_is_complete(loaded):
     """A finished study with no recorded seed warns and returns no widths."""
     mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
     mc.num_of_loaded_sims = loaded
+    mc.results = {"apogee_time": [0.0] * loaded}
 
     with pytest.warns(UserWarning, match="nothing was run") as caught:
         history = mc.simulate_convergence(max_simulations=50, random_seed=7)
@@ -784,6 +806,51 @@ def test_simulate_convergence_warns_when_the_budget_is_below_the_minimum():
     assert caught[0].filename == __file__  # names the caller
     assert mc.num_of_loaded_sims == 10
     assert len(history) == 2
+
+
+def test_simulate_convergence_defaults_to_twenty_minimum_simulations():
+    """The default floor is 20, not 2: a loose tolerance waits for 20 values."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=50,
+        batch_size=1,
+    )
+
+    assert mc.simulate_calls == 20
+    assert len(history) == 19
+
+
+def test_simulate_convergence_counts_target_values_not_log_rows():
+    """Rows from another collector must not satisfy the target floor."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+    mc.num_of_loaded_sims = 4
+    mc.results = {"apogee_time": [0.0] * 2}
+
+    def simulate(number_of_simulations, append=True, **kwargs):
+        # pylint: disable=unused-argument
+        mc.simulate_calls += 1
+        mc.num_of_loaded_sims = number_of_simulations
+        mc.results.setdefault("other", []).extend(
+            [0.0] * (number_of_simulations - len(mc.results.get("other", [])))
+        )
+        mc.results["apogee_time"] = [0.0] * 2
+
+    mc.simulate = simulate
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=10,
+        batch_size=1,
+        min_simulations=5,
+    )
+
+    # Log rows pass the floor at 5, but the target attribute still has two
+    # values, so the tolerance must not stop the study before max_simulations.
+    assert mc.num_of_loaded_sims == 10
+    assert len(history) == 6
 
 
 def test_simulate_convergence_runs_until_max_when_not_converging():
