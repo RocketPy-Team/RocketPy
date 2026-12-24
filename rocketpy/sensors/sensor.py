@@ -595,9 +595,10 @@ class InertialSensor(Sensor):
         ) & (self.noise_density * self.sampling_rate**0.5)
 
         # random walk
-        self._random_walk_drift = self._random_walk_drift + Vector(
+        random_walk_step = Vector(
             [self._rng.normal(0, self.random_walk_variance[i] ** 0.5) for i in range(3)]
         ) & (self.random_walk_density / self.sampling_rate**0.5)
+        self._random_walk_drift += random_walk_step
 
         # add noise
         value += white_noise + self._random_walk_drift + self.constant_bias

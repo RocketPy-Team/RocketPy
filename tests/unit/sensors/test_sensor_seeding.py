@@ -41,6 +41,31 @@ def _noise_sequence(sensor, n=16):
     return [tuple(sensor.apply_noise(Vector([0.0, 0.0, 0.0]))) for _ in range(n)]
 
 
+@pytest.mark.parametrize("sensor_class", [Accelerometer, Gyroscope])
+@pytest.mark.parametrize("seed", [3, 42])
+@pytest.mark.parametrize(
+    "density,variance", [(0.01, 1.0), ([0.0, 0.01, 0.02], [1.0, 4.0, 9.0])]
+)
+def test_inertial_random_walk_accumulates(sensor_class, seed, density, variance):
+    """The random walk is the cumulative sum of its independent steps (#1282)."""
+    sampling_rate = 100
+    sensor = sensor_class(
+        sampling_rate=sampling_rate,
+        noise_density=0,
+        random_walk_density=density,
+        random_walk_variance=variance,
+        seed=seed,
+    )
+    n = 32
+    # Each measurement consumes three white-noise draws and three walk draws.
+    draws = np.random.default_rng(seed).standard_normal((n, 6))[:, 3:]
+    steps = draws * np.sqrt(variance) * np.asarray(density) / np.sqrt(sampling_rate)
+
+    actual = _noise_sequence(sensor, n)
+
+    np.testing.assert_allclose(actual, np.cumsum(steps, axis=0), atol=1e-14)
+
+
 def test_same_seed_is_reproducible():
     assert _noise_sequence(_accelerometer(42)) == _noise_sequence(_accelerometer(42))
 
