@@ -823,8 +823,10 @@ class ScalarSensor(Sensor):
             * self.random_walk_density
             / self.sampling_rate**0.5
         )
-        # The placement counter advances when the measurement is saved.
-        if self._counter == len(self._placement_drifts):
+        # The placement counter advances when the measurement is saved. Grow
+        # the drift list up to the current placement, in case a placement
+        # saved a sample without adding a walk step.
+        while self._counter >= len(self._placement_drifts):
             self._placement_drifts.append(0)
         self._placement_drifts[self._counter] += random_walk_step
 

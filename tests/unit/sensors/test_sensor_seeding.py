@@ -238,6 +238,7 @@ def test_barometer_placements_have_independent_walks(placements):
     rng = np.random.default_rng(42)
 
     for _ in range(2):
+        sensor._counter = placements - 1  # as left by an interrupted flight
         sensor._reset(rocket)
         for _ in range(n):
             for _ in range(placements):
@@ -248,3 +249,30 @@ def test_barometer_placements_have_independent_walks(placements):
         for placement in range(placements):
             got = [value for _, value in sensor.measured_data[placement]]
             np.testing.assert_allclose(got, expected[:, placement], atol=1e-15)
+
+
+def test_barometer_placement_saved_without_noise_step():
+    """A placement that saved a sample without apply_noise does not break the
+    drift tracking of the other placements (#1317)."""
+    sampling_rate = 100
+    density = 0.01
+    sensor = _barometer_walk(42, sampling_rate, density)
+    rocket = object()
+    sensor._attached_rockets[rocket] = 2
+    sensor._reset(rocket)
+
+    # The first placement records a dropout without calling apply_noise.
+    sensor._save_data((0.0, float("nan")))
+    # The second placement saves its first noisy sample; its drift starts at 0.
+    first = sensor.apply_noise(0.0)
+    sensor._save_data((0.0, first))
+    # Both placements apply noise again and must not raise IndexError.
+    second = sensor.apply_noise(0.0)
+    sensor._save_data((0.0, second))
+    third = sensor.apply_noise(0.0)
+    sensor._save_data((0.0, third))
+
+    placement_0 = [value for _, value in sensor.measured_data[0]]
+    assert len(placement_0) == 2 and np.isnan(placement_0[0])
+    assert placement_0[1] == second
+    assert [value for _, value in sensor.measured_data[1]] == [first, third]
