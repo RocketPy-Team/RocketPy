@@ -335,3 +335,36 @@ def test_declaring_one_eccentricity_keeps_the_other_nominal(calisto):
     assert rocket.cp_eccentricity_y == 0.25
     assert rocket.thrust_eccentricity_x == 0.05
     assert rocket.thrust_eccentricity_y == 0.02
+
+
+def test_undeclared_eccentricities_are_recorded(calisto):
+    """The Monte Carlo inputs log is written from ``last_rnd_dict``."""
+    calisto.add_cm_eccentricity(0.1, -0.2)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    stochastic.add_cp_eccentricity(x=[0.5], y=[0.25])
+
+    stochastic.create_object()
+
+    recorded = {k: v for k, v in stochastic.last_rnd_dict.items() if "eccentric" in k}
+    assert recorded == {
+        "cp_eccentricity_x": 0.5,
+        "cp_eccentricity_y": 0.25,
+        "thrust_eccentricity_x": -0.1,
+        "thrust_eccentricity_y": 0.2,
+        "cm_eccentricity_x": 0.1,
+        "cm_eccentricity_y": -0.2,
+    }
+
+
+def test_undeclared_eccentricities_are_read_when_the_model_is_built(calisto):
+    """Changing the input rocket afterwards does not move them, like its mass."""
+    calisto.add_cm_eccentricity(0.1, -0.2)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    calisto.add_cm_eccentricity(0.7, 0.8)
+    stochastic._set_stochastic(42)
+
+    rocket = stochastic.create_object()
+
+    assert (rocket.cm_eccentricity_x, rocket.cm_eccentricity_y) == (0.1, -0.2)
+    assert (rocket.cp_eccentricity_x, rocket.cp_eccentricity_y) == (-0.1, 0.2)
+    assert (rocket.thrust_eccentricity_x, rocket.thrust_eccentricity_y) == (-0.1, 0.2)
