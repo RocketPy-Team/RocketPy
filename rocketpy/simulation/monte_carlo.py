@@ -64,17 +64,9 @@ _SIMULATION_SEED_KEY = "seed"
 # Written by the study on every row, so not a result and not a collector name.
 _ROW_METADATA = frozenset((_SIMULATION_INDEX_KEY, _SIMULATION_SEED_KEY))
 
-# A confidence interval on a handful of results is sampling noise, not
-# convergence: with batch_size=1 the first width is computed at two results and
-# is roughly the gap between them, so a loose tolerance can accept two flights
-# whose values happened to land close together (#1233). A study may only stop
-# early once it holds this many results. Kept below the default batch_size, so a
-# default study still stops as soon as its first batch meets the tolerance.
-MIN_RESULTS_FOR_CONVERGENCE = 30
-
 
 def _validate_convergence_inputs(
-    batch_size, max_simulations, tolerance, target_confidence
+    batch_size, max_simulations, tolerance, target_confidence, min_simulations
 ):
     # Validate inputs up-front. Without this, a non-positive batch_size makes
     # the loop run zero new simulations every iteration and spin forever.
@@ -82,9 +74,15 @@ def _validate_convergence_inputs(
         raise ValueError(
             f"'batch_size' must be a positive integer, got {batch_size!r}."
         )
-    if not isinstance(max_simulations, (int, np.integer)) or max_simulations <= 0:
+    if not isinstance(max_simulations, (int, np.integer)) or max_simulations < 2:
         raise ValueError(
-            f"'max_simulations' must be a positive integer, got {max_simulations!r}."
+            "'max_simulations' must be an integer of at least 2 to estimate "
+            f"a confidence interval, got {max_simulations!r}."
+        )
+    if not isinstance(min_simulations, (int, np.integer)) or min_simulations < 2:
+        raise ValueError(
+            "'min_simulations' must be an integer of at least 2, got "
+            f"{min_simulations!r}."
         )
     if not isinstance(tolerance, (int, float)) or tolerance <= 0:
         raise ValueError(f"'tolerance' must be a positive number, got {tolerance!r}.")
@@ -92,6 +90,14 @@ def _validate_convergence_inputs(
         raise ValueError(
             "'target_confidence' must be between 0 and 1 (exclusive), got "
             f"{target_confidence!r}."
+        )
+    if max_simulations < min_simulations:
+        warnings.warn(
+            f"max_simulations ({max_simulations}) is below min_simulations "
+            f"({min_simulations}): the study can never stop on the tolerance "
+            "and will run its full budget.",
+            UserWarning,
+            stacklevel=_caller_stacklevel(),
         )
 
 
@@ -1010,6 +1016,7 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         parallel=False,
         n_workers=None,
         *,
+        min_simulations=20,
         random_seed=None,
     ):
         """Run Monte Carlo simulations in batches until the confidence interval
@@ -1025,21 +1032,20 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         tolerance : float, optional
             The desired width of the confidence interval in seconds, meters, or other units.
             The width is only accepted once the study holds at least
-            ``MIN_RESULTS_FOR_CONVERGENCE`` results, so a small batch cannot stop
-            the study on a pair of values that happen to land close together.
-            Default is 0.5.
+            ``min_simulations`` results. Default is 0.5.
         max_simulations : int, optional
             The maximum number of simulations to run to avoid infinite loops. Must
             be at least 2, since a confidence interval cannot be estimated from a
-            single observation. A budget below ``MIN_RESULTS_FOR_CONVERGENCE``
-            never meets the tolerance, so such a study always runs its full
-            budget. Default is 1000.
+            single observation. Default is 1000.
         batch_size : int, optional
             The number of simulations to run in each batch. Default is 50.
         parallel : bool, optional
             Whether to run simulations in parallel. Default is False.
         n_workers : int, optional
             The number of worker processes to use if running in parallel. Default is None.
+        min_simulations : int, optional
+            The study does not stop on the tolerance before it holds this many
+            simulations. Must be an integer of at least 2. Default is 20.
         random_seed : int, optional
             Non-negative study seed passed to every batch. If omitted, an existing
             study keeps its recorded seed; a new study generates and prints one.
@@ -1057,8 +1063,8 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             single observation, so a fresh study with ``batch_size=1`` has one
             entry fewer than batches run, and a ``max_simulations`` of 2 has one
             entry in all. A study stops early only after at least
-            ``MIN_RESULTS_FOR_CONVERGENCE`` results, so a shorter budget produces
-            one entry per batch that leaves two or more results. The last element
+            ``min_simulations`` results, so a shorter budget produces one entry
+            per batch that leaves two or more results. The last element
             corresponds to the width when the simulation stopped for either
             meeting the tolerance or reaching the maximum number of simulations.
             Empty, with a warning, when the logs already hold at least
@@ -1067,7 +1073,11 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         """
 
         _validate_convergence_inputs(
-            batch_size, max_simulations, tolerance, target_confidence
+            batch_size,
+            max_simulations,
+            tolerance,
+            target_confidence,
+            min_simulations,
         )
         # Here as well as in simulate, which a finished study never reaches.
         if random_seed is not None:
@@ -1131,13 +1141,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 )
                 break
 
-            # The tolerance is only meaningful once the study holds enough results:
-            # a width computed from a handful of them is noise that a loose
-            # tolerance would read as convergence (#1233).
-            if (
-                width <= tolerance
-                and self.num_of_loaded_sims >= MIN_RESULTS_FOR_CONVERGENCE
-            ):
+            # The tolerance is only meaningful once the study holds enough
+            # results: a width computed from a handful of them is noise that a
+            # loose tolerance would read as convergence.
+            if width <= tolerance and self.num_of_loaded_sims >= min_simulations:
                 break
 
         return confidence_interval_history

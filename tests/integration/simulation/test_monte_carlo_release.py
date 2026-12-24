@@ -128,7 +128,10 @@ def test_seed_warnings_name_the_caller_of_simulate_convergence(release_study):
     release_study.environment._set_stochastic(42)
     with pytest.warns(UserWarning, match="object seeds") as caught:
         release_study.simulate_convergence(
-            target_attribute="max_speed", max_simulations=2, batch_size=2
+            target_attribute="max_speed",
+            max_simulations=2,
+            batch_size=2,
+            min_simulations=2,
         )
     assert caught[0].filename == __file__
 
@@ -139,7 +142,10 @@ def test_seed_warnings_name_the_caller_of_simulate_convergence(release_study):
         _write_rows(path, rows)
     with pytest.warns(UserWarning, match="legacy") as caught:
         release_study.simulate_convergence(
-            target_attribute="max_speed", max_simulations=3, batch_size=1
+            target_attribute="max_speed",
+            max_simulations=3,
+            batch_size=1,
+            min_simulations=2,
         )
     assert [w.filename for w in caught if "legacy" in str(w.message)] == [__file__]
 
@@ -185,6 +191,7 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
         tolerance=1e-12,
         max_simulations=4,
         batch_size=2,
+        min_simulations=2,
         random_seed=42,
     )
     expected = _rows(release_study.input_file)
@@ -195,6 +202,7 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
         tolerance=1e-12,
         max_simulations=4,
         batch_size=4,
+        min_simulations=2,
         random_seed=42,
     )
 
@@ -216,6 +224,7 @@ def _converge_by_threes(
         batch_size=batch_size,
         parallel=parallel,
         n_workers=2 if parallel else None,
+        min_simulations=2,
         random_seed=random_seed,
     )
     return history, _rows(study.input_file)
@@ -223,21 +232,14 @@ def _converge_by_threes(
 
 def test_the_same_seed_gives_back_the_same_study(release_study):
     """The same seed draws the same inputs and stops after the same batch."""
-    # Two batches of 15 reach the floor at which the tolerance counts, so the
-    # study can stop on the second batch rather than on max_simulations.
-    batches = {"max_simulations": 30, "batch_size": 15}
-    widths, _ = _converge_by_threes(release_study, random_seed=42, **batches)
+    widths, _ = _converge_by_threes(release_study, random_seed=42)
     assert widths[1] < widths[0]  # so a tolerance between them stops batch two
     tolerance = (widths[0] + widths[1]) / 2
     release_study.simulate(0, append=False, random_seed=42)
-    first = _converge_by_threes(
-        release_study, random_seed=42, tolerance=tolerance, **batches
-    )
+    first = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
     release_study.simulate(0, append=False, random_seed=42)
 
-    again = _converge_by_threes(
-        release_study, random_seed=42, tolerance=tolerance, **batches
-    )
+    again = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
     assert again == first
     assert len(first[0]) == 2  # stopped on the tolerance, not on max_simulations
 
@@ -296,6 +298,7 @@ def test_finished_convergence_study_rejects_a_different_seed(release_study):
         "tolerance": 1e-12,
         "max_simulations": 4,
         "batch_size": 2,
+        "min_simulations": 2,
     }
     release_study.simulate_convergence(random_seed=42, **kwargs)
 
@@ -323,6 +326,7 @@ def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):
         tolerance=1e-12,
         max_simulations=4,
         batch_size=1,
+        min_simulations=2,
     )
 
     assert not reads  # the logs are the ones the first simulate wrote
@@ -348,6 +352,7 @@ def test_convergence_with_a_batch_size_of_one_waits_for_a_second_result(
         tolerance=1e-12,
         max_simulations=4,
         batch_size=1,
+        min_simulations=2,
         random_seed=1,
     )
 

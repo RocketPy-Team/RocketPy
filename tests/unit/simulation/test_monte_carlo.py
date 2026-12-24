@@ -14,10 +14,7 @@ import pytest
 from rocketpy.simulation import MonteCarlo
 from rocketpy.simulation import monte_carlo as mc_module
 from rocketpy.stochastic import StochasticFlight
-from rocketpy.simulation.monte_carlo import (
-    MIN_RESULTS_FOR_CONVERGENCE,
-    _refuse_logs_this_run_cannot_write,
-)
+from rocketpy.simulation.monte_carlo import _refuse_logs_this_run_cannot_write
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -239,6 +236,11 @@ def test_estimate_confidence_interval_raises_type_error_for_invalid_statistic():
         ({"batch_size": 0}, "batch_size"),
         ({"batch_size": -5}, "batch_size"),
         ({"max_simulations": 0}, "max_simulations"),
+        ({"max_simulations": 1}, "max_simulations"),
+        ({"min_simulations": 1}, "min_simulations"),
+        ({"min_simulations": 0}, "min_simulations"),
+        ({"min_simulations": 2.5}, "min_simulations"),
+        ({"min_simulations": "20"}, "min_simulations"),
         ({"tolerance": 0}, "tolerance"),
         ({"tolerance": -1.0}, "tolerance"),
         ({"target_confidence": 1.5}, "target_confidence"),
@@ -574,6 +576,7 @@ def test_simulate_convergence_runs_after_a_log_with_blank_lines(tmp_path):
             tolerance=1e-9,
             max_simulations=4,
             batch_size=2,
+            min_simulations=2,
         )
     assert mc.num_of_loaded_sims == 2
 
@@ -619,12 +622,12 @@ def test_simulate_convergence_stops_early_when_tolerance_met():
 
     history = mc.simulate_convergence(
         target_attribute="apogee_time",
-        tolerance=0.6,
+        tolerance=0.5,
         max_simulations=1000,
         batch_size=50,
     )
 
-    assert history[-1] <= 0.6
+    assert history[-1] <= 0.5
     assert len(history) == 2  # stopped after the second batch
     assert mc.num_of_loaded_sims == 100
     assert mc.num_of_loaded_sims < 1000  # did not exhaust the simulation budget
@@ -699,6 +702,7 @@ def test_simulate_convergence_never_estimates_from_a_single_result():
         tolerance=0.5,
         max_simulations=4,
         batch_size=1,
+        min_simulations=2,
     )
 
     assert mc.simulate_calls == 4
@@ -715,6 +719,7 @@ def test_simulate_convergence_accepts_the_smallest_budget():
         tolerance=0.5,
         max_simulations=2,
         batch_size=1,
+        min_simulations=2,
     )
 
     assert mc.simulate_calls == 2
@@ -727,21 +732,23 @@ def test_simulate_convergence_waits_for_the_minimum_number_of_results():
 
     The first width is computed at two results, and a bootstrap interval on two
     draws is roughly the gap between them, so two flights that happen to land
-    close together would look converged (#1233). The tolerance is only accepted
-    once the study holds ``MIN_RESULTS_FOR_CONVERGENCE`` results.
+    close together would look converged. The tolerance is only accepted once the
+    study holds ``min_simulations`` results.
     """
     mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)  # always inside tolerance
 
     history = mc.simulate_convergence(
         target_attribute="apogee_time",
         tolerance=0.5,
-        max_simulations=MIN_RESULTS_FOR_CONVERGENCE,
+        max_simulations=10,
         batch_size=1,
+        min_simulations=5,
     )
 
-    assert mc.num_of_loaded_sims == MIN_RESULTS_FOR_CONVERGENCE
-    assert mc.estimate_calls == list(range(2, MIN_RESULTS_FOR_CONVERGENCE + 1))
-    assert history == [0.1] * (MIN_RESULTS_FOR_CONVERGENCE - 1)
+    assert mc.simulate_calls == 5
+    assert mc.num_of_loaded_sims == 5
+    assert mc.estimate_calls == [2, 3, 4, 5]
+    assert history == [0.1] * 4
 
 
 def test_simulate_convergence_stops_at_the_floor_of_a_single_batch():
@@ -751,13 +758,32 @@ def test_simulate_convergence_stops_at_the_floor_of_a_single_batch():
     history = mc.simulate_convergence(
         target_attribute="apogee_time",
         tolerance=0.5,
-        max_simulations=2 * MIN_RESULTS_FOR_CONVERGENCE,
-        batch_size=MIN_RESULTS_FOR_CONVERGENCE,
+        max_simulations=10,
+        batch_size=5,
+        min_simulations=5,
     )
 
     assert mc.simulate_calls == 1
-    assert mc.num_of_loaded_sims == MIN_RESULTS_FOR_CONVERGENCE
+    assert mc.num_of_loaded_sims == 5
     assert history == [0.1]
+
+
+def test_simulate_convergence_warns_when_the_budget_is_below_the_minimum():
+    """A budget below min_simulations can never stop on the tolerance."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+
+    with pytest.warns(UserWarning, match="min_simulations") as caught:
+        history = mc.simulate_convergence(
+            target_attribute="apogee_time",
+            tolerance=0.5,
+            max_simulations=10,
+            batch_size=5,
+            min_simulations=20,
+        )
+
+    assert caught[0].filename == __file__  # names the caller
+    assert mc.num_of_loaded_sims == 10
+    assert len(history) == 2
 
 
 def test_simulate_convergence_runs_until_max_when_not_converging():
