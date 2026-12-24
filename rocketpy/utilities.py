@@ -1,4 +1,3 @@
-import copy
 import inspect
 import json
 import logging
@@ -567,7 +566,12 @@ def _set_mass_without_motor(rocket, mass):
     rocket.evaluate_reduced_mass()
     rocket.evaluate_thrust_to_weight()
     rocket.evaluate_center_of_pressure()
+    old_cp_to_cdm = dict(rocket.surfaces_cp_to_cdm)
     rocket.evaluate_surfaces_cp_to_cdm()
+    # Re-evaluating applies cm_eccentricity again, so keep x and y as built
+    for surface, old in old_cp_to_cdm.items():
+        new = rocket.surfaces_cp_to_cdm[surface]
+        rocket.surfaces_cp_to_cdm[surface] = type(new)([old.x, old.y, new.z])
     rocket.evaluate_stability_margin()
     rocket.evaluate_static_margin()
     rocket.evaluate_com_to_cdm_function()
@@ -612,7 +616,10 @@ def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     # Imported lazily to avoid a circular import (Flight imports utilities).
     from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
 
-    rocket = copy.deepcopy(flight.rocket)
+    # Simulate the flight's own rocket, not a copy: controllers and triggers may
+    # hold references to its parts. The mass is restored after the sweep.
+    rocket = flight.rocket
+    original_mass = rocket.mass
 
     def apogee(mass):
         # First we need to modify the rocket's mass and update values
@@ -629,7 +636,10 @@ def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
         return test_flight.apogee - flight.env.elevation
 
     x = np.linspace(min_mass, max_mass, points)
-    y = np.array([apogee(m) for m in x])
+    try:
+        y = np.array([apogee(m) for m in x])
+    finally:
+        _set_mass_without_motor(rocket, original_mass)
     source = np.array(list(zip(x, y)), dtype=np.float64)
 
     retfunc = Function(
@@ -679,7 +689,10 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     # Imported lazily to avoid a circular import (Flight imports utilities).
     from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
 
-    rocket = copy.deepcopy(flight.rocket)
+    # Simulate the flight's own rocket, not a copy: controllers and triggers may
+    # hold references to its parts. The mass is restored after the sweep.
+    rocket = flight.rocket
+    original_mass = rocket.mass
 
     def liftoff_speed(mass):
         # First we need to modify the rocket's mass and update values
@@ -696,7 +709,10 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
         return test_flight.out_of_rail_velocity
 
     x = np.linspace(min_mass, max_mass, points)
-    y = np.array([liftoff_speed(m) for m in x])
+    try:
+        y = np.array([liftoff_speed(m) for m in x])
+    finally:
+        _set_mass_without_motor(rocket, original_mass)
     source = np.array(list(zip(x, y)), dtype=np.float64)
 
     retfunc = Function(

@@ -1,5 +1,6 @@
 import logging
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -154,6 +155,153 @@ def test_by_mass_keeps_the_rocket_of_the_flight(
 
     assert (rocket.mass, rocket.total_mass(0), rocket.dry_mass) == before
     assert result(30) == pytest.approx(flight_value(fly(30)), rel=1e-6)
+
+
+def _fly_to_apogee(rocket, environment):
+    """Fly a rocket with the settings that the by-mass tests share."""
+    return Flight(
+        rocket=rocket,
+        environment=environment,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+    )
+
+
+def _apogee_at_own_mass(flight):
+    """Return the apogee_by_mass result for the mass of the flight's rocket."""
+    mass = flight.rocket.mass
+    result = utilities.apogee_by_mass(
+        flight, min_mass=mass, max_mass=mass + 1, points=2, plot=False
+    )
+    return result(mass)
+
+
+@pytest.mark.parametrize("eccentricity_first", [True, False])
+def test_apogee_by_mass_with_cm_eccentricity(
+    eccentricity_first, calisto, example_plain_env
+):
+    """The center of mass eccentricity counts once, whether it was added before
+    or after the aerodynamic surfaces.
+
+    Parameters
+    ----------
+    eccentricity_first : bool
+        Whether the eccentricity is added before the surfaces.
+    calisto : rocketpy.Rocket
+        Rocket without aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    if eccentricity_first:
+        calisto.add_cm_eccentricity(0.02, 0.02)
+    calisto.set_rail_buttons(0.082, -0.618)
+    calisto.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+    calisto.add_trapezoidal_fins(
+        n=4, root_chord=0.12, tip_chord=0.06, span=0.11, position=-1.04956
+    )
+    if not eccentricity_first:
+        calisto.add_cm_eccentricity(0.02, 0.02)
+    flight = _fly_to_apogee(calisto, example_plain_env)
+    before = dict(calisto.surfaces_cp_to_cdm)
+
+    apogee = _apogee_at_own_mass(flight)
+
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-6)
+    for surface, position in before.items():
+        assert list(calisto.surfaces_cp_to_cdm[surface]) == list(position)
+
+
+def test_apogee_by_mass_with_controller_holding_air_brakes(
+    calisto_robust, example_plain_env
+):
+    """A controller that reaches the air brakes through a closure moves the air
+    brakes of the simulated rocket.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+
+    def controller(time, sampling_rate, state, history, observed, brakes):
+        # pylint: disable=unused-argument
+        air_brakes.deployment_level = 1 if time > 4 else 0
+
+    air_brakes = calisto_robust.add_air_brakes(
+        drag_coefficient_curve=lambda deployment, mach: 1.5 * deployment,
+        controller_function=controller,
+        sampling_rate=10,
+    )
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+
+    apogee = _apogee_at_own_mass(flight)
+
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "by_mass", [utilities.apogee_by_mass, utilities.liftoff_speed_by_mass]
+)
+def test_by_mass_with_trigger_of_unpicklable_object(
+    by_mass, calisto_robust, example_plain_env
+):
+    """A parachute trigger may belong to an object that cannot be copied, such
+    as one that holds a lock.
+
+    Parameters
+    ----------
+    by_mass : function
+        The utility under test.
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+
+    class Computer:
+        """Stands for a flight computer that keeps a connection open."""
+
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def trigger(self, pressure, height, state):  # pylint: disable=unused-argument
+            with self.lock:
+                return state[5] < 0
+
+    calisto_robust.add_parachute("main", cd_s=10, trigger=Computer().trigger)
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+    mass = flight.rocket.mass
+
+    result = by_mass(flight, min_mass=mass, max_mass=mass + 1, points=2, plot=False)
+
+    assert result(mass) > 0
+
+
+def test_by_mass_restores_the_mass_after_a_failed_simulation(
+    calisto_robust, example_plain_env
+):
+    """The rocket gets its mass back when a simulation of the sweep raises.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+    rocket = flight.rocket
+    before = (rocket.mass, rocket.total_mass(0), rocket.dry_mass)
+
+    with patch("rocketpy.simulation.flight.Flight", side_effect=RuntimeError):
+        with pytest.raises(RuntimeError):
+            utilities.apogee_by_mass(flight, 10, 30, points=2, plot=False)
+
+    assert (rocket.mass, rocket.total_mass(0), rocket.dry_mass) == before
 
 
 def test_fin_flutter_analysis(flight_calisto_custom_wind):
