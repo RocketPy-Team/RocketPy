@@ -1473,6 +1473,78 @@ def test_pressure_isa_discretization_bounds(example_plain_env):
     assert np.all(np.diff(pressures) < 0)
 
 
+def test_pressure_isa_base_values_follow_each_layer_formula(example_plain_env):
+    """Each base temperature and pressure of the Standard Atmosphere table must
+    follow from the layer below it, so a mistyped entry fails here.
+    """
+
+    # Arrange
+    layers = example_plain_env._Environment__standard_atmosphere_layers
+    base_height = layers["geopotential_height"]
+    base_pressure = layers["pressure"]
+    base_temperature = layers["temperature"]
+    beta = layers["beta"]
+    g = example_plain_env.standard_g
+    r = example_plain_env.air_gas_constant
+
+    # Act and assert
+    for i in range(len(base_height) - 1):
+        npt.assert_allclose(
+            base_temperature[i + 1],
+            base_temperature[i] + beta[i] * (base_height[i + 1] - base_height[i]),
+            err_msg=f"base temperature at {base_height[i + 1]} m geopotential",
+        )
+        if beta[i] != 0:
+            expected = base_pressure[i] * (
+                1
+                + beta[i] / base_temperature[i] * (base_height[i + 1] - base_height[i])
+            ) ** (-g / (beta[i] * r))
+        else:
+            expected = base_pressure[i] * np.exp(
+                -(base_height[i + 1] - base_height[i]) * (g / (r * base_temperature[i]))
+            )
+        npt.assert_allclose(
+            base_pressure[i + 1],
+            expected,
+            rtol=1e-5,
+            err_msg=f"base pressure at {base_height[i + 1]} m geopotential",
+        )
+
+
+def test_pressure_isa_between_80_and_81_km_matches_closed_form(example_plain_env):
+    """The pressure spline passes through the 80 km base knot, so a mistyped
+    base value also shows up between 80 and 81 km: compare `env.pressure` with
+    the closed form of the layer that holds that height.
+    """
+
+    # Arrange
+    env = example_plain_env
+    height = 80_500  # geometric, m; the knot sits at 81 016 m
+    geopotential = env.earth_radius * height / (env.earth_radius + height)
+    layers = env._Environment__standard_atmosphere_layers
+    base_height = layers["geopotential_height"]
+    base_temperature = layers["temperature"]
+    base_pressure = layers["pressure"]
+    beta = layers["beta"]
+    i = max(j for j, h in enumerate(base_height[:-1]) if h <= geopotential)
+
+    # Act
+    if beta[i] != 0:
+        closed_form = base_pressure[i] * (
+            1 + beta[i] / base_temperature[i] * (geopotential - base_height[i])
+        ) ** (-env.standard_g / (beta[i] * env.air_gas_constant))
+    else:
+        closed_form = base_pressure[i] * np.exp(
+            -(geopotential - base_height[i])
+            * env.standard_g
+            / (env.air_gas_constant * base_temperature[i])
+        )
+    pressure = float(env.pressure(height))
+
+    # Assert: rtol leaves room for the spline interpolation error
+    npt.assert_allclose(pressure, closed_form, rtol=1e-2)
+
+
 @pytest.mark.parametrize(
     "model, expected_factor",
     [("GEFS", 100), ("HIRESW", 100), ("GFS", 1), ("AIGFS", 1)],
