@@ -17,6 +17,7 @@ from rocketpy.stochastic import (
     StochasticFreeFormFins,
     StochasticParachute,
     StochasticRocket,
+    StochasticTrapezoidalFins,
 )
 from rocketpy.stochastic.stochastic_model import StochasticModel
 
@@ -27,6 +28,10 @@ ENSEMBLE_ENVIRONMENT = SimpleNamespace(
 
 def _model_with_mass(**inputs):
     return StochasticModel(SimpleNamespace(mass=1.0), **inputs)
+
+
+def _trapezoidal_fins(**inputs):
+    return StochasticTrapezoidalFins(trapezoidal_fins=None, **inputs)
 
 
 def _free_form_fins(fins, shape_points):
@@ -77,24 +82,22 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="custom_sampler",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil([("naca", "x", "y")]),
+            lambda: _trapezoidal_fins(airfoil=[("naca", "x", "y")]),
             StochasticValueError,
             id="airfoil_tuple_length",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil(
-                [([[0, 0, 0], [1, 1, 1]], "degrees")]
-            ),
+            lambda: _trapezoidal_fins(airfoil=[([[0, 0, 0], [1, 1, 1]], "degrees")]),
             StochasticValueError,
             id="airfoil_shape_n_by_3",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil([([0, 1, 2], "degrees")]),
+            lambda: _trapezoidal_fins(airfoil=[([0, 1, 2], "degrees")]),
             StochasticValueError,
             id="airfoil_one_dimensional",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil("naca"),
+            lambda: _trapezoidal_fins(airfoil="naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
         ),
@@ -173,9 +176,13 @@ def test_stochastic_model_inputs_raise_the_matching_error(build, error):
     ],
     ids=["n_by_2_array", "file_path", "function"],
 )
-def test_airfoil_inputs_that_are_in_shape_are_accepted(airfoil):
+def test_airfoil_inputs_that_are_in_shape_are_accepted(
+    airfoil, calisto_trapezoidal_fins
+):
     """A (n, 2) array, a file path and a Function source stay valid."""
-    _model_with_mass()._validate_airfoil(airfoil)
+    StochasticTrapezoidalFins(
+        trapezoidal_fins=calisto_trapezoidal_fins, airfoil=airfoil
+    )
 
 
 def test_wrong_flight_inputs_raise_the_matching_error(flight_calisto_robust):
