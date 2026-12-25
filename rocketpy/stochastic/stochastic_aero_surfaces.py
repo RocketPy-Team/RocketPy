@@ -38,7 +38,7 @@ class StochasticNoseCone(StochasticModel):
     length : tuple, list, int, float
         Length of the nose cone in meters.
     kind : list[str]
-        List with a string representing the kind of nose cone.
+        Kind of the nose cone. This attribute can not be randomized.
     base_radius : tuple, list, int, float
         Nose cone base radius in meters.
     bluffness : tuple, list, int, float
@@ -50,13 +50,11 @@ class StochasticNoseCone(StochasticModel):
         List with the name of the NoseCone. This attribute can not be randomized.
     """
 
-    # TODO: Never vary the kind of the nose cone. Fixed parameter.
-
     def __init__(
         self,
         nosecone,
         length=None,
-        kind=None,  # TODO: Never vary the kind of the nose cone. Fixed parameter.
+        kind=None,
         base_radius=None,
         bluffness=None,
         rocket_radius=None,
@@ -97,14 +95,18 @@ class StochasticNoseCone(StochasticModel):
 
     def _validate_kind(self, kind):
         """Validates the kind input. If the kind input argument is not None, it
-        must be a list of strings."""
+        must be a list of strings with a single value, since the kind of the
+        nose cone is a fixed parameter and cannot be varied."""
         if kind is not None:
-            # TODO: Never vary the kind of the nose cone. It is a fixed parameter.
             if not (
                 isinstance(kind, list)
                 and all(isinstance(member, str) for member in kind)
             ):
                 raise StochasticTypeError("`kind` must be a list of strings")
+            if len(kind) > 1:
+                raise StochasticValueError(
+                    "`kind` is a fixed parameter and cannot be varied"
+                )
 
     def create_object(self):
         """Creates and returns a NoseCone object from the randomly generated
