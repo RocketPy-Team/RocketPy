@@ -3,12 +3,15 @@ from numbers import Real
 import numpy as np
 import pytest
 
+from rocketpy.exceptions import StochasticValueError
 from rocketpy.rocket.aero_surface import FreeFormFins
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic import (
+    StochasticAirBrakes,
     StochasticFreeFormFins,
     StochasticParachute,
+    StochasticRailButtons,
     StochasticRocket,
     StochasticTrapezoidalFins,
 )
@@ -368,3 +371,99 @@ def test_undeclared_eccentricities_are_read_when_the_model_is_built(calisto):
     assert (rocket.cm_eccentricity_x, rocket.cm_eccentricity_y) == (0.1, -0.2)
     assert (rocket.cp_eccentricity_x, rocket.cp_eccentricity_y) == (-0.1, 0.2)
     assert (rocket.thrust_eccentricity_x, rocket.thrust_eccentricity_y) == (-0.1, 0.2)
+
+
+def test_the_same_parachute_wrapper_cannot_be_added_twice(
+    stochastic_calisto, calisto_main_chute
+):
+    """Stored twice, both entries are one object drawing in turn from one
+    generator instead of independently, and the parachute pressure-noise
+    seed (derived from the wrapper seed and name) is identical. See #1172."""
+    stochastic_calisto.parachutes = []
+    chute = StochasticParachute(parachute=calisto_main_chute, cd_s=0.1, lag=0.2)
+    stochastic_calisto.add_parachute(chute)
+
+    with pytest.raises(StochasticValueError, match="already added"):
+        stochastic_calisto.add_parachute(chute)
+
+    assert stochastic_calisto.parachutes == [chute]
+
+
+def test_the_same_surface_wrapper_cannot_be_added_at_two_positions(
+    calisto_robust, calisto_trapezoidal_fins
+):
+    """A positioned wrapper stored twice keeps only its second position,
+    and both entries are reset from it. See #1172."""
+    stochastic = StochasticRocket(rocket=calisto_robust, radius=0.0127 / 2)
+    fins = StochasticTrapezoidalFins(calisto_trapezoidal_fins)
+    stochastic.add_trapezoidal_fins(fins, position=-1.0)
+
+    with pytest.raises(StochasticValueError, match="already added"):
+        stochastic.add_trapezoidal_fins(fins, position=-0.5)
+
+    assert len(stochastic.aerodynamic_surfaces) == 1
+    # The rejected add left the rocket untouched: a reseed still places
+    # the fins at the first position, not the rejected second one.
+    stochastic._set_stochastic(99)
+    (entry,) = stochastic.aerodynamic_surfaces
+    assert entry.component is fins
+    assert entry.position[1] == -1.0
+
+
+def test_two_wrappers_around_one_parachute_are_seeded_independently(
+    stochastic_calisto, calisto_main_chute
+):
+    """The supported way to fly two of one component: wrap it twice. Each
+    wrapper is a separate entry and takes its own seed. See #1172."""
+    stochastic_calisto.parachutes = []
+    first = StochasticParachute(parachute=calisto_main_chute, cd_s=0.1, lag=0.2)
+    second = StochasticParachute(parachute=calisto_main_chute, cd_s=0.1, lag=0.2)
+    stochastic_calisto.add_parachute(first)
+    stochastic_calisto.add_parachute(second)
+
+    stochastic_calisto._set_stochastic(99)
+
+    assert first._seed != second._seed
+
+
+def test_setting_rail_buttons_again_replaces_them(
+    stochastic_calisto, calisto_rail_buttons
+):
+    """set_rail_buttons is a setter, like Rocket.set_rail_buttons: the
+    same wrapper can be set again to move the buttons, and a second
+    wrapper replaces the first instead of appending a second set."""
+    buttons = StochasticRailButtons(rail_buttons=calisto_rail_buttons)
+    stochastic_calisto.set_rail_buttons(
+        buttons, lower_button_position=(-1.0, 0.001, "normal")
+    )
+    stochastic_calisto.set_rail_buttons(
+        buttons, lower_button_position=(-0.5, 0.001, "normal")
+    )
+
+    (entry,) = stochastic_calisto.rail_buttons
+    assert entry.component is buttons
+    assert entry.position[0] == -0.5
+
+    other = StochasticRailButtons(rail_buttons=calisto_rail_buttons)
+    stochastic_calisto.set_rail_buttons(
+        other, lower_button_position=(-0.25, 0.001, "normal")
+    )
+
+    (entry,) = stochastic_calisto.rail_buttons
+    assert entry.component is other
+    assert entry.position[0] == -0.25
+
+
+def test_rejected_air_brakes_add_keeps_the_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """A rejected duplicate add_air_brakes must not swap the controller."""
+    brakes = StochasticAirBrakes(air_brakes=calisto_air_brakes_clamp_on.air_brakes[0])
+    controller = calisto_air_brakes_clamp_on._controllers[0]
+    stochastic_calisto.add_air_brakes(brakes, controller)
+
+    with pytest.raises(StochasticValueError, match="already added"):
+        stochastic_calisto.add_air_brakes(brakes, object())
+
+    assert stochastic_calisto.air_brakes == [brakes]
+    assert stochastic_calisto.air_brake_controller is controller
