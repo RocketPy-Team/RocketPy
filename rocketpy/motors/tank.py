@@ -748,6 +748,10 @@ class MassFlowRateBasedTank(Tank):
             rate inputs are uniformly discretized (have the same time steps)
             this parameter may be set to None. Otherwise, an uniform
             discretization will be applied based on the discretize value.
+            If None, at least one flow rate must be an array or a ``.csv`` file,
+            and the data must cover the flux time. All flow rates are evaluated
+            at the time steps of the data, plus 100 uniform points if any of them
+            is a callable. The masses are linear between these points.
             The default is 100.
         temperature : int, float, callable, string, array, Function
             Temperature inside the tank as a function of time in K. If a callable
@@ -1035,11 +1039,97 @@ class MassFlowRateBasedTank(Tank):
                 *self.flux_time, self.discretize, "linear"
             )
         else:
-            # Discretize densities for backward compatibility
-            self._liquid_density.set_discrete_based_on_model(
-                self.liquid_mass_flow_rate_in
+            self._sample_flow_rates_at_data_points()
+
+    def _sample_flow_rates_at_data_points(self):
+        """Puts the flow rates and densities on the time steps of the flow rate
+        data, limited to the flux time.
+
+        A flow rate with a repeated time stamp is a step. The flow rates keep
+        both of its values, so their integral is exact, while the densities (and
+        the masses) have a single value there.
+        """
+        names = (
+            "liquid_mass_flow_rate_in",
+            "gas_mass_flow_rate_in",
+            "liquid_mass_flow_rate_out",
+            "gas_mass_flow_rate_out",
+        )
+        flow_rates = [getattr(self, name) for name in names]
+        first, last = self._flow_rate_time_steps(flow_rates)
+
+        values = [self._values_around(rate, first, last) for rate in flow_rates]
+        first[-1] = self.flux_time[1]
+        is_step = np.any([before != after for before, after in values], axis=0)
+        is_step[[0, -1]] = False
+        repeats = np.where(is_step, 2, 1)
+        for name, rate, (before, after) in zip(names, flow_rates, values):
+            before[0] = after[0]
+            sampled = np.repeat(before, repeats)
+            sampled[np.cumsum(repeats) - 1] = np.append(after[:-1], before[-1])
+            sampled_rate = Function(
+                np.column_stack((np.repeat(first, repeats), sampled)),
+                inputs=rate.get_inputs(),
+                outputs=rate.get_outputs(),
+                interpolation="linear",
+                extrapolation="zero",
             )
-            self._gas_density.set_discrete_based_on_model(self.gas_mass_flow_rate_in)
+            setattr(self, name, sampled_rate)
+
+        model = Function(
+            np.column_stack((first, first)),
+            interpolation="linear",
+            extrapolation="constant",
+        )
+        self._liquid_density.set_discrete_based_on_model(model, keep_self=False)
+        self._gas_density.set_discrete_based_on_model(model, keep_self=False)
+
+    def _flow_rate_time_steps(self, flow_rates):
+        """Time steps of the flow rate data within the flux time, as the first
+        and the last time stamp of each step. They only differ by rounding."""
+        start, end = self.flux_time
+        tolerance = 1e-9 * (end - start)
+
+        data_times = [rate.x_array for rate in flow_rates if rate.is_array_source()]
+        if not data_times:
+            raise ValueError(
+                f"The tank '{self.name}' needs at least one mass flow rate given "
+                + "as an array or a .csv file when discretize is None."
+            )
+        for times in data_times:
+            if times[0] > start + tolerance or times[-1] < end - tolerance:
+                raise ValueError(
+                    f"The mass flow rate data of the tank '{self.name}' goes from "
+                    + f"{times[0]} s to {times[-1]} s, but it must cover the flux "
+                    + f"time, from {start} s to {end} s, when discretize is None."
+                )
+        if any(rate.is_callable_source() for rate in flow_rates):
+            # The data may be too coarse for the callables
+            data_times.append(np.linspace(start, end, 100))
+
+        # Time stamps that only differ by rounding are the same time step
+        times = np.unique(np.concatenate([[start, end], *data_times]))
+        times = times[(times >= start) & (times <= end)]
+        is_new = np.diff(times) > tolerance
+        first = times[np.concatenate(([True], is_new))]
+        last = times[np.concatenate((is_new, [True]))]
+        return first, last
+
+    @staticmethod
+    def _values_around(rate, first, last):
+        """Values of a flow rate just before the ``first`` and just after the
+        ``last`` time stamp of each time step. They only differ at a step."""
+        if not rate.is_array_source():
+            return np.array([[rate.get_value_opt(t) for t in first]] * 2, dtype=float)
+        times, values = rate.x_array, rate.y_array
+        before = np.interp(first, times, values)
+        after = np.interp(last, times, values)
+        size = len(times)
+        index = np.minimum(np.searchsorted(times, first, side="left"), size - 1)
+        before = np.where(times[index] == first, values[index], before)
+        index = np.maximum(np.searchsorted(times, last, side="right") - 1, 0)
+        after = np.where(times[index] == last, values[index], after)
+        return before, after
 
     def to_dict(self, **kwargs):
         data = super().to_dict(**kwargs)

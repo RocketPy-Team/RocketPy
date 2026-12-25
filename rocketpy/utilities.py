@@ -343,7 +343,8 @@ def fin_flutter_analysis(
         considering the variation of the speed of sound with altitude.
     safety_factor : rocketpy.Function
         The Safety Factor for the fin flutter as a function of time, defined as
-        the flutter Mach Number divided by the freestream Mach Number.
+        the flutter Mach Number divided by the freestream Mach Number. The times
+        at which the freestream Mach Number is zero are left out.
     """
     # Collect the distinct geometries of every trapezoidal fin set and
     # individual fin
@@ -444,10 +445,25 @@ def _flutter_safety_factor(flight, flutter_mach):
     rocketpy.Function
         The safety factor for the fin flutter analysis.
     """
-    safety_factor = flutter_mach / flight.mach_number
-    safety_factor.set_title("Fin Flutter Safety Factor")
-    safety_factor.set_outputs("Safety Factor")
-    return safety_factor
+    time, mach = flight.mach_number[:, 0], flight.mach_number[:, 1]
+    # Without wind, Mach is zero until liftoff and the ratio is undefined there
+    defined = mach > 0
+    if np.count_nonzero(defined) < 2:
+        raise ValueError(
+            "The fin flutter safety factor requires at least two time samples "
+            "with a positive Mach number."
+        )
+    safety_factor = flutter_mach(time[defined]) / mach[defined]
+    # The ratio is very large just after liftoff, where a spline oscillates and
+    # can become negative. pchip stays between the neighboring samples.
+    return Function(
+        np.column_stack((time[defined], safety_factor)),
+        inputs="Time (s)",
+        outputs="Safety Factor",
+        interpolation="pchip",
+        extrapolation="constant",
+        title="Fin Flutter Safety Factor",
+    )
 
 
 def _flutter_plots(flight, flutter_mach, safety_factor, *, filename=None):

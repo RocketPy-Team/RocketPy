@@ -171,6 +171,86 @@ def test_fin_flutter_analysis_matches_martin(
     assert safety_factor(0) == pytest.approx(expected / 0.8, rel=1e-9)
 
 
+def test_fin_flutter_analysis_without_wind(flight_calisto_robust):
+    """Without wind the Mach number is zero on the pad, where the safety factor
+    is undefined. Those points are left out, and the rest is the ratio of the
+    flutter and the freestream Mach numbers.
+
+    Parameters
+    ----------
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, in an atmosphere without wind.
+    """
+    mach = flight_calisto_robust.mach_number
+    assert mach[0, 1] == 0
+
+    flutter_mach, safety_factor = utilities.fin_flutter_analysis(
+        fin_thickness=2 / 1000,
+        shear_modulus=10e9,
+        flight=flight_calisto_robust,
+        see_prints=False,
+        see_graphs=False,
+    )
+
+    time = safety_factor[:, 0]
+    assert len(time) == np.count_nonzero(mach[:, 1] > 0)
+    assert safety_factor[:, 1] == pytest.approx(
+        np.array(flutter_mach(time)) / np.array(mach(time)), rel=1e-9
+    )
+    assert safety_factor(10) == pytest.approx(flutter_mach(10) / mach(10), rel=5e-3)
+    # The interpolation should not take the curve below its lowest sample
+    dense_time = np.linspace(0, time[-1], 20001)
+    assert min(safety_factor(dense_time)) >= safety_factor[:, 1].min() * (1 - 1e-9)
+
+
+@patch("matplotlib.pyplot.show")
+def test_fin_flutter_analysis_without_wind_output(
+    mock_show, flight_calisto_robust, capsys
+):
+    """Tests the prints and graphs for a flight without wind.
+
+    Parameters
+    ----------
+    mock_show : mock
+        Mock of matplotlib.pyplot.show function.
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, in an atmosphere without wind.
+    """
+    _, safety_factor = utilities.fin_flutter_analysis(
+        fin_thickness=2 / 1000,
+        shear_modulus=10e9,
+        flight=flight_calisto_robust,
+        see_prints=True,
+        see_graphs=True,
+    )
+
+    min_safety_factor = safety_factor[:, 1].min()
+    assert f"Min safety factor={min_safety_factor:.3f}" in capsys.readouterr().out
+    mock_show.assert_called()
+
+
+def test_flutter_safety_factor_with_different_time_samples():
+    """The flutter Mach number is evaluated at the times of the freestream Mach
+    number, so the two do not need to share the same samples."""
+    flight = SimpleNamespace(mach_number=Function([(0, 0), (1, 0.5), (2, 1), (3, 0.5)]))
+    flutter_mach = Function([(0, 2), (3, 5)], interpolation="linear")
+
+    safety_factor = utilities._flutter_safety_factor(flight, flutter_mach)
+
+    assert safety_factor[:, 0] == pytest.approx([1, 2, 3])
+    assert safety_factor[:, 1] == pytest.approx([6, 4, 10])
+
+
+@pytest.mark.parametrize("last_mach", [0, 0.1])
+def test_flutter_safety_factor_needs_two_positive_mach_samples(last_mach):
+    """A flight that stays on the pad has no safety factor to interpolate."""
+    flight = SimpleNamespace(mach_number=Function([(0, 0), (1, 0), (2, last_mach)]))
+    flutter_mach = Function([(0, 2), (1, 2), (2, 2)])
+
+    with pytest.raises(ValueError, match="at least two time samples"):
+        utilities._flutter_safety_factor(flight, flutter_mach)
+
+
 def _constant_flight(fins, pressure, mach_number):
     """Minimal stand-in for a Flight with constant pressure and Mach number,
     whose rocket has the given fins added in order."""
