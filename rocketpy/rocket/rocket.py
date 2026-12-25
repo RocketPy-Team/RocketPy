@@ -1046,12 +1046,14 @@ class Rocket:
 
         Notes
         -----
-        1. The `com_to_cdm_function` plus `center_of_mass` should be equal
-        to `center_of_dry_mass_position` at every time step.
-        2. The function uses 1000 linear samples over the burn interval,
-        sampled mass/position domains and declared tank-flux intervals.
-        Constant extrapolation applies outside that range. Its second
-        derivative between samples is zero.
+        1. The `com_to_cdm_function` plus `center_of_mass` equals
+        `center_of_dry_mass_position`. This is exact at the times stored in
+        the function and, between them, holds to within the error of a
+        straight line drawn from one stored time to the next.
+        2. The function is stored as a table of values over the time in which
+        the propellant mass changes (the burn and the flow of each tank). It
+        is constant before and after that time. The stored times are those of
+        the thrust curve and of the propellant and tank data.
 
         Returns
         -------
@@ -1068,17 +1070,26 @@ class Rocket:
             * self.motor.propellant_mass
             / self.total_mass
         )
-        bounds = list(self.motor.burn_time)
-        for function in (
-            self.motor.propellant_mass,
-            self.center_of_propellant_position,
-        ):
-            if function.is_array_source():
-                bounds.extend(function.x_array[[0, -1]])
+        # Sampled with straight lines between points, so ignition and burnout
+        # give no acceleration spike. The times are the ones the motor already
+        # uses: the thrust curve, the propellant tables and the tank tables.
+        functions = [self.motor.thrust, self.motor.propellant_mass]
+        times = list(self.motor.burn_time)
+        if hasattr(self.motor, "solid"):  # the grain of a hybrid motor
+            functions.append(self.motor.solid.propellant_mass)
         for positioned_tank in getattr(self.motor, "positioned_tanks", []):
-            bounds.extend(positioned_tank["tank"].flux_time)
-        start, end = min(bounds), max(bounds)
-        self.com_to_cdm_function.set_discrete(start, end, 1000, "linear", "constant")
+            tank = positioned_tank["tank"]
+            times.extend(tank.flux_time)
+            functions.append(tank.fluid_mass)
+        for function in functions:
+            if function.is_array_source():
+                times.extend(function.x_array)
+        times = np.unique(times)
+        self.com_to_cdm_function = Function(
+            np.column_stack([times, self.com_to_cdm_function(times)]),
+            interpolation="linear",
+            extrapolation="constant",
+        )
         self.com_to_cdm_function.set_inputs("Time (s)")
         self.com_to_cdm_function.set_outputs("Z Coordinate COM to CDM (m)")
         self.com_to_cdm_function.set_title("Z Coordinate COM to CDM")
