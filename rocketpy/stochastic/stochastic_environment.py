@@ -1,5 +1,7 @@
 """Defines the StochasticEnvironment class."""
 
+import copy
+
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 
 from .stochastic_model import StochasticModel
@@ -164,8 +166,9 @@ class StochasticEnvironment(StochasticModel):
     def create_object(self):
         """Creates an Environment object from the randomly generated input
         arguments. The environment object is not recreated to avoid having to
-        reestablish the atmospheric model. Instead, attributes are changed
-        directly.
+        reestablish the atmospheric model. Instead, the sampled attributes are
+        set on a shallow copy of it, so the Environment given to this model
+        keeps the values the user set.
 
         Parameters
         ----------
@@ -183,18 +186,19 @@ class StochasticEnvironment(StochasticModel):
         member attribute.
         """
         generated_dict = next(self.dict_generator())
+        environment = copy.copy(self.obj)
         factors = {}
         member_selected = False
         for key, value in generated_dict.items():
             # special case for ensemble member
             # TODO: Generalize create_object() with a env.ensemble_member setter
             if key == "ensemble_member":
-                self.obj.select_ensemble_member(value)
+                environment.select_ensemble_member(value)
                 member_selected = True
             elif "factor" in key:
                 factors[key.replace("_factor", "")] = value
             else:
-                setattr(self.obj, key, value)
+                setattr(environment, key, value)
 
         # Applied last, and not where the loop met them: select_ensemble_member
         # rebuilds the wind from the member's own profile, so a factor scaled in
@@ -203,9 +207,9 @@ class StochasticEnvironment(StochasticModel):
             if member_selected:
                 # The member just loaded is the baseline. The construction-time
                 # one belongs to whichever member was active back then.
-                baseline = getattr(self.obj, attribute_name)
+                baseline = getattr(environment, attribute_name)
             else:
                 # Construction-time value, so repeated calls do not compound.
                 baseline = getattr(self, f"_{attribute_name}")
-            setattr(self.obj, attribute_name, baseline * factor)
-        return self.obj
+            setattr(environment, attribute_name, baseline * factor)
+        return environment
