@@ -3,7 +3,7 @@ from numbers import Real
 import numpy as np
 import pytest
 
-from rocketpy.exceptions import StochasticValueError
+from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.rocket.aero_surface import FreeFormFins
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
@@ -506,3 +506,43 @@ def test_rail_button_height_can_be_given_with_its_own_nominal(calisto):
     )
 
     assert stochastic.create_object().button_height == pytest.approx(0.02, abs=0.002)
+
+
+@pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
+def test_an_unsupported_motor_type_raises_a_typed_error(
+    request, calisto_robust, motor_fixture
+):
+    """A raw HybridMotor or LiquidMotor used to be stored as is and only fail
+    later in ``_create_get_position`` with an unrelated ``AttributeError`` on
+    ``.obj``. It must now raise a ``StochasticTypeError`` that names the class
+    and points at the supported types and the GenericMotor workaround."""
+    motor = request.getfixturevalue(motor_fixture)
+    stochastic = StochasticRocket(rocket=calisto_robust)
+
+    with pytest.raises(StochasticTypeError) as excinfo:
+        stochastic.add_motor(motor, position=-1.0)
+
+    message = str(excinfo.value)
+    assert type(motor).__name__ in message
+    assert "SolidMotor" in message
+    assert "GenericMotor" in message
+
+
+@pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
+def test_a_rejected_motor_keeps_the_existing_one(request, calisto, motor_fixture):
+    """A rejected add_motor must not drop the motor already on the rocket.
+
+    The "only one motor" reset used to run before the type check, so passing an
+    unsupported motor raised and still emptied self.motors, leaving the
+    stochastic rocket without a motor.
+    """
+    motor = request.getfixturevalue(motor_fixture)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.add_motor(calisto.motor, position=-1.0)
+    before = len(stochastic.motors)
+    assert before == 1
+
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(motor, position=-1.0)
+
+    assert len(stochastic.motors) == before
