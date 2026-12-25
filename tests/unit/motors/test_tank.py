@@ -758,9 +758,15 @@ def test_mass_flow_rate_tank_without_discretization_callable():
 
 
 @pytest.mark.parametrize(
-    "attribute", ["liquid_center_of_mass", "gas_center_of_mass", "center_of_mass"]
+    "attribute, gas_flow_out",
+    [
+        ("liquid_center_of_mass", 0),
+        ("gas_center_of_mass", 1e-4),
+        # Leaves 5e-6 kg of gas: the total mass is clamped, the gas volume is not
+        ("center_of_mass", 0.995e-4),
+    ],
 )
-def test_tank_center_of_mass_source_matches_clamped_values(attribute):
+def test_tank_center_of_mass_source_matches_clamped_values(attribute, gas_flow_out):
     """The clamped centers of mass of a drained tank must be stored in the
     Function source, not only in its evaluation, so that serialization and
     Functions rebuilt from the source give the same values."""
@@ -775,7 +781,7 @@ def test_tank_center_of_mass_source_matches_clamped_values(attribute):
         liquid_mass_flow_rate_in=0,
         liquid_mass_flow_rate_out=0.9,
         gas_mass_flow_rate_in=0,
-        gas_mass_flow_rate_out=0,
+        gas_mass_flow_rate_out=gas_flow_out,
     )
     center_of_mass = getattr(tank, attribute)
 
