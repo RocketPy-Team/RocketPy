@@ -17,7 +17,7 @@ from ._encoders import RocketPyDecoder, RocketPyEncoder
 from .environment.environment import Environment
 from .mathutils.function import Function
 from .plots.plot_helpers import show_or_save_plot
-from .rocket.aero_surface import TrapezoidalFins
+from .rocket.aero_surface import TrapezoidalFin, TrapezoidalFins
 
 if TYPE_CHECKING:  # pragma: no cover
     from .simulation.flight import Flight
@@ -302,6 +302,7 @@ def fin_flutter_analysis(
     see_graphs=True,
     *,
     filename=None,
+    fins=None,
 ):
     """Calculate and plot the Fin Flutter velocity using the pressure profile
     provided by the selected atmospheric model. It uses the flutter boundary
@@ -312,8 +313,15 @@ def fin_flutter_analysis(
     method, so it is not conservative.
     These results are only estimates of a real problem and may not be useful for
     fins made from non-isotropic materials.
-    Currently, this function works if only a single set of fins is added,
-    otherwise it will use the last set of fins added to the rocket.
+    Both fin sets (``TrapezoidalFins``) and individual fins
+    (``TrapezoidalFin``) are considered. Currently, this function analyzes a
+    single fin geometry: if fins with different geometries are added, the
+    critical one (the geometry with the lowest flutter Mach number) is used
+    and a warning naming it is issued. That choice assumes that all fins share
+    the given ``fin_thickness`` and ``shear_modulus``. For fins of different
+    thicknesses or materials, such as thin canards and thicker main fins,
+    analyze each fin set on its own with ``fins`` and its own thickness and
+    shear modulus.
 
     Parameters
     ----------
@@ -332,6 +340,10 @@ def fin_flutter_analysis(
         plot will be shown instead of saved. Supported file endings are: eps,
         jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg, svgz, tif, tiff and webp
         (these are the formats supported by matplotlib).
+    fins : TrapezoidalFins | TrapezoidalFin | list, optional
+        The fin set(s) or individual fin(s) to analyze, which must be made of
+        the given thickness and material. By default None, in which case all
+        trapezoidal fins of the rocket are considered.
 
     Return
     ------
@@ -343,26 +355,50 @@ def fin_flutter_analysis(
         the flutter Mach Number divided by the freestream Mach Number. The times
         at which the freestream Mach Number is zero are left out.
     """
-    found_fin = False
-    surface_area = None
-    aspect_ratio = None
-    lambda_ = None
-
-    # First, we need identify if there is at least one fin set in the rocket
-    for aero_surface in flight.rocket.fins:
-        if isinstance(aero_surface, TrapezoidalFins):
-            root_chord = aero_surface.root_chord
-            surface_area = (aero_surface.tip_chord + root_chord) * aero_surface.span / 2
-            aspect_ratio = aero_surface.span * aero_surface.span / surface_area
-            lambda_ = aero_surface.tip_chord / root_chord
-            if not found_fin:
-                found_fin = True
-            else:
-                warnings.warn("More than one fin set found. The last one will be used.")
-    if not found_fin:  # pragma: no cover
-        raise AttributeError(
-            "There is no TrapezoidalFins in the rocket, can't run Flutter Analysis."
+    # Collect the distinct geometries of every trapezoidal fin set and
+    # individual fin
+    if fins is None:
+        fin_surfaces = flight.rocket.aerodynamic_surfaces.get_by_type(
+            (TrapezoidalFins, TrapezoidalFin)
         )
+    else:
+        fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
+        if not fin_surfaces:
+            raise ValueError("fins must contain at least one fin set or fin.")
+        for fin in fin_surfaces:
+            if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
+                raise TypeError(
+                    "fins must be TrapezoidalFins or TrapezoidalFin objects, "
+                    f"got {type(fin).__name__}."
+                )
+    fin_geometries = []
+    for aero_surface in fin_surfaces:
+        geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
+        if not any(np.allclose(geometry, other) for other in fin_geometries):
+            fin_geometries.append(geometry)
+
+    if not fin_geometries:  # pragma: no cover
+        raise AttributeError(
+            "There is no TrapezoidalFins or TrapezoidalFin in the rocket, can't "
+            "run Flutter Analysis."
+        )
+    # Pressure and Mach number do not depend on the fin, so the geometry with
+    # the lowest flutter Mach number is the critical one for the whole flight
+    root_chord, tip_chord, span = min(fin_geometries, key=_flutter_geometry_factor)
+    if len(fin_geometries) > 1:
+        warnings.warn(
+            "More than one fin geometry found. Only the critical one (root chord "
+            f"{root_chord} m, tip chord {tip_chord} m, span {span} m), which has "
+            "the lowest flutter Mach number for the given fin thickness and shear "
+            "modulus, is used in the flutter analysis. If the fins differ in "
+            "thickness or material, analyze each of them with the 'fins' "
+            "argument.",
+            stacklevel=2,
+        )
+
+    surface_area = (tip_chord + root_chord) * span / 2
+    aspect_ratio = span * span / surface_area
+    lambda_ = tip_chord / root_chord
 
     # Calculate variables
     flutter_mach = _flutter_mach_number(
@@ -390,6 +426,15 @@ def fin_flutter_analysis(
     # silently discarded (they were previously only returned when
     # ``see_graphs=False`` and otherwise only logged at INFO level).
     return flutter_mach, safety_factor
+
+
+def _flutter_geometry_factor(geometry):
+    """Returns the part of the squared flutter Mach number that depends on the
+    fin geometry, for a fixed fin thickness. Lower values flutter first."""
+    root_chord, tip_chord, span = geometry
+    aspect_ratio = span * span / ((tip_chord + root_chord) * span / 2)
+    lambda_ = tip_chord / root_chord
+    return (aspect_ratio + 2) / (root_chord**3 * aspect_ratio**3 * (lambda_ + 1))
 
 
 def _flutter_mach_number(
