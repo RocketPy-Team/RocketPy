@@ -780,6 +780,10 @@ class StochasticModel:
                     raise StochasticTypeError(
                         "`airfoil` tuples must have a string as the second item"
                     )
+                if member[1] not in ("degrees", "radians"):
+                    raise StochasticValueError(
+                        "Airfoil angle unit must be 'degrees' or 'radians'."
+                    )
                 if isinstance(member[0], list):
                     shape = np.shape(member[0])
                     if len(shape) != 2 or shape[1] != 2:
