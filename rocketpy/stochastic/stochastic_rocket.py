@@ -949,6 +949,7 @@ class StochasticRocket(StochasticModel):
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
+                button_height=rail_buttons.button_height,
             )
 
         for parachute in self.parachutes:
