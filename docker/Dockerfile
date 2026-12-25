@@ -28,4 +28,5 @@ COPY . .
 CMD [ "python3", "-c", "import platform;import sys; print('Python ', sys.version, ' running on ', platform.platform())" ]
 
 # Install the rocketpy package # TODO: check if I can put this in editable mode
-RUN pip install .
+# The tests need these extras. `animation` is left out: VTK crashes without a display.
+RUN pip install ".[env-analysis,monte-carlo,maps]"

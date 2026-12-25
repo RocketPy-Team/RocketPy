@@ -1,12 +1,13 @@
 version: '3.8'
 
+# The tests need these extras. `animation` is left out: VTK crashes without a display.
 services:
   python311-linux:
     image: python:3.11
     volumes:
       - ..:/app
     working_dir: /app
-    command: bash -c "pip install . && pip install -r requirements-tests.txt && pytest && cd rocketpy && pytest --doctest-modules"
+    command: bash -c "pip install '.[env-analysis,monte-carlo,maps]' && pip install -r requirements-tests.txt && pytest && cd rocketpy && pytest --doctest-modules"
     logging:
       options:
         max-size: "10m"
@@ -17,7 +18,7 @@ services:
     volumes:
       - ..:/app
     working_dir: /app
-    command: bash -c "pip install . && pip install -r requirements-tests.txt && pytest && cd rocketpy && pytest --doctest-modules"
+    command: bash -c "pip install '.[env-analysis,monte-carlo,maps]' && pip install -r requirements-tests.txt && pytest && cd rocketpy && pytest --doctest-modules"
     logging:
       options:
         max-size: "10m"
