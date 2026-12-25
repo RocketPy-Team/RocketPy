@@ -536,6 +536,16 @@ def test_set_rail_button(calisto):
     ].position.z == pytest.approx(0.2, 1e-12)
 
 
+@pytest.mark.parametrize("button_height", [None, 0.02])
+def test_rail_button_height_survives_from_dict(calisto, button_height):
+    """The height used to be dropped when a rocket was rebuilt from its dict."""
+    calisto.set_rail_buttons(0.2, -0.5, button_height=button_height)
+
+    rocket = Rocket.from_dict(calisto.to_dict())
+
+    assert rocket.rail_buttons[0].component.button_height == button_height
+
+
 def test_evaluate_total_mass(calisto_motorless):
     """Tests the evaluate_total_mass method of the Rocket class.
     Both with respect to return instances and expected behaviour.

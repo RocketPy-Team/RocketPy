@@ -132,6 +132,88 @@ def tests_import_eng_asserts_read_values_correctly(cesaroni_m1670):
     ]
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_import_eng_non_ascii_comment(tmp_path, encoding):
+    """Tests that a UTF-8 comment is read, regardless of the locale encoding."""
+    comment = "; Júpiter – 2号機"
+    eng_file = tmp_path / "motor.eng"
+    eng_file.write_bytes(
+        f"{comment}\nK1 75 757 0 3.1 5.2 X\n0.5 100.0\n1.0 0.0\n".encode(encoding)
+    )
+
+    comments, description, data_points = SolidMotor.import_eng(str(eng_file))
+
+    assert comments == [comment]
+    assert description == ["K1", "75", "757", "0", "3.1", "5.2", "X"]
+    assert data_points == [[0, 0], [0.5, 100.0], [1.0, 0.0]]
+
+
+def test_import_eng_name_in_locale_encoding(tmp_path):
+    """Tests that a name saved in the locale encoding is read. Earlier versions
+    of export_eng wrote such files."""
+    eng_file = tmp_path / "motor.eng"
+    with open(eng_file, "w", encoding="locale") as file:
+        file.write("K1° 75 757 0 3.1 5.2 X\n0.5 100.0\n1.0 0.0\n")
+
+    _, description, data_points = SolidMotor.import_eng(str(eng_file))
+
+    assert description[0] == "K1°"
+    assert data_points == [[0, 0], [0.5, 100.0], [1.0, 0.0]]
+
+
+@pytest.mark.parametrize("byte_order_mark", [b"", b"\xef\xbb\xbf"])
+def test_import_eng_undecodable_comment(tmp_path, byte_order_mark):
+    """Tests that an invalid byte in a comment does not prevent the thrust curve
+    from being read."""
+    eng_file = tmp_path / "motor.eng"
+    eng_file.write_bytes(
+        byte_order_mark + b"; \x81 \nK1 75 757 0 3.1 5.2 X\n0.5 100.0\n1.0 0.0\n"
+    )
+
+    comments, description, data_points = SolidMotor.import_eng(str(eng_file))
+
+    assert len(comments) == 1
+    assert description == ["K1", "75", "757", "0", "3.1", "5.2", "X"]
+    assert data_points == [[0, 0], [0.5, 100.0], [1.0, 0.0]]
+
+
+def test_import_eng_undecodable_data_point(tmp_path):
+    """Tests that an invalid byte in a data point raises an error instead of
+    changing the thrust curve."""
+    # With the byte order mark, the result does not depend on the locale encoding
+    eng_file = tmp_path / "motor.eng"
+    eng_file.write_bytes(
+        b"\xef\xbb\xbfK1 75 757 0 3.1 5.2 X\n0.5 100.0\n1.0 \x9620.0\n"
+    )
+
+    with pytest.raises(ValueError, match="Invalid character in data point"):
+        SolidMotor.import_eng(str(eng_file))
+
+
+def test_import_eng_ignores_byte_order_mark(tmp_path):
+    """Tests that a leading byte order mark is not read as part of the
+    description."""
+    eng_file = tmp_path / "motor.eng"
+    eng_file.write_bytes(
+        "K1 75 757 0 3.1 5.2 X\n0.5 100.0\n1.0 0.0\n".encode("utf-8-sig")
+    )
+
+    _, description, data_points = SolidMotor.import_eng(str(eng_file))
+
+    assert description == ["K1", "75", "757", "0", "3.1", "5.2", "X"]
+    assert data_points == [[0, 0], [0.5, 100.0], [1.0, 0.0]]
+
+
+def test_export_eng_non_ascii_motor_name(tmp_path, cesaroni_m1670):
+    """Tests that a non-ASCII motor name survives an export and an import."""
+    eng_file = str(tmp_path / "motor.eng")
+    cesaroni_m1670.export_eng(file_name=eng_file, motor_name="Júpiter-2号機")
+
+    _, description, _ = cesaroni_m1670.import_eng(eng_file)
+
+    assert description[0] == "Júpiter-2号機"
+
+
 def tests_export_eng_asserts_exported_values_correct(cesaroni_m1670):
     """Tests the export_eng method. It checks whether the exported values
     of the thrust curve still match data_points.
