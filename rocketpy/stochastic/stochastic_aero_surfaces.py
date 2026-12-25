@@ -38,7 +38,9 @@ class StochasticNoseCone(StochasticModel):
     length : tuple, list, int, float
         Length of the nose cone in meters.
     kind : list[str]
-        List with a string representing the kind of nose cone.
+        List with a string representing the kind of nose cone. This is a
+        fixed parameter: it cannot be varied between simulations, so at
+        most one value may be passed.
     base_radius : tuple, list, int, float
         Nose cone base radius in meters.
     bluffness : tuple, list, int, float
@@ -50,13 +52,11 @@ class StochasticNoseCone(StochasticModel):
         List with the name of the NoseCone. This attribute can not be randomized.
     """
 
-    # TODO: Never vary the kind of the nose cone. Fixed parameter.
-
     def __init__(
         self,
         nosecone,
         length=None,
-        kind=None,  # TODO: Never vary the kind of the nose cone. Fixed parameter.
+        kind=None,
         base_radius=None,
         bluffness=None,
         rocket_radius=None,
@@ -97,14 +97,15 @@ class StochasticNoseCone(StochasticModel):
 
     def _validate_kind(self, kind):
         """Validates the kind input. If the kind input argument is not None, it
-        must be a list of strings."""
+        must be a list with a single string, since the kind of the nose cone
+        is a fixed parameter that cannot be varied between simulations."""
         if kind is not None:
-            # TODO: Never vary the kind of the nose cone. It is a fixed parameter.
             if not (
                 isinstance(kind, list)
                 and all(isinstance(member, str) for member in kind)
             ):
                 raise StochasticTypeError("`kind` must be a list of strings")
+            self._validate_fixed_parameter("kind", kind)
 
     def create_object(self):
         """Creates and returns a NoseCone object from the randomly generated
@@ -132,8 +133,9 @@ class StochasticTrapezoidalFins(StochasticModel):
     object : TrapezoidalFins
         TrapezoidalFins object to be used for validation.
     n : list[int]
-        List with an integer representing the number of fins. This attribute
-        can be randomized.
+        List with an integer representing the number of fins. This is a
+        fixed parameter: it cannot be varied between simulations, so at
+        most one value may be passed.
     root_chord : tuple, list, int, float
         Root chord of the fins in meters.
     tip_chord : tuple, list, int, float
@@ -157,7 +159,7 @@ class StochasticTrapezoidalFins(StochasticModel):
     def __init__(
         self,
         trapezoidal_fins,
-        n=None,  # TODO: Never vary the number of fins. It is a fixed parameter.
+        n=None,
         root_chord=None,
         tip_chord=None,
         span=None,
@@ -194,8 +196,8 @@ class StochasticTrapezoidalFins(StochasticModel):
         airfoil : list[tuple]
             List of tuples in the form of (airfoil file path, airfoil name).
         """
-        # TODO: never vary the number of fins. It is a fixed parameter.
         self._validate_positive_int_list("n", n)
+        self._validate_fixed_parameter("n", n)
         self._validate_airfoil(airfoil)
         super().__init__(
             trapezoidal_fins,
@@ -237,8 +239,9 @@ class StochasticEllipticalFins(StochasticModel):
     object : EllipticalFins
         EllipticalFins object to be used for validation.
     n : list[int]
-        List with an integer representing the number of fins. This attribute
-        can be randomized.
+        List with an integer representing the number of fins. This is a
+        fixed parameter: it cannot be varied between simulations, so at
+        most one value may be passed.
     root_chord : tuple, list, int, float
         Root chord of the fins in meters.
     span : tuple, list, int, float
@@ -284,8 +287,8 @@ class StochasticEllipticalFins(StochasticModel):
         airfoil : list[tuple]
             List of tuples in the form of (airfoil file path, airfoil name).
         """
-        # TODO: never vary the number of fins. It is a fixed parameter.
         self._validate_positive_int_list("n", n)
+        self._validate_fixed_parameter("n", n)
         self._validate_airfoil(airfoil)
         super().__init__(
             elliptical_fins,
@@ -324,8 +327,9 @@ class StochasticFreeFormFins(StochasticModel):
     object : FreeFormFins
         FreeFormFins object to be used for validation.
     n : list[int]
-        List with an integer representing the number of fins. This attribute
-        can be randomized.
+        List with an integer representing the number of fins. This is a
+        fixed parameter: it cannot be varied between simulations, so at
+        most one value may be passed.
     shape_points : tuple, list, numpy.ndarray, int, float
         The (x, y) points defining the fin outline, in meters. Unlike the other
         fin sets, this geometry is a whole list of points rather than a single
@@ -406,8 +410,8 @@ class StochasticFreeFormFins(StochasticModel):
         airfoil : list[tuple], optional
             List of tuples in the form of (airfoil file path, airfoil name).
         """
-        # TODO: never vary the number of fins. It is a fixed parameter.
         self._validate_positive_int_list("n", n)
+        self._validate_fixed_parameter("n", n)
         self._validate_airfoil(airfoil)
         shape_points = self._validate_shape_points(shape_points)
         super().__init__(

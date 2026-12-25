@@ -693,6 +693,33 @@ class StochasticModel:
             if not all(member >= 0 for member in input_value):
                 raise StochasticValueError(error_msg)
 
+    def _validate_fixed_parameter(self, input_name, input_value):
+        """
+        Validate that a fixed design parameter is not varied.
+
+        Some attributes are design choices rather than uncertainties, so
+        sampling a different value for each simulation is not meaningful.
+        A single value (or ``None``, which keeps the nominal value of the
+        object passed) is accepted; more than one candidate value raises.
+
+        Parameters
+        ----------
+        input_name : str
+            Name of the input argument.
+        input_value : list
+            Value of the input argument.
+
+        Raises
+        ------
+        StochasticValueError
+            If more than one value is passed for the fixed parameter.
+        """
+        if isinstance(input_value, list) and len(input_value) > 1:
+            raise StochasticValueError(
+                f"`{input_name}` is a fixed parameter and cannot be varied "
+                "between simulations; pass a single value instead."
+            )
+
     def _reset_custom_samplers(self, seed):
         """Seed each sampler, and each shared generator once.
 

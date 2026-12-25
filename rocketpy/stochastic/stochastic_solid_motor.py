@@ -41,7 +41,8 @@ class StochasticSolidMotor(StochasticMotorModel):
     nozzle_radius : int, float, tuple, list
         Nozzle radius of the motor in meters.
     grain_number : list[int]
-        Number of grains in the motor. This attribute can not be randomized.
+        Number of grains in the motor. This is a fixed parameter: it cannot
+        be varied between simulations, so at most one value may be passed.
     grain_density : int, float, tuple, list
         Density of the grains in the motor in kilograms per meters cubed.
     grain_outer_radius : int, float, tuple, list
@@ -80,7 +81,7 @@ class StochasticSolidMotor(StochasticMotorModel):
         dry_inertia_13=None,
         dry_inertia_23=None,
         nozzle_radius=None,
-        grain_number=None,  # TODO: can't vary the number of grains.
+        grain_number=None,
         grain_density=None,
         grain_outer_radius=None,
         grain_initial_inner_radius=None,
