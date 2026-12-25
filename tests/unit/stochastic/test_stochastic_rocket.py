@@ -594,3 +594,28 @@ def test_rail_buttons_on_the_body_follow_the_sampled_radius(calisto):
 
     assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius
     assert rocket.radius == 2 * calisto.radius
+
+
+def test_rail_button_radius_equal_up_to_rounding_follows_the_sampled_radius(calisto):
+    calisto.radius = 6 * 0.0254 / 2  # 0.07619999999999999
+    buttons = calisto.set_rail_buttons(0.2, -0.5, radius=0.0762)
+    stochastic = StochasticRocket(rocket=calisto, radius=[0.09])
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.rocket_radius == 0.09
+
+
+def test_rail_buttons_follow_the_radius_kept_when_configured(calisto):
+    """The body is sampled around the radius the rocket had when the stochastic
+    rocket was made, so the buttons are compared with that one too.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.001)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+    calisto.radius = 0.08
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius
