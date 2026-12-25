@@ -1,6 +1,7 @@
 # pylint: disable=unused-argument
 import json
 import os
+import warnings
 from unittest.mock import patch
 
 import matplotlib as plt
@@ -164,26 +165,108 @@ def test_monte_carlo_plots_all_save(monte_carlo_calisto_pre_loaded):
         _post_test_file_cleanup()
 
 
-def test_monte_carlo_export_ellipses_to_kml(monte_carlo_calisto_pre_loaded):
-    """Tests the export_ellipses_to_kml method of the MonteCarlo class.
+@pytest.mark.parametrize(
+    ("ellipse_type", "expected_names", "expected_colors", "unexpected_name"),
+    [
+        (
+            "all",
+            [f"Impact Ellipse {i}" for i in range(1, 4)]
+            + [f"Apogee Ellipse {i}" for i in range(1, 4)],
+            ["ffff0000"] * 3 + ["ff00ff00"] * 3,
+            None,
+        ),
+        (
+            "impact",
+            [f"Impact Ellipse {i}" for i in range(1, 4)],
+            ["ffff0000"] * 3,
+            "Apogee Ellipse",
+        ),
+        (
+            "apogee",
+            [f"Apogee Ellipse {i}" for i in range(1, 4)],
+            ["ff00ff00"] * 3,
+            "Impact Ellipse",
+        ),
+    ],
+)
+def test_monte_carlo_export_ellipses_to_kml(
+    tmp_path,
+    ellipse_type,
+    expected_names,
+    expected_colors,
+    unexpected_name,
+):
+    """Exports only the requested ellipses with their own names and colors."""
+    # Arrange
+    filename = tmp_path / f"monte_carlo_{ellipse_type}.kml"
+    monte_carlo = MonteCarlo.__new__(MonteCarlo)
+    monte_carlo.results = {
+        "apogee_x": [8, 8, 12, 12],
+        "apogee_y": [19, 21, 19, 21],
+        "x_impact": [-8, -8, -2, -2],
+        "y_impact": [2.5, 5.5, 2.5, 5.5],
+    }
 
-    Parameters
-    ----------
-    monte_carlo_calisto_pre_loaded : MonteCarlo
-        The MonteCarlo object, this is a pytest fixture.
-    """
-    try:
-        assert (
-            monte_carlo_calisto_pre_loaded.export_ellipses_to_kml(
-                filename="monte_carlo_class_example.kml",
-                origin_lat=32.990254,
-                origin_lon=-106.974998,
-                type="all",
-            )
-            is None
+    # Act
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        result = monte_carlo.export_ellipses_to_kml(
+            filename=str(filename),
+            origin_lat=32.990254,
+            origin_lon=-106.974998,
+            type=ellipse_type,
         )
-    finally:
-        _post_test_file_cleanup()
+
+    # Assert
+    assert result is None
+    kml_text = filename.read_text(encoding="utf-8")
+    for name in expected_names:
+        assert f"<name>{name}</name>" in kml_text
+    for color in set(expected_colors):
+        assert kml_text.count(f"<color>{color}</color>") == expected_colors.count(
+            color
+        )
+    if unexpected_name is not None:
+        assert unexpected_name not in kml_text
+
+
+@pytest.mark.parametrize(
+    ("ellipse_type", "missing_key", "expected_message"),
+    [
+        ("apogee", "apogee_x", "No apogee data found. Ellipse export failed."),
+        ("impact", "x_impact", "No impact data found. Ellipse export failed."),
+    ],
+)
+def test_monte_carlo_export_ellipses_to_kml_missing_data(
+    tmp_path,
+    ellipse_type,
+    missing_key,
+    expected_message,
+):
+    """Reports missing ellipse data as an export failure and writes no file."""
+    # Arrange
+    filename = tmp_path / f"missing_{ellipse_type}.kml"
+    monte_carlo = MonteCarlo.__new__(MonteCarlo)
+    results = {
+        "apogee_x": [8, 8, 12, 12],
+        "apogee_y": [19, 21, 19, 21],
+        "x_impact": [-8, -8, -2, -2],
+        "y_impact": [2.5, 5.5, 2.5, 5.5],
+    }
+    monte_carlo.results = {
+        key: value for key, value in results.items() if key != missing_key
+    }
+
+    # Act / Assert
+    with pytest.raises(KeyError, match=expected_message):
+        monte_carlo.export_ellipses_to_kml(
+            filename=str(filename),
+            origin_lat=32.990254,
+            origin_lon=-106.974998,
+            type=ellipse_type,
+        )
+
+    assert not filename.exists()
 
 
 @pytest.mark.slow

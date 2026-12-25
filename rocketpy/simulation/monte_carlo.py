@@ -1801,68 +1801,62 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 apogee_x = np.array(self.results["apogee_x"])
                 apogee_y = np.array(self.results["apogee_y"])
             except KeyError as e:
-                raise KeyError("No apogee data found. Skipping apogee ellipses.") from e
+                raise KeyError(
+                    "No apogee data found. Ellipse export failed."
+                ) from e
 
         if type in ["all", "impact"]:
             try:
                 impact_x = np.array(self.results["x_impact"])
                 impact_y = np.array(self.results["y_impact"])
             except KeyError as e:
-                raise KeyError("No impact data found. Skipping impact ellipses.") from e
+                raise KeyError(
+                    "No impact data found. Ellipse export failed."
+                ) from e
 
-        apogee_ellipses, impact_ellipses = generate_monte_carlo_ellipses(
-            impact_x,
-            impact_y,
-            apogee_x,
-            apogee_y,
+        impact_ellipses, apogee_ellipses = generate_monte_carlo_ellipses(
+            apogee_x=apogee_x,
+            apogee_y=apogee_y,
+            impact_x=impact_x,
+            impact_y=impact_y,
+            n_apogee=[1, 2, 3] if type in ["all", "apogee"] else [],
+            n_impact=[1, 2, 3] if type in ["all", "impact"] else [],
         )
 
-        outputs = []
-
+        ellipse_sets = []
         if type in ["all", "impact"]:
-            outputs.extend(
-                generate_monte_carlo_ellipses_coordinates(
-                    impact_ellipses, origin_lat, origin_lon, resolution=resolution
-                )
-            )
-
+            ellipse_sets.append(("Impact", colors[0], impact_ellipses))
         if type in ["all", "apogee"]:
-            outputs.extend(
-                generate_monte_carlo_ellipses_coordinates(
-                    apogee_ellipses, origin_lat, origin_lon, resolution=resolution
-                )
-            )
-
-        if all(isinstance(output, list) for output in outputs):
-            kml_data = [
-                [(coord[1], coord[0]) for coord in output] for output in outputs
-            ]
-        else:
-            raise ValueError("Each element in outputs must be a list")
+            ellipse_sets.append(("Apogee", colors[1], apogee_ellipses))
 
         kml = simplekml.Kml()
 
-        for i, points in enumerate(kml_data):
-            if i < len(impact_ellipses):
-                name = f"Impact Ellipse {i + 1}"
-                ellipse_color = colors[0]  # default is blue
-            else:
-                name = f"Apogee Ellipse {i + 1 - len(impact_ellipses)}"
-                ellipse_color = colors[1]  # default is green
+        for ellipse_type, ellipse_color, ellipses in ellipse_sets:
+            outputs = generate_monte_carlo_ellipses_coordinates(
+                ellipses, origin_lat, origin_lon, resolution=resolution
+            )
+            if not all(isinstance(output, list) for output in outputs):
+                raise ValueError("Each element in outputs must be a list")
 
-            mult_ell = kml.newmultigeometry(name=name)
-            mult_ell.newpolygon(
-                outerboundaryis=points,
-                name=name,
-            )
-            # Setting ellipse style
-            mult_ell.tessellate = 1
-            mult_ell.visibility = 1
-            mult_ell.style.linestyle.color = ellipse_color
-            mult_ell.style.linestyle.width = 3
-            mult_ell.style.polystyle.color = simplekml.Color.changealphaint(
-                80, ellipse_color
-            )
+            kml_data = [
+                [(coord[1], coord[0]) for coord in output] for output in outputs
+            ]
+            for i, points in enumerate(kml_data):
+                name = f"{ellipse_type} Ellipse {i + 1}"
+
+                mult_ell = kml.newmultigeometry(name=name)
+                mult_ell.newpolygon(
+                    outerboundaryis=points,
+                    name=name,
+                )
+                # Setting ellipse style
+                mult_ell.tessellate = 1
+                mult_ell.visibility = 1
+                mult_ell.style.linestyle.color = ellipse_color
+                mult_ell.style.linestyle.width = 3
+                mult_ell.style.polystyle.color = simplekml.Color.changealphaint(
+                    80, ellipse_color
+                )
 
         kml.newpoint(
             name="Launch Pad",
