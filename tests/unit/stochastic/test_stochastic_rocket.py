@@ -485,3 +485,24 @@ def test_rail_button_height_reaches_the_created_rocket(calisto, declared, expect
 
     assert rocket.rail_buttons[0].component.button_height == expected
     assert stochastic.last_rnd_dict["rail_buttons"][0]["button_height"] == expected
+
+
+@pytest.mark.parametrize("declared", [0.002, (0.002, "normal")])
+def test_rail_button_height_deviation_needs_a_nominal(calisto, declared):
+    """Without a nominal height the deviation was accepted, and the first
+    ``create_object`` failed with a ``TypeError``.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+
+    with pytest.raises(StochasticValueError, match="button_height"):
+        StochasticRailButtons(rail_buttons=buttons, button_height=declared)
+
+
+def test_rail_button_height_can_be_given_with_its_own_nominal(calisto):
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+
+    stochastic = StochasticRailButtons(
+        rail_buttons=buttons, button_height=(0.02, 0.0001)
+    )
+
+    assert stochastic.create_object().button_height == pytest.approx(0.02, abs=0.002)

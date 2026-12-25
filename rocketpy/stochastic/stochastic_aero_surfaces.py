@@ -796,6 +796,11 @@ class StochasticRailButtons(StochasticModel):
             button_height=button_height,
             name=None,
         )
+        if isinstance(self.button_height, tuple) and self.button_height[0] is None:
+            raise StochasticValueError(
+                "'button_height': the rail buttons have no height, so give it as "
+                "(nominal, standard_deviation)."
+            )
 
     def create_object(self):
         """Creates and returns a RailButtons object from the randomly generated
