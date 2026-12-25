@@ -1913,63 +1913,47 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         if type not in ["all", "impact", "apogee"]:
             raise ValueError("Invalid type. Options are 'all', 'impact' and 'apogee'")
 
-        apogee_x = np.array([])
-        apogee_y = np.array([])
-        impact_x = np.array([])
-        impact_y = np.array([])
+        # The set that is not exported gets no ellipses.
+        ellipses_data = {"n_impact": [], "n_apogee": []}
         if type in ["all", "apogee"]:
             try:
-                apogee_x = np.array(self.results["apogee_x"])
-                apogee_y = np.array(self.results["apogee_y"])
+                ellipses_data["apogee_x"] = np.array(self.results["apogee_x"])
+                ellipses_data["apogee_y"] = np.array(self.results["apogee_y"])
             except KeyError as e:
-                raise KeyError("No apogee data found. Skipping apogee ellipses.") from e
+                raise KeyError(
+                    "No apogee data found. The ellipses were not exported."
+                ) from e
+            ellipses_data["n_apogee"] = [1, 2, 3]
 
         if type in ["all", "impact"]:
             try:
-                impact_x = np.array(self.results["x_impact"])
-                impact_y = np.array(self.results["y_impact"])
+                ellipses_data["impact_x"] = np.array(self.results["x_impact"])
+                ellipses_data["impact_y"] = np.array(self.results["y_impact"])
             except KeyError as e:
-                raise KeyError("No impact data found. Skipping impact ellipses.") from e
+                raise KeyError(
+                    "No impact data found. The ellipses were not exported."
+                ) from e
+            ellipses_data["n_impact"] = [1, 2, 3]
 
-        apogee_ellipses, impact_ellipses = generate_monte_carlo_ellipses(
-            impact_x,
-            impact_y,
-            apogee_x,
-            apogee_y,
+        impact_ellipses, apogee_ellipses = generate_monte_carlo_ellipses(
+            **ellipses_data
         )
-
-        outputs = []
-
-        if type in ["all", "impact"]:
-            outputs.extend(
-                generate_monte_carlo_ellipses_coordinates(
-                    impact_ellipses, origin_lat, origin_lon, resolution=resolution
-                )
-            )
-
-        if type in ["all", "apogee"]:
-            outputs.extend(
-                generate_monte_carlo_ellipses_coordinates(
-                    apogee_ellipses, origin_lat, origin_lon, resolution=resolution
-                )
-            )
-
-        if all(isinstance(output, list) for output in outputs):
-            kml_data = [
-                [(coord[1], coord[0]) for coord in output] for output in outputs
-            ]
-        else:
-            raise ValueError("Each element in outputs must be a list")
 
         kml = simplekml.Kml()
 
-        for i, points in enumerate(kml_data):
-            if i < len(impact_ellipses):
-                name = f"Impact Ellipse {i + 1}"
-                ellipse_color = colors[0]  # default is blue
-            else:
-                name = f"Apogee Ellipse {i + 1 - len(impact_ellipses)}"
-                ellipse_color = colors[1]  # default is green
+        ellipses_to_export = [
+            (f"{label} Ellipse {i}", color, ellipse)
+            for label, color, ellipses in (
+                ("Impact", colors[0], impact_ellipses),  # default is blue
+                ("Apogee", colors[1], apogee_ellipses),  # default is green
+            )
+            for i, ellipse in enumerate(ellipses, start=1)
+        ]
+        for name, ellipse_color, ellipse in ellipses_to_export:
+            coordinates = generate_monte_carlo_ellipses_coordinates(
+                [ellipse], origin_lat, origin_lon, resolution=resolution
+            )[0]
+            points = [(lon, lat) for lat, lon in coordinates]
 
             mult_ell = kml.newmultigeometry(name=name)
             mult_ell.newpolygon(

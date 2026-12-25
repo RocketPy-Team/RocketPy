@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import types
+import xml.etree.ElementTree as ET
 from collections import namedtuple
 from unittest.mock import patch
 
@@ -1519,3 +1520,78 @@ def test_a_torn_outputs_write_rolls_both_files_back(tmp_path):
         json.loads(row)  # every surviving row must still parse
     assert [json.loads(row)["index"] for row in errors] == [2]
     assert mc.num_of_loaded_sims == 2
+
+
+def _read_kml_ellipses(path):
+    """Maps the name of each ellipse to its line color and mean latitude."""
+    ns = {"k": "http://www.opengis.net/kml/2.2"}
+    root = ET.parse(path).getroot()
+    colors = {
+        f"#{style.get('id')}": style.find("k:LineStyle/k:color", ns).text
+        for style in root.iter(f"{{{ns['k']}}}Style")
+        if style.find("k:LineStyle/k:color", ns) is not None
+    }
+    ellipses = {}
+    for placemark in root.iter(f"{{{ns['k']}}}Placemark"):
+        if placemark.find("k:MultiGeometry", ns) is None:
+            continue
+        points = placemark.find(".//k:coordinates", ns).text.split()
+        ellipses[placemark.find("k:name", ns).text] = (
+            colors[placemark.find("k:styleUrl", ns).text],
+            np.mean([float(point.split(",")[1]) for point in points]),
+        )
+    return ellipses
+
+
+@pytest.mark.parametrize(
+    "export_type, exported",
+    [
+        ("impact", ("Impact",)),
+        ("apogee", ("Apogee",)),
+        ("all", ("Impact", "Apogee")),
+    ],
+)
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_export_ellipses_to_kml_labels_each_set(tmp_path, export_type, exported):
+    """Each ellipse has the name, the color and the position of its own set."""
+    mc = MockMonteCarlo()
+    # The impact points are north of the origin and the apogee points south.
+    mc.results = {
+        "x_impact": [0, 100, 200, 100],
+        "y_impact": [5000, 5100, 5000, 4900],
+        "apogee_x": [0, 100, 200, 100],
+        "apogee_y": [-5000, -5100, -5000, -4900],
+    }
+
+    mc.export_ellipses_to_kml(
+        str(tmp_path / "ellipses.kml"),
+        origin_lat=0,
+        origin_lon=0,
+        type=export_type,
+        colors=("ff111111", "ff222222"),
+    )
+
+    ellipses = _read_kml_ellipses(tmp_path / "ellipses.kml")
+    assert list(ellipses) == [
+        f"{name} Ellipse {i}" for name in exported for i in (1, 2, 3)
+    ]
+    for name, (color, latitude) in ellipses.items():
+        if name.startswith("Impact"):
+            assert color == "ff111111"
+            assert latitude > 0
+        else:
+            assert color == "ff222222"
+            assert latitude < 0
+
+
+@pytest.mark.parametrize("missing", ["impact", "apogee"])
+def test_export_ellipses_to_kml_without_data(tmp_path, missing):
+    """The export fails when a requested set is not in the results."""
+    mc = MockMonteCarlo()
+    mc.results = {"x_impact": [0, 1, 2], "y_impact": [0, 2, 1]}
+    if missing == "impact":
+        mc.results = {"apogee_x": [0, 1, 2], "apogee_y": [0, 2, 1]}
+
+    with pytest.raises(KeyError, match=f"No {missing} data found.*not exported"):
+        mc.export_ellipses_to_kml(str(tmp_path / "ellipses.kml"), 0, 0)
+    assert not (tmp_path / "ellipses.kml").exists()
