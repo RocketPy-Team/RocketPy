@@ -155,6 +155,10 @@ class StochasticRocket(StochasticModel):
         self.aerodynamic_surfaces = Components()
         self.rail_buttons = Components()
         self.air_brakes = []
+        # The controller each brake was added with, keyed by the brake
+        # itself: pairing by index would desync if ``air_brakes`` were
+        # cleared or edited directly.
+        self.__air_brake_controllers = {}
         self.parachutes = []
         self.__components_map = {}
         super().__init__(
@@ -532,7 +536,7 @@ class StochasticRocket(StochasticModel):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
         self._validate_new_component(air_brakes)
         self.air_brakes.append(air_brakes)
-        self.air_brake_controller = controller
+        self.__air_brake_controllers[air_brakes] = controller
 
     def add_cp_eccentricity(self, x=None, y=None):
         """Moves line of action of aerodynamic forces to simulate an
@@ -913,13 +917,15 @@ class StochasticRocket(StochasticModel):
             surface, position_rnd = self._create_surface(component_surface)
             rocket.add_surfaces(surface, position_rnd)
 
-        for air_brake in self.air_brakes:
-            air_brake = self._create_air_brake(air_brake)
+        for stochastic_air_brake in self.air_brakes:
+            air_brake = self._create_air_brake(stochastic_air_brake)
+            controller = self.__air_brake_controllers[stochastic_air_brake]
             _controller = _Controller(
                 interactive_objects=air_brake,
-                controller_function=self.air_brake_controller.base_controller_function,
-                sampling_rate=self.air_brake_controller.sampling_rate,
-                initial_observed_variables=self.air_brake_controller.initial_observed_variables,
+                controller_function=controller.base_controller_function,
+                sampling_rate=controller.sampling_rate,
+                initial_observed_variables=controller.initial_observed_variables,
+                name=controller.name,
             )
             rocket.air_brakes.append(air_brake)
             rocket._add_controllers(_controller)
