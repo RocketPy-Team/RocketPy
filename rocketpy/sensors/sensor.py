@@ -163,6 +163,7 @@ class Sensor(ABC):
         self._counter = 0
         self._save_data = self._save_data_single
         self._random_walk_drift = 0
+        self._placement_drifts = []
         self.normal_vector = Vector([0, 0, 0])
 
         # Each sensor draws its noise from its own generator
@@ -190,9 +191,11 @@ class Sensor(ABC):
 
     def _reset(self, simulated_rocket):
         """Reset the sensor data for a new simulation."""
+        self._counter = 0
         self._random_walk_drift = (
             Vector([0, 0, 0]) if isinstance(self._random_walk_drift, Vector) else 0
         )
+        self._placement_drifts = []
         self.measured_data = []
         if self._attached_rockets[simulated_rocket] > 1:
             self.measured_data = [
@@ -815,15 +818,22 @@ class ScalarSensor(Sensor):
         )
 
         # random walk
-        self._random_walk_drift = (
-            self._random_walk_drift
-            + self._rng.normal(0, self.random_walk_variance**0.5)
+        random_walk_step = (
+            self._rng.normal(0, self.random_walk_variance**0.5)
             * self.random_walk_density
             / self.sampling_rate**0.5
         )
+        # The placement counter advances when the measurement is saved. Grow
+        # the drift list up to the current placement, in case a placement
+        # saved a sample without adding a walk step.
+        while self._counter >= len(self._placement_drifts):
+            self._placement_drifts.append(0)
+        self._placement_drifts[self._counter] += random_walk_step
 
         # add noise
-        value += white_noise + self._random_walk_drift + self.constant_bias
+        value += (
+            white_noise + self._placement_drifts[self._counter] + self.constant_bias
+        )
 
         return value
 
