@@ -389,6 +389,11 @@ class Tank(ABC):
             centroid.set_interpolation()
             centroid.set_extrapolation()
 
+        # Without discretization the time steps are those of the input data,
+        # which can be few and uneven, so a spline could overshoot them
+        if not self.discretize:
+            centroid.set_interpolation("linear")
+
         return centroid
 
     @funcify_method("Time (s)", "Center of mass of gas (m)")
@@ -418,6 +423,11 @@ class Tank(ABC):
             centroid.set_interpolation()
             centroid.set_extrapolation()
 
+        # Without discretization the time steps are those of the input data,
+        # which can be few and uneven, so a spline could overshoot them
+        if not self.discretize:
+            centroid.set_interpolation("linear")
+
         return centroid
 
     @funcify_method("Time (s)", "Center of mass of Fluid (m)")
@@ -446,6 +456,11 @@ class Tank(ABC):
             center_of_mass.set_source(source)
             center_of_mass.set_interpolation()
             center_of_mass.set_extrapolation()
+
+        # Without discretization the time steps are those of the input data,
+        # which can be few and uneven, so a spline could overshoot them
+        if not self.discretize:
+            center_of_mass.set_interpolation("linear")
 
         return center_of_mass
 

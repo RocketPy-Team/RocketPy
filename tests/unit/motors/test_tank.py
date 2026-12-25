@@ -789,3 +789,31 @@ def test_tank_center_of_mass_source_matches_clamped_values(attribute, gas_flow_o
     npt.assert_allclose(
         center_of_mass.source[:, 1], center_of_mass(center_of_mass.source[:, 0])
     )
+
+
+@pytest.mark.parametrize(
+    "attribute", ["liquid_center_of_mass", "gas_center_of_mass", "center_of_mass"]
+)
+def test_tank_center_of_mass_without_discretization_stays_in_tank(attribute):
+    """With discretize=None the centers of mass use the few, uneven time steps
+    of the flow data, so they are interpolated linearly: a spline would go
+    far below the tank bottom between them."""
+    tank = MassFlowRateBasedTank(
+        name="sparse tank",
+        geometry=CylindricalTank(0.1, 1 / np.pi),
+        flux_time=(0, 10),
+        initial_liquid_mass=9,
+        initial_gas_mass=0.001,
+        liquid=Fluid("water", 1000),
+        gas=Fluid("air", 1),
+        liquid_mass_flow_rate_in=0,
+        liquid_mass_flow_rate_out=[(0, 0), (0.1, 1), (9, 1), (9.1, 0), (10, 0)],
+        gas_mass_flow_rate_in=0,
+        gas_mass_flow_rate_out=0,
+        discretize=None,
+    )
+    center_of_mass = getattr(tank, attribute)
+    values = center_of_mass(np.linspace(0, 10, 10001))
+
+    assert min(values) >= tank.geometry.bottom - 1e-12
+    assert max(values) <= tank.geometry.top + 1e-12
