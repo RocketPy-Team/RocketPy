@@ -98,6 +98,9 @@ class StochasticEnvironment(StochasticModel):
             datum=None,
             timezone=None,
         )
+        # Cached now, because create_object later writes samples onto self.obj.
+        self._nominal("latitude")
+        self._nominal("longitude")
         self._validate_ensemble(ensemble_member, environment)
 
     def _validate_ensemble(self, ensemble_member, environment):
