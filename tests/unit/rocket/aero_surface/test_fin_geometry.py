@@ -391,7 +391,8 @@ def test_elliptical_fins_roll_forcing_matches_strip_integral(span, root_chord):
     """The roll forcing arm is the chord-weighted mean distance to the roll axis.
 
     The expected arm is integrated numerically over the fin shape. The same
-    outline given as a free form fin must lead to the same arm.
+    outline given as a free form fin must lead to nearly the same arm (its strip
+    sum is 1.8% low).
     """
     # Arrange
     n, radius, diameter = 4, 0.0635, 0.127

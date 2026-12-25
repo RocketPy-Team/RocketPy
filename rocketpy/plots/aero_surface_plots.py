@@ -577,6 +577,8 @@ class _EllipticalFinsPlots(_FinsPlots):
 
         # Mean Aerodynamic Chord # From Barrowman's theory
         yma_length = 8 * self.aero_surface.root_chord / (3 * np.pi)
+        # Span at which the local chord equals the mean aerodynamic chord
+        yma_span = self.aero_surface.span * np.sqrt(9 * np.pi**2 - 64) / (3 * np.pi)
         yma_start = (self.aero_surface.root_chord - yma_length) / 2
         yma_end = (
             self.aero_surface.root_chord
@@ -584,7 +586,7 @@ class _EllipticalFinsPlots(_FinsPlots):
         )
         yma_line = plt.Line2D(
             (yma_start, yma_end),
-            (self.aero_surface.Yma, self.aero_surface.Yma),
+            (yma_span, yma_span),
             label="Mean Aerodynamic Chord",
             color="#467821",
         )
@@ -647,6 +649,8 @@ class _EllipticalFinPlots(_FinPlots):
 
         # Mean Aerodynamic Chord # From Barrowman's theory
         yma_length = 8 * self.aero_surface.root_chord / (3 * np.pi)
+        # Span at which the local chord equals the mean aerodynamic chord
+        yma_span = self.aero_surface.span * np.sqrt(9 * np.pi**2 - 64) / (3 * np.pi)
         yma_start = (self.aero_surface.root_chord - yma_length) / 2
         yma_end = (
             self.aero_surface.root_chord
@@ -654,7 +658,7 @@ class _EllipticalFinPlots(_FinPlots):
         )
         yma_line = plt.Line2D(
             (yma_start, yma_end),
-            (self.aero_surface.Yma, self.aero_surface.Yma),
+            (yma_span, yma_span),
             label="Mean Aerodynamic Chord",
             color="#467821",
         )

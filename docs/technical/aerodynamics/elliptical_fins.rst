@@ -142,7 +142,7 @@ Solving the integral:
 .. note::
 
     On a trapezoidal fin, the local chord at :math:`Y_{ma}` equals :math:`c_{ma}`.
-    That does not hold for other shapes. On an elliptical fin the chord equals
+    That does not hold in general for other shapes. On an elliptical fin the chord equals
     :math:`c_{ma}` at :math:`0.529 \, S`, while the lift acts at
     :math:`0.424 \, S`.
 
