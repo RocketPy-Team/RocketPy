@@ -41,6 +41,69 @@ def _noise_sequence(sensor, n=16):
     return [tuple(sensor.apply_noise(Vector([0.0, 0.0, 0.0]))) for _ in range(n)]
 
 
+@pytest.mark.parametrize("sensor_class", [Accelerometer, Gyroscope])
+@pytest.mark.parametrize("seed", [3, 42])
+@pytest.mark.parametrize(
+    "density,variance", [(0.01, 1.0), ([0.0, 0.01, 0.02], [1.0, 4.0, 9.0])]
+)
+def test_inertial_random_walk_accumulates(sensor_class, seed, density, variance):
+    """The random walk is the cumulative sum of its independent steps (#1282)."""
+    sampling_rate = 100
+    sensor = sensor_class(
+        sampling_rate=sampling_rate,
+        noise_density=0,
+        random_walk_density=density,
+        random_walk_variance=variance,
+        seed=seed,
+    )
+    n = 32
+    # Each measurement consumes three white-noise draws and three walk draws.
+    draws = np.random.default_rng(seed).standard_normal((n, 6))[:, 3:]
+    steps = draws * np.sqrt(variance) * np.asarray(density) / np.sqrt(sampling_rate)
+
+    actual = _noise_sequence(sensor, n)
+
+    np.testing.assert_allclose(actual, np.cumsum(steps, axis=0), atol=1e-14)
+
+
+@pytest.mark.parametrize("sensor_class", [Accelerometer, Gyroscope])
+def test_random_walk_magnitude(sensor_class):
+    """The final drift across seeds has the specified diffusion on each axis."""
+    n = 1000
+    sampling_rate = 100
+    density = 0.01
+    final = []
+    for seed in range(500):
+        sensor = sensor_class(
+            sampling_rate=sampling_rate,
+            noise_density=0,
+            random_walk_density=density,
+            seed=seed,
+        )
+        for _ in range(n):
+            sample = sensor.apply_noise(Vector([0.0, 0.0, 0.0]))
+        final.append(tuple(sample))
+    expected = np.sqrt(n) * density / np.sqrt(sampling_rate)
+    np.testing.assert_allclose(np.std(final, axis=0), expected, rtol=0.1)
+
+
+@pytest.mark.parametrize("sensor_class", [Accelerometer, Gyroscope])
+def test_repeated_sensor_placements_have_independent_walks(sensor_class):
+    """Each placement accumulates only its own steps, also after a reset."""
+    sensor = sensor_class(sampling_rate=100, random_walk_density=0.01, seed=42)
+    rocket = object()
+    sensor._attached_rockets[rocket] = 2
+    rng = np.random.default_rng(42)
+    for _ in range(2):
+        sensor._reset(rocket)
+        for _ in range(8):
+            sample = sensor.apply_noise(Vector([0.0, 0.0, 0.0]))
+            sensor._save_data(tuple(sample))
+        draws = rng.standard_normal((4, 2, 6))[:, :, 3:]
+        expected = np.cumsum(draws, axis=0) * 0.001
+        np.testing.assert_allclose(sensor.measured_data, expected.transpose(1, 0, 2))
+
+
 def test_same_seed_is_reproducible():
     assert _noise_sequence(_accelerometer(42)) == _noise_sequence(_accelerometer(42))
 
