@@ -835,7 +835,7 @@ class StochasticRocket(StochasticModel):
             component_stochastic_rail_buttons.position
         )
         upper_button_position_rnd = (
-            rail_buttons.buttons_distance + lower_button_position_rnd
+            rail_buttons.buttons_distance * self.obj._csys + lower_button_position_rnd
         )
         self.last_rnd_dict["rail_buttons"].append(stochastic_rail_buttons.last_rnd_dict)
         self.last_rnd_dict["rail_buttons"][-1]["lower_button_position"] = (

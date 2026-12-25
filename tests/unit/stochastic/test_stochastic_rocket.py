@@ -506,3 +506,33 @@ def test_rail_button_height_can_be_given_with_its_own_nominal(calisto):
     )
 
     assert stochastic.create_object().button_height == pytest.approx(0.02, abs=0.002)
+
+
+@pytest.mark.parametrize(
+    "orientation, upper, lower",
+    [("tail_to_nose", 0.2, -0.5), ("nose_to_tail", -0.2, 0.5)],
+)
+def test_logged_upper_button_position_follows_the_orientation(
+    orientation, upper, lower
+):
+    """The distance used to be added for ``nose_to_tail`` rockets too, which
+    logged an upper button below the lower one.
+    """
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+        coordinate_system_orientation=orientation,
+    )
+    buttons = rocket.set_rail_buttons(upper, lower)
+    stochastic = StochasticRocket(rocket=rocket)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[lower])
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["upper_button_position"] == pytest.approx(upper)
+    assert sampled.rail_buttons[0].component.buttons_distance == pytest.approx(0.7)
