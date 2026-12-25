@@ -1,8 +1,8 @@
 version: '3.8'
 
 services:
-  python310-linux:
-    image: python:3.10
+  python311-linux:
+    image: python:3.11
     volumes:
       - ..:/app
     working_dir: /app
@@ -12,8 +12,8 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  python312-linux:
-    image: python:3.12
+  python315-linux:
+    image: python:3.15
     volumes:
       - ..:/app
     working_dir: /app
