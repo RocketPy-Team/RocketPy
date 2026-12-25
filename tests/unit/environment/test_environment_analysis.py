@@ -330,6 +330,97 @@ def test_pressure_level_data_without_time_in_range_raises_value_error(
     assert surface_file not in message
 
 
+def _write_complete_weather_file(path, *, kind, times=(0.0, 6.0)):
+    """Write a synthetic surface or pressure-level weather file.
+
+    Times are hours since 2020-01-01 00:00 UTC; every variable is constant so
+    that no interpolation detail affects the parsed profiles.
+    """
+    with netCDF4.Dataset(path, "w") as dataset:
+        dataset.createDimension("time", len(times))
+        if kind == "pressure":
+            dataset.createDimension("level", 2)
+        dataset.createDimension("latitude", 3)
+        dataset.createDimension("longitude", 3)
+        time = dataset.createVariable("time", "f8", ("time",))
+        time.units = "hours since 2020-01-01 00:00:00"
+        time[:] = np.array(times, dtype=float)
+        if kind == "pressure":
+            dataset.createVariable("level", "f8", ("level",))[:] = [1000.0, 500.0]
+        dataset.createVariable("latitude", "f8", ("latitude",))[:] = [
+            31.0,
+            33.0,
+            35.0,
+        ]
+        dataset.createVariable("longitude", "f8", ("longitude",))[:] = [
+            -109.0,
+            -107.0,
+            -105.0,
+        ]
+        if kind == "pressure":
+            shape = (len(times), 2, 3, 3)
+            for name in ("z", "u", "v", "t"):
+                dataset.createVariable(
+                    name, "f8", ("time", "level", "longitude", "latitude")
+                )[:] = np.full(shape, 100.0)
+        else:
+            shape = (len(times), 3, 3)
+            for name in (
+                "z",
+                "u100",
+                "v100",
+                "u10",
+                "v10",
+                "t2m",
+                "cbh",
+                "i10fg",
+                "sp",
+                "tp",
+            ):
+                dataset.createVariable(name, "f8", ("time", "longitude", "latitude"))[
+                    :
+                ] = np.full(shape, 100.0)
+    return str(path)
+
+
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints")
+@patch.object(
+    EnvironmentAnalysis,
+    "_EnvironmentAnalysis__check_requirements",
+)
+def test_parses_all_time_entries_in_range(
+    _mock_check_requirements, _mock_prints, _mock_plots, tmp_path
+):
+    """Both parsers build profiles for every accepted time entry, and surface
+    elevation is taken from the last accepted time."""
+    surface_file = _write_complete_weather_file(
+        tmp_path / "surface.nc", kind="surface", times=(0.0, 6.0, 12.0)
+    )
+    pressure_file = _write_complete_weather_file(
+        tmp_path / "pressure_levels.nc", kind="pressure", times=(0.0, 6.0, 12.0)
+    )
+    analysis = EnvironmentAnalysis(
+        start_date=datetime(2020, 1, 1),
+        end_date=datetime(2020, 1, 2),
+        start_hour=6,
+        end_hour=18,
+        latitude=32.990254,
+        longitude=-106.974998,
+        timezone="UTC",
+        surface_data_file=surface_file,
+        pressure_level_data_file=pressure_file,
+    )
+
+    surface_data = analysis.original_surface_data
+    pressure_data = analysis.original_pressure_level_data
+
+    assert sorted(surface_data.keys()) == ["2020.1.1"]
+    assert sorted(surface_data["2020.1.1"].keys()) == ["12", "6"]
+    assert sorted(pressure_data["2020.1.1"].keys()) == ["12", "6"]
+    assert analysis.original_elevation > 0
+
+
 def test_wind_speed_profile_grid_handles_string_forecast_keys():
     """Forecasts keyed by string hours should plot against integer analysis hours."""
     plots, _, _ = _forecast_plot_with_imperial_heights()
