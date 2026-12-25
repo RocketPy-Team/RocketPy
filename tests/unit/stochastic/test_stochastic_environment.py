@@ -124,3 +124,23 @@ def test_create_object_without_a_member_still_scales_the_construction_value():
     winds = [float(stochastic.create_object().wind_velocity_x(500)) for _ in range(3)]
 
     assert winds == pytest.approx([20.0, 20.0, 20.0], rel=1e-9)
+
+
+def test_create_object_leaves_the_users_environment_unchanged():
+    """A study samples its own copy, so a later study starts from the user's values."""
+    environment = Environment(latitude=32.99, longitude=-106.97, elevation=1400)
+    first = StochasticEnvironment(
+        environment, elevation=(1400, 50), latitude=(32.99, 1)
+    )
+    first._set_stochastic(7)
+    samples = [first.create_object() for _ in range(3)]
+
+    assert environment.elevation == 1400
+    assert environment.latitude == 32.99
+    assert samples[-1] is not environment
+    assert samples[-1].elevation != 1400
+
+    second = StochasticEnvironment(environment)
+    created = second.create_object()
+    assert created.elevation == 1400
+    assert created.latitude == 32.99
