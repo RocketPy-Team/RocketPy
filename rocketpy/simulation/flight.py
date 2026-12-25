@@ -3940,21 +3940,29 @@ class Flight:
     @property
     def max_rail_button1_normal_force(self):
         """Maximum upper rail button normal force, in Newtons."""
+        if self.out_of_rail_time_index == 0 or len(self.rocket.rail_buttons) == 0:
+            return 0.0
         return np.abs(self.rail_button1_normal_force.y_array).max()
 
     @property
     def max_rail_button1_shear_force(self):
         """Maximum upper rail button shear force, in Newtons."""
+        if self.out_of_rail_time_index == 0 or len(self.rocket.rail_buttons) == 0:
+            return 0.0
         return np.abs(self.rail_button1_shear_force.y_array).max()
 
     @property
     def max_rail_button2_normal_force(self):
         """Maximum lower rail button normal force, in Newtons."""
+        if self.out_of_rail_time_index == 0 or len(self.rocket.rail_buttons) == 0:
+            return 0.0
         return np.abs(self.rail_button2_normal_force.y_array).max()
 
     @property
     def max_rail_button2_shear_force(self):
         """Maximum lower rail button shear force, in Newtons."""
+        if self.out_of_rail_time_index == 0 or len(self.rocket.rail_buttons) == 0:
+            return 0.0
         return np.abs(self.rail_button2_shear_force.y_array).max()
 
     @cached_property
@@ -4020,6 +4028,15 @@ class Flight:
                 UserWarning,
             )
             return (null_moment, 0.0, null_moment, 0.0)
+
+        if self.out_of_rail_time_index == 0:
+            warnings.warn(
+                "Trying to calculate rail button bending moments without a "
+                "rail phase defined. Setting moments to zero.",
+                UserWarning,
+            )
+            return (null_moment, 0.0, null_moment, 0.0)
+
         upper_button_position = (
             rail_buttons_tuple.component.buttons_distance
             + rail_buttons_tuple.position.z
