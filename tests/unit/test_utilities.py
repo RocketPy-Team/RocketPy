@@ -706,3 +706,63 @@ def test_enable_logging_messages_are_captured(caplog):
         logger.info("test message from flight")
 
     assert "test message from flight" in caplog.text
+
+
+def _main_fins_and_canards():
+    main_fins = TrapezoidalFins(
+        n=4, root_chord=0.12, tip_chord=0.06, span=0.11, rocket_radius=0.05
+    )
+    canards = TrapezoidalFins(
+        n=4, root_chord=0.05, tip_chord=0.03, span=0.05, rocket_radius=0.05
+    )
+    return main_fins, canards
+
+
+def _flutter_mach(rocket_fins, fin_thickness, **kwargs):
+    flutter_mach, _ = utilities.fin_flutter_analysis(
+        fin_thickness=fin_thickness,
+        shear_modulus=2.6e9,
+        flight=_constant_flight(rocket_fins, 80000, 0.8),
+        see_prints=False,
+        see_graphs=False,
+        **kwargs,
+    )
+    return flutter_mach(0)
+
+
+def test_fin_flutter_analysis_fins_argument_selects_fin_set():
+    """Fins of different thicknesses are analyzed one set at a time: thin
+    canards flutter well before thicker main fins that look more critical
+    for a shared thickness."""
+    main_fins, canards = _main_fins_and_canards()
+    rocket_fins = [main_fins, canards]
+
+    with pytest.warns(UserWarning, match="analyze each of them with the 'fins'"):
+        _flutter_mach(rocket_fins, 0.005)
+    main_mach = _flutter_mach(rocket_fins, 0.005, fins=main_fins)
+    canard_mach = _flutter_mach(rocket_fins, 0.001, fins=canards)
+
+    assert main_mach == pytest.approx(1.44, abs=0.01)
+    assert canard_mach == pytest.approx(0.45, abs=0.01)
+    assert canard_mach == pytest.approx(_flutter_mach([canards], 0.001), rel=1e-12)
+
+
+def test_fin_flutter_analysis_fins_argument_accepts_individual_fins():
+    """A list of individual fins is one geometry, so no warning is issued."""
+    fins = _individual_fins(0.15, 0.06, 0.1)
+    other = _individual_fins(0.1, 0.05, 0.08)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        flutter_mach = _flutter_mach([*fins, *other], 0.003, fins=fins)
+
+    assert flutter_mach == pytest.approx(_flutter_mach(fins, 0.003), rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "fins, error", [([], ValueError), ("fins", TypeError), ([object()], TypeError)]
+)
+def test_fin_flutter_analysis_fins_argument_validation(fins, error):
+    main_fins, canards = _main_fins_and_canards()
+    with pytest.raises(error):
+        _flutter_mach([main_fins, canards], 0.005, fins=fins)

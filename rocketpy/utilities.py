@@ -302,6 +302,7 @@ def fin_flutter_analysis(
     see_graphs=True,
     *,
     filename=None,
+    fins=None,
 ):
     """Calculate and plot the Fin Flutter velocity using the pressure profile
     provided by the selected atmospheric model. It uses the flutter boundary
@@ -316,7 +317,11 @@ def fin_flutter_analysis(
     (``TrapezoidalFin``) are considered. Currently, this function analyzes a
     single fin geometry: if fins with different geometries are added, the
     critical one (the geometry with the lowest flutter Mach number) is used
-    and a warning naming it is issued.
+    and a warning naming it is issued. That choice assumes that all fins share
+    the given ``fin_thickness`` and ``shear_modulus``. For fins of different
+    thicknesses or materials, such as thin canards and thicker main fins,
+    analyze each fin set on its own with ``fins`` and its own thickness and
+    shear modulus.
 
     Parameters
     ----------
@@ -335,6 +340,10 @@ def fin_flutter_analysis(
         plot will be shown instead of saved. Supported file endings are: eps,
         jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg, svgz, tif, tiff and webp
         (these are the formats supported by matplotlib).
+    fins : TrapezoidalFins | TrapezoidalFin | list, optional
+        The fin set(s) or individual fin(s) to analyze, which must be made of
+        the given thickness and material. By default None, in which case all
+        trapezoidal fins of the rocket are considered.
 
     Return
     ------
@@ -348,10 +357,22 @@ def fin_flutter_analysis(
     """
     # Collect the distinct geometries of every trapezoidal fin set and
     # individual fin
+    if fins is None:
+        fin_surfaces = flight.rocket.aerodynamic_surfaces.get_by_type(
+            (TrapezoidalFins, TrapezoidalFin)
+        )
+    else:
+        fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
+        if not fin_surfaces:
+            raise ValueError("fins must contain at least one fin set or fin.")
+        for fin in fin_surfaces:
+            if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
+                raise TypeError(
+                    "fins must be TrapezoidalFins or TrapezoidalFin objects, "
+                    f"got {type(fin).__name__}."
+                )
     fin_geometries = []
-    for aero_surface in flight.rocket.aerodynamic_surfaces.get_by_type(
-        (TrapezoidalFins, TrapezoidalFin)
-    ):
+    for aero_surface in fin_surfaces:
         geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
         if not any(np.allclose(geometry, other) for other in fin_geometries):
             fin_geometries.append(geometry)
@@ -368,7 +389,10 @@ def fin_flutter_analysis(
         warnings.warn(
             "More than one fin geometry found. Only the critical one (root chord "
             f"{root_chord} m, tip chord {tip_chord} m, span {span} m), which has "
-            "the lowest flutter Mach number, is used in the flutter analysis.",
+            "the lowest flutter Mach number for the given fin thickness and shear "
+            "modulus, is used in the flutter analysis. If the fins differ in "
+            "thickness or material, analyze each of them with the 'fins' "
+            "argument.",
             stacklevel=2,
         )
 
