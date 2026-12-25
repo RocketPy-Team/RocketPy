@@ -221,4 +221,6 @@ class StochasticSolidMotor(StochasticMotorModel):
             ],
             interpolation_method=generated_dict["interpolate"],
             grains_bonded=self.obj.grains_bonded,
+            reference_pressure=self.obj.reference_pressure,
+            only_radial_burn=self.obj.only_radial_burn,
         )
