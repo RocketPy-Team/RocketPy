@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from rocketpy.exceptions import StochasticValueError
-from rocketpy.rocket.aero_surface import FreeFormFins
+from rocketpy.rocket.aero_surface import FreeFormFins, RailButtons
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic import (
@@ -567,3 +567,30 @@ def test_rail_buttons_keep_their_position_when_none_is_given(calisto):
     assert logged["lower_button_position"] == pytest.approx(-0.5)
     assert logged["upper_button_position"] == pytest.approx(0.2)
     assert sampled.rail_buttons[0].position.z == pytest.approx(-0.5)
+
+
+def test_custom_rail_button_radius_and_name_reach_the_created_rocket(calisto):
+    """Both used to be dropped: the radius fell back to the body radius and
+    the name to the default one.
+    """
+    buttons = RailButtons(buttons_distance=0.7, rocket_radius=0.05, name="My buttons")
+    calisto.add_surfaces(buttons, -0.5)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.001)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+
+    component, position = stochastic.create_object().rail_buttons[0]
+
+    assert component.rocket_radius == 0.05
+    assert component.name == "My buttons"
+    assert np.hypot(position.x, position.y) == pytest.approx(0.05)
+
+
+def test_rail_buttons_on_the_body_follow_the_sampled_radius(calisto):
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto, radius=[2 * calisto.radius])
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius
+    assert rocket.radius == 2 * calisto.radius
