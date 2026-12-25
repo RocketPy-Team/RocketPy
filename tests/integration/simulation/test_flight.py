@@ -5,7 +5,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from rocketpy import Flight, Rocket, SolidMotor
+from rocketpy import Flight, GenericMotor, Rocket, SolidMotor
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -1090,3 +1090,118 @@ def test_flight_with_fixed_time_parachute_trigger(calisto_robust, example_plain_
     assert deployed.name == "timer_chute"
     # Sampling at 100 Hz; allow one sample interval of slack.
     assert abs(deploy_time - t_deploy) <= 0.02
+
+
+def _low_finless_rocket():
+    """Rocket on which almost no aerodynamic force acts, so that RK45 takes steps
+    of more than a second. Its flights reach about 16 m."""
+    motor = GenericMotor(
+        thrust_source=470,
+        burn_time=1,
+        chamber_radius=0.02,
+        chamber_height=0.1,
+        chamber_position=0,
+        propellant_initial_mass=0.05,
+        nozzle_radius=0.01,
+    )
+    rocket = Rocket(
+        radius=0.03,
+        mass=20,
+        inertia=(1, 1, 0.02),
+        power_off_drag=0.4,
+        power_on_drag=0.4,
+        center_of_mass_without_motor=0,
+    )
+    rocket.add_motor(motor, position=-0.4)
+    return rocket
+
+
+def test_flight_with_apogee_and_impact_in_the_same_step(example_plain_env):
+    """Tests that a flight ends at the ground when a single solver step goes
+    from before the apogee to below the ground. Such a step used to register
+    only the apogee, and the next one, which starts underground, raised a
+    ValueError.
+
+    Parameters
+    ----------
+    example_plain_env : rocketpy.Environment
+        A plain environment object, this is a pytest fixture.
+    """
+    # Arrange
+    arguments = {
+        "rocket": _low_finless_rocket(),
+        "environment": example_plain_env,
+        "rail_length": 1,
+        "inclination": 90,
+        "heading": 0,
+        "ode_solver": "RK45",
+    }
+    reference = Flight(**arguments, max_time_step=0.01)
+
+    # Act
+    flight = Flight(**arguments)
+
+    # Assert
+    assert flight.solution[-2][0] == flight.apogee_time  # both in the last step
+    assert flight.z_impact == pytest.approx(example_plain_env.elevation, abs=1e-6)
+    assert flight.t_final == pytest.approx(reference.t_final, rel=1e-2)
+    assert flight.impact_velocity == pytest.approx(reference.impact_velocity, rel=1e-2)
+
+
+def test_parachute_opens_when_apogee_and_impact_are_in_the_same_step(
+    example_plain_env,
+):
+    """Tests that a parachute triggered at apogee still opens when the solver
+    step that passes the apogee ends below the ground.
+
+    Parameters
+    ----------
+    example_plain_env : rocketpy.Environment
+        A plain environment object, this is a pytest fixture.
+    """
+    # Arrange
+    rocket = _low_finless_rocket()
+    rocket.add_parachute("main", cd_s=5, trigger="apogee", sampling_rate=100, lag=0)
+
+    # Act
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=1,
+        inclination=90,
+        heading=0,
+        ode_solver="RK45",
+    )
+
+    # Assert
+    assert len(flight.parachute_events) == 1
+    assert flight.parachute_events[0][0] == pytest.approx(flight.apogee_time, abs=0.02)
+    assert abs(flight.impact_velocity) < 10
+
+
+def test_flight_without_air_ends_at_the_ground(example_plain_env):
+    """Tests that a flight whose height is a parabola over the last step ends at
+    the ground. The impact time used to come from a cubic function with a
+    vanishing leading coefficient, whose roots were not accurate.
+
+    Parameters
+    ----------
+    example_plain_env : rocketpy.Environment
+        A plain environment object, this is a pytest fixture.
+    """
+    # Arrange
+    example_plain_env.set_atmospheric_model(
+        type="custom_atmosphere", pressure=1e-9, temperature=300
+    )
+
+    # Act
+    flight = Flight(
+        rocket=_low_finless_rocket(),
+        environment=example_plain_env,
+        rail_length=1,
+        inclination=90,
+        heading=0,
+    )
+
+    # Assert
+    assert flight.z_impact == pytest.approx(example_plain_env.elevation, abs=1e-6)
