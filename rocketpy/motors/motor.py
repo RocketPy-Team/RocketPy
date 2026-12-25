@@ -1,4 +1,5 @@
 import base64
+import codecs
 import re
 import tempfile
 import warnings
@@ -1112,6 +1113,9 @@ class Motor(ABC):
         file_name : string
             Name of the .eng file. E.g. 'test.eng'.
             Note that the .eng file must not contain the 0 0 point.
+            The file is read as UTF-8, with or without a byte order mark. If it
+            is not valid UTF-8 and has no byte order mark, it is read in the
+            locale encoding. Bytes that cannot be decoded are replaced by U+FFFD.
 
         Returns
         -------
@@ -1125,6 +1129,11 @@ class Motor(ABC):
         dataPoints: list
             List of all data points in file. Each data point is an entry in
             the returned list and written as a list of two entries.
+
+        Raises
+        ------
+        ValueError
+            If a data point contains bytes that could not be decoded.
         """
 
         # Initialize arrays
@@ -1133,20 +1142,37 @@ class Motor(ABC):
         data_points = [[0, 0]]
 
         # Open and read .eng file
-        with open(file_name) as file:
-            for line in file:
-                if re.search(r";.*", line):
-                    # Extract comment
-                    comments.append(re.findall(r";.*", line)[0])
-                    line = re.sub(r";.*", "", line)
-                if line.strip():
-                    if not description:
-                        # Extract description
-                        description = line.strip().split(" ")
-                    else:
-                        # Extract thrust curve data points
-                        time, thrust = re.findall(r"[-+]?\d*\.\d+|[-+]?\d+", line)
-                        data_points.append([float(time), float(thrust)])
+        try:
+            with open(file_name, encoding="utf-8-sig") as file:
+                lines = file.readlines()
+        except UnicodeDecodeError:
+            # Files written by other programs or by earlier versions of
+            # export_eng. An unknown encoding of a comment or name must not
+            # prevent the thrust curve from being read
+            with open(file_name, "rb") as file:
+                has_bom = file.read(3) == codecs.BOM_UTF8
+            encoding = "utf-8-sig" if has_bom else "locale"
+            with open(file_name, encoding=encoding, errors="replace") as file:
+                lines = file.readlines()
+
+        for line in lines:
+            if re.search(r";.*", line):
+                # Extract comment
+                comments.append(re.findall(r";.*", line)[0])
+                line = re.sub(r";.*", "", line)
+            if line.strip():
+                if not description:
+                    # Extract description
+                    description = line.strip().split(" ")
+                elif "\ufffd" in line:
+                    raise ValueError(
+                        f"Invalid character in data point {line.strip()!r} "
+                        f"of file {file_name}."
+                    )
+                else:
+                    # Extract thrust curve data points
+                    time, thrust = re.findall(r"[-+]?\d*\.\d+|[-+]?\d+", line)
+                    data_points.append([float(time), float(thrust)])
 
         # Return all extract content
         return comments, description, data_points
@@ -1194,6 +1220,7 @@ class Motor(ABC):
         """Exports thrust curve data points and motor description to
         .eng file format. A description of the format can be found
         here: http://www.thrustcurve.org/raspformat.shtml
+        The file is written as UTF-8.
 
         Parameters
         ----------
@@ -1208,7 +1235,7 @@ class Motor(ABC):
         None
         """
         # Open file
-        with open(file_name, "w") as file:
+        with open(file_name, "w", encoding="utf-8") as file:
             # Write first line
             def get_attr_value(obj, attr_name, multiplier=1):
                 return multiplier * getattr(obj, attr_name, 0)

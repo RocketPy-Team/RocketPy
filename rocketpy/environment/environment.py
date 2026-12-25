@@ -524,7 +524,7 @@ class Environment:
                 1.10906e2,
                 6.69384e1,
                 3.95639e0,
-                8.86272e-2,
+                8.86272e-1,
             ],
         }
 
@@ -3963,7 +3963,7 @@ class Environment:
         self.calculate_speed_of_sound_profile()
         self.calculate_dynamic_viscosity()
 
-    @funcify_method("Height Above Sea Level (m)", "Pressure (Pa)", "spline", "natural")
+    @funcify_method("Height Above Sea Level (m)", "Pressure (Pa)", "spline", "constant")
     def pressure_ISA(self):
         """Pressure, in Pa, as a function of height above sea level as defined
         by the `International Standard Atmosphere ISO 2533`."""
