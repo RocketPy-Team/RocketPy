@@ -174,6 +174,18 @@ class StochasticRocket(StochasticModel):
             center_of_mass_without_motor=center_of_mass_without_motor,
             coordinate_system_orientation=None,
         )
+        # Kept from here on, as the nominal value of any other input is
+        for name in self._ECCENTRICITIES:
+            self._nominal(name)
+
+    _ECCENTRICITIES = (
+        "cp_eccentricity_x",
+        "cp_eccentricity_y",
+        "thrust_eccentricity_x",
+        "thrust_eccentricity_y",
+        "cm_eccentricity_x",
+        "cm_eccentricity_y",
+    )
 
     # Nested stochastic objects, in spawn order. A collection's stream is
     # addressed by where its name falls in the two tuples read end to end, so
@@ -857,6 +869,24 @@ class StochasticRocket(StochasticModel):
         y_rnd = drawn_once(eccentricity + "_y", stochastic_y)
         return x_rnd, y_rnd
 
+    def _set_eccentricities(self, rocket):
+        """Sets the eccentricities of a sampled rocket. One that was not declared
+        keeps the input rocket's value, and nothing is drawn for it."""
+        for kind in ("cp_eccentricity", "thrust_eccentricity"):
+            if hasattr(self, f"{kind}_x"):
+                self._create_eccentricities(
+                    getattr(self, f"{kind}_x"), getattr(self, f"{kind}_y"), kind
+                )
+        for name in self._ECCENTRICITIES:
+            if name not in self.last_rnd_dict:
+                self.last_rnd_dict[name] = self._nominal(name)
+
+        values = [self.last_rnd_dict[name] for name in self._ECCENTRICITIES]
+        # CM first: it also sets the CP and thrust eccentricities, to -x and -y
+        rocket.add_cm_eccentricity(*values[4:])
+        rocket.add_cp_eccentricity(*values[:2])
+        rocket.add_thrust_eccentricity(*values[2:4])
+
     def create_object(self):
         """Creates and returns a Rocket object from the randomly generated input
         arguments.
@@ -888,22 +918,7 @@ class StochasticRocket(StochasticModel):
         rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
 
-        if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
-            cp_ecc_x, cp_ecc_y = self._create_eccentricities(
-                self.cp_eccentricity_x,
-                self.cp_eccentricity_y,
-                "cp_eccentricity",
-            )
-            rocket.add_cp_eccentricity(cp_ecc_x, cp_ecc_y)
-        if hasattr(self, "thrust_eccentricity_x") and hasattr(
-            self, "thrust_eccentricity_y"
-        ):
-            thrust_ecc_x, thrust_ecc_y = self._create_eccentricities(
-                self.thrust_eccentricity_x,
-                self.thrust_eccentricity_y,
-                "thrust_eccentricity",
-            )
-            rocket.add_thrust_eccentricity(thrust_ecc_x, thrust_ecc_y)
+        self._set_eccentricities(rocket)
 
         for component_motor in self.motors:
             motor, position_rnd = self._create_motor(component_motor)
