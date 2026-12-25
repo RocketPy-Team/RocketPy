@@ -948,11 +948,17 @@ class StochasticRocket(StochasticModel):
                 lower_button_position_rnd,
                 upper_button_position_rnd,
             ) = self._create_rail_buttons(component_rail_buttons)
+            # Buttons on the body follow its sampled radius
+            radius = component_rail_buttons.component.obj.rocket_radius
+            if radius == self.obj.radius:
+                radius = None
             rocket.set_rail_buttons(
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
+                radius=radius,
                 button_height=rail_buttons.button_height,
+                name=rail_buttons.name,
             )
 
         for parachute in self.parachutes:
