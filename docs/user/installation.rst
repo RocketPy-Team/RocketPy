@@ -101,7 +101,7 @@ Required Packages
 The following packages are needed in order to run RocketPy:
 
 - Numpy >= 1.23
-- Scipy >= 1.8
+- Scipy >= 1.9.2
 - Matplotlib >= 3.10
 - netCDF4 >= 1.6.4
 - requests
@@ -121,7 +121,7 @@ The packages needed can be installed via ``pip`` by running the following lines 
 .. code-block:: shell
 
     pip install "numpy>=1.23"
-    pip install "scipy>=1.8"
+    pip install "scipy>=1.9.2"
     pip install "matplotlib>=3.10"
     pip install "netCDF4>=1.6.4"
     pip install requests
@@ -139,7 +139,7 @@ To update Scipy and install netCDF4 using Conda, the following code is used:
 
 .. code-block:: shell
 
-    conda install "scipy>=1.8"
+    conda install "scipy>=1.9.2"
     conda install -c anaconda "netcdf4>=1.6.4"
 
 
