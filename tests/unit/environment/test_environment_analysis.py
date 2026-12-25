@@ -1,3 +1,4 @@
+import json
 import os
 from datetime import datetime
 from types import SimpleNamespace
@@ -124,6 +125,43 @@ def _analysis_with_synthetic_data(unit_system):
     )
     vars(analysis)["_EnvironmentAnalysis__parse_surface_data"] = (*[None] * 5, 100)
     return analysis
+
+
+@pytest.mark.parametrize("unit_system", ["SI", "metric", "imperial"])
+def test_environment_object_uses_heights_above_sea_level(unit_system):
+    """The profiles start at the launch site, 100 m above sea level."""
+    analysis = _analysis_with_synthetic_data(unit_system)
+    sounding = analysis.original_pressure_level_data["2026 01 01"]["12"]
+
+    env = analysis.create_environment_object()
+
+    for height in (0, 1000, 5000):
+        assert env.pressure(env.elevation + height) == pytest.approx(
+            100 * sounding["pressure"](height), rel=1e-4
+        )
+        assert env.temperature(env.elevation + height) == pytest.approx(
+            sounding["temperature"](height), rel=1e-4
+        )
+        assert env.wind_velocity_x(env.elevation + height) == pytest.approx(
+            sounding["wind_velocity_x"](height), rel=1e-4
+        )
+
+
+@pytest.mark.parametrize("unit_system", ["SI", "metric", "imperial"])
+def test_exported_profile_heights_are_above_sea_level(unit_system, tmp_path):
+    """The exported heights start at the site elevation, in the analysis units."""
+    analysis = _analysis_with_synthetic_data(unit_system)
+    vars(analysis)["hours"] = [12]
+
+    analysis.export_mean_profiles(str(tmp_path / "profiles"))
+    with open(tmp_path / "profiles.json", encoding="utf-8") as file:
+        exported = json.load(file)
+
+    for name in ("pressure", "temperature", "wind_velocity_x", "wind_velocity_y"):
+        heights = np.array(exported[f"atmospheric_model_{name}_profile"]["12"])[:, 0]
+        assert heights == pytest.approx(
+            exported["elevation"] + analysis.altitude_list, rel=1e-9
+        )
 
 
 def _forecast_plot_with_imperial_heights():
