@@ -236,3 +236,9 @@ def test_wrong_rocket_components_raise_the_matching_error(calisto_robust, calist
         stochastic.add_air_brakes("air_brakes", controller=None)
     with pytest.raises(AssertionError):
         stochastic.set_rail_buttons("buttons")
+
+
+def test_stochastic_invalid_airfoil_unit():
+    """Ensure an invalid airfoil angle unit raises StochasticValueError."""
+    with pytest.raises(StochasticValueError):
+        _model_with_mass()._validate_airfoil([("naca", "deg")])

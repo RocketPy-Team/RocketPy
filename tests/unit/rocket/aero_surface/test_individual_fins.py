@@ -458,3 +458,16 @@ def test_add_individual_fin_accepts_full_3d_position(position_input):
 
     # Assert
     assert stored_position == Vector([0.02, -0.01, -1.2])
+
+
+def test_trapezoidal_fins_invalid_airfoil_unit():
+    """Ensure an invalid airfoil angle unit raises ValueError."""
+    with pytest.raises(ValueError):
+        TrapezoidalFins(
+            n=4,
+            root_chord=0.12,
+            tip_chord=0.04,
+            span=0.1,
+            rocket_radius=0.0635,
+            airfoil=("data/airfoils/e473-10e6-degrees.csv", "deg"),
+        )

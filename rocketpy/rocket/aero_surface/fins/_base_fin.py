@@ -269,6 +269,9 @@ class _BaseFin(AeroSurface):
             # Defines clalpha2D as 2*pi for planar fins
             clalpha2D_incompressible = 2 * np.pi
         else:
+            if self.airfoil[1] not in ("degrees", "radians"):
+                raise ValueError("Airfoil angle unit must be 'degrees' or 'radians'.")
+
             # Defines clalpha2D as the derivative of the lift coefficient curve
             # for the specific airfoil
             self.airfoil_cl = Function(
