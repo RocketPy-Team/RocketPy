@@ -628,3 +628,130 @@ def test_tank_names_itself_when_the_error_is_too_large(tank_type, error):
     a value outside the domain of a Function."""
     with pytest.raises(ValueError, match="underfilled|overfilled"):
         _tank_with_error(tank_type, error)
+
+
+def _sampled_flow_rate_tank(flux_time=3, **flow_rates):
+    """MassFlowRateBasedTank that uses the time steps of its flow rate data."""
+    params = {
+        "liquid_mass_flow_rate_in": 0,
+        "gas_mass_flow_rate_in": 0,
+        "liquid_mass_flow_rate_out": 0,
+        "gas_mass_flow_rate_out": 0,
+        **flow_rates,
+    }
+    return MassFlowRateBasedTank(
+        name="Sampled Tank",
+        geometry=CylindricalTank(radius=0.1, height=1.2),
+        flux_time=flux_time,
+        liquid=Fluid(name="LOX", density=1141),
+        gas=Fluid(name="N2", density=200),
+        initial_liquid_mass=20,
+        initial_gas_mass=0.5,
+        discretize=None,
+        **params,
+    )
+
+
+@pytest.mark.parametrize("flow_in", [0, [(0, 0), (0.5, 0), (2, 0), (3, 0)]])
+def test_mass_flow_rate_tank_without_discretization(flow_in):
+    """With discretize=None the masses are the integrals of the sampled flow
+    rates at their own time steps, also when other flow rates are constants."""
+    # Arrange
+    time = np.array([0, 0.5, 2, 3])
+    liquid_out = np.array([5, 4, 3, 1])
+
+    # Act
+    tank = _sampled_flow_rate_tank(
+        liquid_mass_flow_rate_in=flow_in,
+        gas_mass_flow_rate_in=flow_in,
+        liquid_mass_flow_rate_out=np.column_stack((time, liquid_out)),
+        gas_mass_flow_rate_out=0.1,
+    )
+
+    # Assert
+    drained = spi.cumulative_trapezoid(liquid_out, time, initial=0)
+    npt.assert_allclose(tank.liquid_mass.x_array, time)
+    npt.assert_allclose(tank.liquid_mass.y_array, 20 - drained)
+    npt.assert_allclose(tank.gas_mass.y_array, 0.5 - 0.1 * time)
+    npt.assert_allclose(tank.net_mass_flow_rate.y_array, -liquid_out - 0.1)
+    volume = tank.geometry.volume
+    for t in time:
+        npt.assert_allclose(
+            volume(tank.liquid_height(t)), tank.liquid_mass(t) / 1141, rtol=1e-3
+        )
+
+
+def test_mass_flow_rate_tank_without_discretization_needs_sampled_data():
+    """discretize=None has no time steps to use if no flow rate is sampled."""
+    with pytest.raises(ValueError, match="'Sampled Tank' needs at least one"):
+        _sampled_flow_rate_tank(liquid_mass_flow_rate_out=5)
+
+
+def test_mass_flow_rate_tank_without_discretization_between_data_points():
+    """Few and uneven data points must not make the masses overshoot."""
+    tank = _sampled_flow_rate_tank(
+        flux_time=5.1,
+        liquid_mass_flow_rate_out=[(0, 0), (0.1, 3), (5, 3), (5.1, 0)],
+    )
+
+    assert tank.liquid_mass(4) == pytest.approx(20 - 0.15 - 3.9 * 3)
+
+
+@pytest.mark.parametrize("data", [[(0, 0.5), (1, 0)], [(1, 0.5), (3, 0)]])
+def test_mass_flow_rate_tank_without_discretization_needs_the_flux_time(data):
+    """Data that ends early or starts late would silently stop the flow."""
+    with pytest.raises(ValueError, match="'Sampled Tank' goes from"):
+        _sampled_flow_rate_tank(
+            liquid_mass_flow_rate_in=data, liquid_mass_flow_rate_out=2
+        )
+
+
+def test_mass_flow_rate_tank_without_discretization_stops_at_the_flux_time():
+    """Data outside of the flux time is not integrated."""
+    tank = _sampled_flow_rate_tank(
+        liquid_mass_flow_rate_out=[(-1, 2), (2, 2), (6, 6)],
+        gas_mass_flow_rate_out=0.1,
+    )
+
+    assert tank.liquid_mass(0) == pytest.approx(20)
+    assert tank.liquid_mass(3) == pytest.approx(20 - 4 - 2.5)
+    assert tank.liquid_mass(5) == pytest.approx(20 - 4 - 2.5)
+    assert tank.gas_mass(5) == pytest.approx(0.2)
+    assert tank.net_mass_flow_rate(3) == pytest.approx(-3.1)
+    assert tank.net_mass_flow_rate(5) == 0
+
+
+def test_mass_flow_rate_tank_without_discretization_different_time_steps():
+    """Flow rates with different time steps are combined on all of them."""
+    tank = _sampled_flow_rate_tank(
+        liquid_mass_flow_rate_in=[(0, 0), (3, 3)],
+        liquid_mass_flow_rate_out=[(0, 5), (1, 3), (2, 3), (3, 1)],
+    )
+
+    npt.assert_allclose(tank.liquid_mass.x_array, [0, 1, 2, 3])
+    npt.assert_allclose(tank.liquid_mass.y_array, [20, 16.5, 15, 15.5])
+
+
+@pytest.mark.parametrize("step_end", [1, 1 + 1e-13])
+def test_mass_flow_rate_tank_without_discretization_step(step_end):
+    """A repeated time stamp is a step in the flow rate."""
+    tank = _sampled_flow_rate_tank(
+        liquid_mass_flow_rate_out=[(0, 0), (1, 0), (step_end, 3), (3, 3)],
+        gas_mass_flow_rate_out=[(0, 0.1), (3, 0.1)],
+    )
+
+    npt.assert_allclose(tank.liquid_mass.x_array, [0, 1, 3])
+    npt.assert_allclose(tank.liquid_mass.y_array, [20, 20, 14])
+    npt.assert_allclose(tank.gas_mass.y_array, [0.5, 0.4, 0.2])
+    assert tank.net_mass_flow_rate(0.5) == pytest.approx(-0.1)
+    assert tank.net_mass_flow_rate(1.5) == pytest.approx(-3.1)
+
+
+def test_mass_flow_rate_tank_without_discretization_callable():
+    """Coarse data in one flow rate does not make a callable one coarse."""
+    tank = _sampled_flow_rate_tank(
+        liquid_mass_flow_rate_in=[(0, 0), (3, 0)],
+        liquid_mass_flow_rate_out=lambda t: 5 * np.exp(-t),
+    )
+
+    assert tank.liquid_mass(3) == pytest.approx(20 - 5 * (1 - np.exp(-3)), abs=1e-3)

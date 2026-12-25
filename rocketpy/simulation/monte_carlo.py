@@ -65,6 +65,38 @@ _SIMULATION_SEED_KEY = "seed"
 _ROW_METADATA = frozenset((_SIMULATION_INDEX_KEY, _SIMULATION_SEED_KEY))
 
 
+def _validate_convergence_inputs(
+    batch_size, max_simulations, tolerance, target_confidence, min_simulations
+):
+    # Validate inputs up-front. Without this, a non-positive batch_size makes
+    # the loop run zero new simulations every iteration and spin forever.
+    if not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
+        raise ValueError(
+            f"'batch_size' must be a positive integer, got {batch_size!r}."
+        )
+    if not isinstance(max_simulations, (int, np.integer)) or max_simulations < 2:
+        raise ValueError(
+            "'max_simulations' must be an integer of at least 2 to estimate "
+            f"a confidence interval, got {max_simulations!r}."
+        )
+    if not isinstance(min_simulations, (int, np.integer)) or min_simulations < 2:
+        raise ValueError(
+            "'min_simulations' must be an integer of at least 2, got "
+            f"{min_simulations!r}."
+        )
+    if (
+        not isinstance(tolerance, Real)
+        or isinstance(tolerance, bool)
+        or not tolerance > 0
+    ):
+        raise ValueError(f"'tolerance' must be a positive number, got {tolerance!r}.")
+    if not 0 < target_confidence < 1:
+        raise ValueError(
+            "'target_confidence' must be between 0 and 1 (exclusive), got "
+            f"{target_confidence!r}."
+        )
+
+
 def _study_seed(random_seed):
     """Validate a study seed before opening or truncating any logs."""
     if random_seed is None:
@@ -130,6 +162,43 @@ def _caller_stacklevel():
     while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE_DIR):
         frame, level = frame.f_back, level + 1
     return level
+
+
+def _warn_budget_below_minimum(max_simulations, min_simulations):
+    """Warn when a study that will run cannot reach its tolerance floor."""
+    if max_simulations >= min_simulations:
+        return
+    warnings.warn(
+        f"max_simulations ({max_simulations}) is below min_simulations "
+        f"({min_simulations}): the study can never stop on the tolerance "
+        "and will run its full budget.",
+        UserWarning,
+        stacklevel=_caller_stacklevel(),
+    )
+
+
+def _check_finished_or_warn_budget(
+    study, max_simulations, min_simulations, random_seed
+):
+    """Handle a finished study, or warn when a run cannot reach the floor."""
+    if study.num_of_loaded_sims >= max_simulations:
+        # A finished study runs no batch, so simulate() never compares the
+        # requested seed with the one recorded in the logs.
+        input_file = getattr(study, "_input_file", None)
+        if (
+            random_seed is not None
+            and input_file is not None
+            and os.path.exists(input_file)
+        ):
+            _checkpoint_seed(_checkpoint_rows(input_file), random_seed)
+        warnings.warn(
+            f"The logs already hold {study.num_of_loaded_sims} simulations, at "
+            f"least max_simulations={max_simulations}, so nothing was run and "
+            "no confidence interval width was computed.",
+            stacklevel=_caller_stacklevel(),
+        )
+    else:
+        _warn_budget_below_minimum(max_simulations, min_simulations)
 
 
 def _log_stamp(*paths):
@@ -980,6 +1049,7 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         parallel=False,
         n_workers=None,
         *,
+        min_simulations=20,
         random_seed=None,
     ):
         """Run Monte Carlo simulations in batches until the confidence interval
@@ -993,15 +1063,22 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         target_confidence : float, optional
             The confidence level for the interval (between 0 and 1). Default is 0.95.
         tolerance : float, optional
-            The desired width of the confidence interval in seconds, meters, or other units. Default is 0.5.
+            The desired width of the confidence interval in seconds, meters, or other units.
+            The width is only accepted once the study holds at least
+            ``min_simulations`` results. Default is 0.5.
         max_simulations : int, optional
-            The maximum number of simulations to run to avoid infinite loops. Default is 1000.
+            The maximum number of simulations to run to avoid infinite loops. Must
+            be at least 2, since a confidence interval cannot be estimated from a
+            single observation. Default is 1000.
         batch_size : int, optional
             The number of simulations to run in each batch. Default is 50.
         parallel : bool, optional
             Whether to run simulations in parallel. Default is False.
         n_workers : int, optional
             The number of worker processes to use if running in parallel. Default is None.
+        min_simulations : int, optional
+            The study does not stop on the tolerance before it holds this many
+            simulations. Must be an integer of at least 2. Default is 20.
         random_seed : int, optional
             Non-negative study seed passed to every batch. If omitted, an existing
             study keeps its recorded seed; a new study generates and prints one.
@@ -1014,47 +1091,36 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         Returns
         -------
         confidence_interval_history : list of float
-            History of confidence interval widths, one value per batch of simulations.
-            The last element corresponds to the width when the simulation stopped for
-            either meeting the tolerance or reaching the maximum number of simulations.
-            Empty, with a warning, when the logs already hold at least
-            ``max_simulations`` rows: nothing runs and ``random_seed`` is not
-            compared with the seed they record, so reproducing a study needs a
-            fresh ``filename``.
+            History of confidence interval widths, one value per batch that leaves
+            two or more results. A confidence interval cannot be estimated from a
+            single observation, so a fresh study with ``batch_size=1`` has one
+            entry fewer than batches run, and a ``max_simulations`` of 2 has one
+            entry in all. A study stops early only after at least
+            ``min_simulations`` results, so a shorter budget produces one entry
+            per batch that leaves two or more results. The last element
+            corresponds to the width when the simulation stopped for either
+            meeting the tolerance, reaching the maximum number of simulations,
+            or being NaN, which stops the study at any size. Empty, with a
+            warning, when the logs already hold at least
+            ``max_simulations`` rows: nothing runs. A ``random_seed`` different
+            from the seed they record raises ``ValueError``.
         """
 
-        # Validate inputs up-front. Without this, a non-positive batch_size makes
-        # the loop run zero new simulations every iteration and spin forever.
-        if not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
-            raise ValueError(
-                f"'batch_size' must be a positive integer, got {batch_size!r}."
-            )
-        if not isinstance(max_simulations, (int, np.integer)) or max_simulations <= 0:
-            raise ValueError(
-                f"'max_simulations' must be a positive integer, got "
-                f"{max_simulations!r}."
-            )
-        if not isinstance(tolerance, (int, float)) or tolerance <= 0:
-            raise ValueError(
-                f"'tolerance' must be a positive number, got {tolerance!r}."
-            )
-        if not 0 < target_confidence < 1:
-            raise ValueError(
-                "'target_confidence' must be between 0 and 1 (exclusive), got "
-                f"{target_confidence!r}."
-            )
+        _validate_convergence_inputs(
+            batch_size,
+            max_simulations,
+            tolerance,
+            target_confidence,
+            min_simulations,
+        )
         # Here as well as in simulate, which a finished study never reaches.
         if random_seed is not None:
             _study_seed(random_seed)
 
         self.import_outputs(self.filename.with_suffix(".outputs.txt"))
-        if self.num_of_loaded_sims >= max_simulations:
-            warnings.warn(
-                f"The logs already hold {self.num_of_loaded_sims} simulations, at "
-                f"least max_simulations={max_simulations}, so nothing was run and "
-                "no confidence interval width was computed.",
-                stacklevel=2,
-            )
+        _check_finished_or_warn_budget(
+            self, max_simulations, min_simulations, random_seed
+        )
         confidence_interval_history = []
 
         while self.num_of_loaded_sims < max_simulations:
@@ -1068,6 +1134,14 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 n_workers=n_workers,
                 random_seed=random_seed,
             )
+
+            # scipy.stats.bootstrap needs two or more observations of the target
+            # attribute, so the first batch of a fresh study with batch_size=1
+            # cannot be summarised yet. Count values, not log rows: a collector
+            # added later leaves the requested attribute with fewer values.
+            target_count = len(self.results.get(target_attribute, ()))
+            if target_count < 2:
+                continue
 
             ci = self.estimate_confidence_interval(
                 attribute=target_attribute,
@@ -1090,7 +1164,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 )
                 break
 
-            if width <= tolerance:
+            # The tolerance is only meaningful once the study holds enough
+            # values of the target attribute: a width computed from a handful
+            # of them is noise that a loose tolerance would read as convergence.
+            if width <= tolerance and target_count >= min_simulations:
                 break
 
         return confidence_interval_history

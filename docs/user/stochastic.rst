@@ -331,9 +331,12 @@ draws under a fixed seed. The rocket's own inputs, such as ``mass`` and
     component, so it is drawn from the rocket's own stream.
 
 .. note::
-    A stream belongs to one stochastic wrapper. Storing the same wrapper twice,
-    or sharing one between two rockets, is not supported: the second reset
-    replaces the first, and the two entries end up drawing from one generator.
+    A stream belongs to one stochastic wrapper. Adding the same wrapper to a
+    rocket twice raises ``StochasticValueError``: the two entries would draw
+    in turn from one generator instead of independently. Wrap the same
+    deterministic component twice to fly two of it. Sharing one wrapper
+    between two rockets is not supported either: the second reset replaces
+    the first, and both rockets end up drawing from one generator.
 
     A shared ``CustomSampler.seed_group`` keeps its own rule: a group belongs to
     one model. Sharing one between two components leaves each of them seeding it

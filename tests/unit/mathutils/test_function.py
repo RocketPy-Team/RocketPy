@@ -495,6 +495,37 @@ def test_vectorized_constant_extrapolation_integrals():
     assert np.allclose(func._evaluator.integral(np.array([1.0, 2.0])), [0.5, 1.5])
 
 
+def test_integral_function_at_dataset_points():
+    """With datapoints=None the integral is evaluated at the dataset points
+    that are inside the limits, and at the limits."""
+    func = Function([(0, 0), (1, 2), (4, 2)], interpolation="linear")
+
+    full = func.integral_function(datapoints=None)
+    partial = func.integral_function(lower=0.5, upper=3, datapoints=None)
+
+    assert np.allclose(full.source, [(0, 0), (1, 1), (4, 7)])
+    assert np.allclose(partial.source, [(0.5, 0), (1, 0.75), (3, 4.75)])
+
+
+def test_integral_function_at_dataset_points_is_linear_between_them():
+    """The integral must not oscillate between unevenly spaced points."""
+    func = Function([(0, 0), (1, 0), (1.01, 5), (3, 5)], interpolation="linear")
+
+    integral = func.integral_function(datapoints=None)
+
+    assert np.isclose(integral(0.5), 0)
+    assert np.isclose(integral(2), 0.025 + 0.99 * 5)
+
+
+def test_integral_function_at_dataset_points_with_a_step():
+    """A repeated point is a step, and the integral has one value there."""
+    func = Function([(0, 0), (1, 0), (1, 3), (3, 3)], interpolation="linear")
+
+    integral = func.integral_function(datapoints=None)
+
+    assert np.allclose(integral.source, [(0, 0), (1, 0), (3, 6)])
+
+
 def test_identity_function():
     """Tests the identity_function method of the Function class.
     Both with respect to return instances and expected behaviour.

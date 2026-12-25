@@ -1473,6 +1473,256 @@ def test_pressure_isa_discretization_bounds(example_plain_env):
     assert np.all(np.diff(pressures) < 0)
 
 
+def test_pressure_isa_base_values_follow_each_layer_formula(example_plain_env):
+    """Each base temperature and pressure of the Standard Atmosphere table must
+    follow from the layer below it, so a mistyped entry fails here.
+    """
+
+    # Arrange
+    layers = example_plain_env._Environment__standard_atmosphere_layers
+    base_height = layers["geopotential_height"]
+    base_pressure = layers["pressure"]
+    base_temperature = layers["temperature"]
+    beta = layers["beta"]
+    g = example_plain_env.standard_g
+    r = example_plain_env.air_gas_constant
+
+    # Act and assert
+    for i in range(len(base_height) - 1):
+        npt.assert_allclose(
+            base_temperature[i + 1],
+            base_temperature[i] + beta[i] * (base_height[i + 1] - base_height[i]),
+            err_msg=f"base temperature at {base_height[i + 1]} m geopotential",
+        )
+        if beta[i] != 0:
+            expected = base_pressure[i] * (
+                1
+                + beta[i] / base_temperature[i] * (base_height[i + 1] - base_height[i])
+            ) ** (-g / (beta[i] * r))
+        else:
+            expected = base_pressure[i] * np.exp(
+                -(base_height[i + 1] - base_height[i]) * (g / (r * base_temperature[i]))
+            )
+        npt.assert_allclose(
+            base_pressure[i + 1],
+            expected,
+            rtol=1e-5,
+            err_msg=f"base pressure at {base_height[i + 1]} m geopotential",
+        )
+
+
+def test_pressure_isa_between_80_and_81_km_matches_closed_form(example_plain_env):
+    """The pressure spline passes through the 80 km base knot, so a mistyped
+    base value also shows up between 80 and 81 km: compare `env.pressure` with
+    the closed form of the layer that holds that height.
+    """
+
+    # Arrange
+    env = example_plain_env
+    height = 80_500  # geometric, m; the knot sits at 81 016 m
+    geopotential = env.earth_radius * height / (env.earth_radius + height)
+    layers = env._Environment__standard_atmosphere_layers
+    base_height = layers["geopotential_height"]
+    base_temperature = layers["temperature"]
+    base_pressure = layers["pressure"]
+    beta = layers["beta"]
+    i = max(j for j, h in enumerate(base_height[:-1]) if h <= geopotential)
+
+    # Act
+    if beta[i] != 0:
+        closed_form = base_pressure[i] * (
+            1 + beta[i] / base_temperature[i] * (geopotential - base_height[i])
+        ) ** (-env.standard_g / (beta[i] * env.air_gas_constant))
+    else:
+        closed_form = base_pressure[i] * np.exp(
+            -(geopotential - base_height[i])
+            * env.standard_g
+            / (env.air_gas_constant * base_temperature[i])
+        )
+    pressure = float(env.pressure(height))
+
+    # Assert: rtol leaves room for the spline interpolation error
+    npt.assert_allclose(pressure, closed_form, rtol=1e-2)
+
+
+# Published values of the U.S. Standard Atmosphere, 1976 (NOAA-S/T 76-1562),
+# at geopotential altitude, transcribed from public copies of the standard's
+# tables (SI units); the rows marked below come from the layer formulas of the
+# standard instead. Every layer base of the model, down to -2 km and up to the
+# top of the table. (h_geopotential [m], T [K], p [Pa])
+_USSA_1976_LAYER_BASES = [
+    (-2e3, 301.15, 1.27774e5),
+    (0.0, 288.15, 1.01325e5),
+    (11e3, 216.65, 2.26321e4),
+    (20e3, 216.65, 5.47489e3),
+    (32e3, 228.65, 8.68019e2),
+    (47e3, 270.65, 1.10906e2),
+    (51e3, 270.65, 6.69389e1),
+    (71e3, 214.65, 3.95642),
+    (80e3, 196.65, 8.86280e-1),
+]
+
+# One mid-layer point per layer, plus -0.5 km and 75 km. Between the layer
+# bases the spline of `pressure_ISA` stays within 1.3e-4 of the standard up to
+# 71 km (within 2e-5 at the points below) and reaches about 1e-3 near 80 km,
+# so the pressure tolerance can be tight enough down there to catch a 1 %
+# error in the lapse rate `beta` of the layer.
+# (h_geopotential [m], T [K], p [Pa], relative tolerance on p, on rho)
+_USSA_1976_MID_LAYER = [
+    (-1e3, 294.65, 1.13929e5, 2e-5, 5e-4),  # -2 to 0 km
+    (-0.5e3, 291.4, 1.07478e5, 2e-5, 5e-4),  # -2 to 0 km, from the formulas
+    (5e3, 255.65, 5.40199e4, 2e-5, 5e-4),  # 0 to 11 km
+    (15e3, 216.65, 1.20446e4, 2e-5, 5e-4),  # 11 to 20 km
+    (25e3, 221.65, 2.51102e3, 2e-5, 5e-4),  # 20 to 32 km
+    (30e3, 226.65, 1.17187e3, 2e-5, 5e-4),  # 20 to 32 km
+    (40e3, 251.05, 2.77522e2, 2e-5, 5e-4),  # 32 to 47 km
+    (60e3, 245.45, 2.03143e1, 2e-5, 5e-4),  # 51 to 71 km
+    (75e3, 206.65, 2.06792, 2e-5, 5e-4),  # 71 to 80 km, from the formulas
+    # Same layer, from the formulas. The natural end condition of the
+    # `pressure_ISA` spline leaves a residual of 8.5e-4 here, hence the 1e-3.
+    (79.5e3, 197.65, 0.96649, 1e-3, 1e-3),
+]
+
+_USSA_1976_GAS_CONSTANT = 287.05287  # J/(kg K), ISO 2533 (USSA 1976: 287.0531)
+
+
+def _at_geopotential_height(env, h_geopotential):
+    """Geometric height that corresponds to a geopotential height."""
+    return geopotential_height_to_geometric_height(h_geopotential, env.earth_radius)
+
+
+def _assert_published_pressure_and_density(
+    env, geometric_height, t_ref, p_ref, ptol, rtol
+):
+    """Check `env` against a published value of the standard: pressure to
+    `ptol` relative, density to `rtol` relative, with density checked as
+    p / (R_specific T).
+    """
+    assert abs(env.pressure(geometric_height) / p_ref - 1.0) <= ptol
+    rho_ref = p_ref / (_USSA_1976_GAS_CONSTANT * t_ref)
+    assert abs(env.density(geometric_height) / rho_ref - 1.0) <= rtol
+
+
+@pytest.mark.parametrize("h_geopotential, t_ref, p_ref", _USSA_1976_LAYER_BASES)
+def test_standard_atmosphere_layer_bases_match_published_values(
+    example_plain_env, h_geopotential, t_ref, p_ref
+):
+    """The default atmosphere must reproduce the published U.S. Standard
+    Atmosphere, 1976 (NOAA-S/T 76-1562) at every layer base: temperature to
+    1e-3 K, pressure and density to 5e-4 relative, with the height converted
+    from geopotential to geometric altitude.
+    """
+    geometric_height = _at_geopotential_height(example_plain_env, h_geopotential)
+    # Temperature is piecewise linear, so the base values are exact up to
+    # rounding.
+    assert abs(example_plain_env.temperature(geometric_height) - t_ref) <= 1e-3
+    _assert_published_pressure_and_density(
+        example_plain_env, geometric_height, t_ref, p_ref, 5e-4, 5e-4
+    )
+
+
+@pytest.mark.parametrize(
+    "h_geopotential, t_ref, p_ref, ptol, rtol", _USSA_1976_MID_LAYER
+)
+def test_standard_atmosphere_mid_layer_matches_published_values(
+    example_plain_env, h_geopotential, t_ref, p_ref, ptol, rtol
+):
+    """The default atmosphere must match the published U.S. Standard
+    Atmosphere, 1976 (NOAA-S/T 76-1562) between the layer bases: pressure to
+    2e-5 relative, density to 5e-4, temperature to 0.05 K, and 1e-3 on
+    pressure and density at 79.5 km (see the table above).
+
+    Mid-layer temperature differs from the standard by a few hundredths of a
+    kelvin, because the model is linear in geometric height and the standard
+    in geopotential height.
+    """
+    geometric_height = _at_geopotential_height(example_plain_env, h_geopotential)
+    assert abs(example_plain_env.temperature(geometric_height) - t_ref) <= 0.05
+    _assert_published_pressure_and_density(
+        example_plain_env, geometric_height, t_ref, p_ref, ptol, rtol
+    )
+
+
+@pytest.mark.parametrize("height", [82_000, 90_000, 100_000, 120_000, 200_000])
+def test_pressure_isa_above_the_top_knot_is_the_top_knot_value(
+    example_plain_env, height
+):
+    """Above the top knot of the spline (81 km ASL) `env.pressure` must keep
+    the value of that knot, the 80 km base pressure. Extrapolating the spline
+    naturally there used to return a negative pressure and then a growing one.
+    """
+
+    # Arrange
+    env = example_plain_env
+    top_knot = env.pressure_ISA.source[-1]
+
+    # Act
+    pressure = float(env.pressure(height))
+
+    # Assert
+    assert pressure > 0
+    npt.assert_allclose(pressure, top_knot[1], rtol=1e-9)
+
+
+def test_barometric_height_does_not_come_back_down(example_plain_env):
+    """`barometric_height` is the inverse of `pressure_ISA`. Below the top
+    knot pressure it must keep the height of that knot (81 km ASL); the natural
+    extrapolation used to return decreasing heights for decreasing pressures.
+    """
+
+    # Arrange
+    env = example_plain_env
+    top_knot = env.pressure_ISA.source[-1]
+    pressures = top_knot[1] * np.array([0.5, 0.2, 0.1, 0.02, 0.01, 1e-3, 1e-4])
+
+    # Act
+    heights = np.array([float(env.barometric_height(p)) for p in pressures])
+
+    # Assert
+    assert np.all(np.diff(heights) >= 0)
+    npt.assert_allclose(heights, top_knot[0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("height", [-3_000, -5_000, -10_000])
+def test_pressure_isa_below_the_bottom_knot_is_the_bottom_knot_value(
+    example_plain_env, height
+):
+    """Below the bottom knot of the spline (-2 km ASL) `env.pressure` must keep
+    the value of that knot. The natural extrapolation used to return a pressure
+    that grew as the height fell, negative by -10 km.
+    """
+
+    # Arrange
+    env = example_plain_env
+    bottom_knot = env.pressure_ISA.source[0]
+
+    # Act
+    pressure = float(env.pressure(height))
+
+    # Assert
+    assert pressure > 0
+    npt.assert_allclose(pressure, bottom_knot[1], rtol=1e-9)
+
+
+def test_barometric_height_above_the_bottom_knot_pressure(example_plain_env):
+    """`barometric_height` must keep the height of the bottom knot (-2 km ASL)
+    for pressures above its value. The natural extrapolation used to return
+    heights that fell as the pressure rose.
+    """
+
+    # Arrange
+    env = example_plain_env
+    bottom_knot = env.pressure_ISA.source[0]
+    pressures = bottom_knot[1] * np.array([1.2, 2, 5, 10])
+
+    # Act
+    heights = np.array([float(env.barometric_height(p)) for p in pressures])
+
+    # Assert
+    assert np.all(np.diff(heights) <= 0)
+    npt.assert_allclose(heights, bottom_knot[0], rtol=1e-9)
+
+
 @pytest.mark.parametrize(
     "model, expected_factor",
     [("GEFS", 100), ("HIRESW", 100), ("GFS", 1), ("AIGFS", 1)],
