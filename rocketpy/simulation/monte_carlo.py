@@ -1879,12 +1879,16 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             Name to the KML exported file.
         origin_lat : float, optional
             Latitude coordinate of Ellipses' geometric center, in degrees. If
-            ``None``, defaults to the nominal environment's latitude. Must be
-            provided together with ``origin_lon`` or omitted together.
+            ``None``, defaults to the ``Environment``'s own latitude (not a
+            center declared in ``StochasticEnvironment``; pass other centers
+            explicitly). Must be provided together with ``origin_lon`` or
+            omitted together.
         origin_lon : float, optional
             Longitude coordinate of Ellipses' geometric center, in degrees. If
-            ``None``, defaults to the nominal environment's longitude. Must be
-            provided together with ``origin_lat`` or omitted together.
+            ``None``, defaults to the ``Environment``'s own longitude (not a
+            center declared in ``StochasticEnvironment``; pass other centers
+            explicitly). Must be provided together with ``origin_lat`` or
+            omitted together.
         type : str, optional
             Type of ellipses to be exported. Options are: 'all', 'impact' and
             'apogee'. Default is 'all', it exports both apogee and impact ellipses.
@@ -1921,8 +1925,8 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 "Both origin_lat and origin_lon must be provided, or neither."
             )
         if origin_lat is None and origin_lon is None:
-            origin_lat = self.environment.obj.latitude
-            origin_lon = self.environment.obj.longitude
+            origin_lat = self.environment._nominal("latitude")
+            origin_lon = self.environment._nominal("longitude")
 
         apogee_x = np.array([])
         apogee_y = np.array([])
