@@ -1643,6 +1643,86 @@ def test_standard_atmosphere_mid_layer_matches_published_values(
     )
 
 
+@pytest.mark.parametrize("height", [82_000, 90_000, 100_000, 120_000, 200_000])
+def test_pressure_isa_above_the_top_knot_is_the_top_knot_value(
+    example_plain_env, height
+):
+    """Above the top knot of the spline (81 km ASL) `env.pressure` must keep
+    the value of that knot, the 80 km base pressure. Extrapolating the spline
+    naturally there used to return a negative pressure and then a growing one.
+    """
+
+    # Arrange
+    env = example_plain_env
+    top_knot = env.pressure_ISA.source[-1]
+
+    # Act
+    pressure = float(env.pressure(height))
+
+    # Assert
+    assert pressure > 0
+    npt.assert_allclose(pressure, top_knot[1], rtol=1e-9)
+
+
+def test_barometric_height_does_not_come_back_down(example_plain_env):
+    """`barometric_height` is the inverse of `pressure_ISA`. Below the top
+    knot pressure it must keep the height of that knot (81 km ASL); the natural
+    extrapolation used to return decreasing heights for decreasing pressures.
+    """
+
+    # Arrange
+    env = example_plain_env
+    top_knot = env.pressure_ISA.source[-1]
+    pressures = top_knot[1] * np.array([0.5, 0.2, 0.1, 0.02, 0.01, 1e-3, 1e-4])
+
+    # Act
+    heights = np.array([float(env.barometric_height(p)) for p in pressures])
+
+    # Assert
+    assert np.all(np.diff(heights) >= 0)
+    npt.assert_allclose(heights, top_knot[0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("height", [-3_000, -5_000, -10_000])
+def test_pressure_isa_below_the_bottom_knot_is_the_bottom_knot_value(
+    example_plain_env, height
+):
+    """Below the bottom knot of the spline (-2 km ASL) `env.pressure` must keep
+    the value of that knot. The natural extrapolation used to return a pressure
+    that grew as the height fell, negative by -10 km.
+    """
+
+    # Arrange
+    env = example_plain_env
+    bottom_knot = env.pressure_ISA.source[0]
+
+    # Act
+    pressure = float(env.pressure(height))
+
+    # Assert
+    assert pressure > 0
+    npt.assert_allclose(pressure, bottom_knot[1], rtol=1e-9)
+
+
+def test_barometric_height_above_the_bottom_knot_pressure(example_plain_env):
+    """`barometric_height` must keep the height of the bottom knot (-2 km ASL)
+    for pressures above its value. The natural extrapolation used to return
+    heights that fell as the pressure rose.
+    """
+
+    # Arrange
+    env = example_plain_env
+    bottom_knot = env.pressure_ISA.source[0]
+    pressures = bottom_knot[1] * np.array([1.2, 2, 5, 10])
+
+    # Act
+    heights = np.array([float(env.barometric_height(p)) for p in pressures])
+
+    # Assert
+    assert np.all(np.diff(heights) <= 0)
+    npt.assert_allclose(heights, bottom_knot[0], rtol=1e-9)
+
+
 @pytest.mark.parametrize(
     "model, expected_factor",
     [("GEFS", 100), ("HIRESW", 100), ("GFS", 1), ("AIGFS", 1)],
