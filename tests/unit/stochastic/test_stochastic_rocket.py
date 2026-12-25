@@ -301,3 +301,25 @@ def test_an_unsupported_motor_type_raises_a_typed_error(
     assert type(motor).__name__ in message
     assert "SolidMotor" in message
     assert "GenericMotor" in message
+
+
+@pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
+def test_a_rejected_motor_keeps_the_existing_one(
+    request, calisto, motor_fixture
+):
+    """A rejected add_motor must not drop the motor already on the rocket.
+
+    The "only one motor" reset used to run before the type check, so passing an
+    unsupported motor raised and still emptied self.motors, leaving the
+    stochastic rocket without a motor.
+    """
+    motor = request.getfixturevalue(motor_fixture)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.add_motor(calisto.motor, position=-1.0)
+    before = len(stochastic.motors)
+    assert before == 1
+
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(motor, position=-1.0)
+
+    assert len(stochastic.motors) == before

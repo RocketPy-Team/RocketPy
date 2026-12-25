@@ -257,14 +257,6 @@ class StochasticRocket(StochasticModel):
         position : tuple, list, int, float, optional
             The position of the motor.
         """
-        # checks if there is a motor already
-        if len(self.motors) > 0:
-            warnings.warn(
-                "Only one motor can be added to the stochastic rocket. "
-                "The previous motor will be replaced."
-            )
-            self.motors = Components()
-
         # checks if input is a Motor
         if not isinstance(motor, (Motor, StochasticMotorModel)):
             raise StochasticTypeError("`motor` must be a StochasticMotor or Motor type")
@@ -281,8 +273,17 @@ class StochasticRocket(StochasticModel):
                     "and GenericMotor. Wrap the motor in a GenericMotor as a "
                     "workaround."
                 )
+        validated_position = self._validate_position(motor, position)
+        # reset only after the input is accepted, so a rejected add_motor keeps
+        # the motor that was already present
+        if len(self.motors) > 0:
+            warnings.warn(
+                "Only one motor can be added to the stochastic rocket. "
+                "The previous motor will be replaced."
+            )
+            self.motors = Components()
         self.__components_map[motor] = position
-        self.motors.add(motor, self._validate_position(motor, position))
+        self.motors.add(motor, validated_position)
 
     def _add_surfaces(self, surfaces, positions, type_, stochastic_type, error_message):
         """Adds a stochastic aerodynamic surface to the stochastic rocket. If
