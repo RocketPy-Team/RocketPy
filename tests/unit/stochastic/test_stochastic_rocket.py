@@ -536,3 +536,34 @@ def test_logged_upper_button_position_follows_the_orientation(
     logged = stochastic.last_rnd_dict["rail_buttons"][0]
     assert logged["upper_button_position"] == pytest.approx(upper)
     assert sampled.rail_buttons[0].component.buttons_distance == pytest.approx(0.7)
+
+
+def test_negative_buttons_distance_logs_the_upper_button_on_the_right_side(calisto):
+    """The rocket only uses the size of the distance, so the log has to as well."""
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(rail_buttons=buttons, buttons_distance=[-0.7]),
+        lower_button_position=[-0.5],
+    )
+
+    stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["upper_button_position"] == pytest.approx(0.2)
+
+
+def test_rail_buttons_keep_their_position_when_none_is_given(calisto):
+    """The default is the position of the input buttons, a ``Vector``, which
+    used to raise a ``TypeError`` when the distance was added to it.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(buttons)
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["lower_button_position"] == pytest.approx(-0.5)
+    assert logged["upper_button_position"] == pytest.approx(0.2)
+    assert sampled.rail_buttons[0].position.z == pytest.approx(-0.5)
