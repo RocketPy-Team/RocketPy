@@ -80,7 +80,7 @@ There are several automation on our repository to help us maintain the code qual
 Currently, our CI pipeline runs the following checks:
 
 * **Linting**: we run ``flake8``, ``pylint``, ``black`` and ``isort`` on top of your latest commit in order to check for code style issues. To understand more about these tools, please read the :doc:`/development/pro_tips` section.
-* **Testing**: we run the tests defined in the ``tests`` folder to make sure your changes do not break any existing functionality. The tests will be executed 4 times, covering two Python versions (the oldest and newest supported versions) on two operating systems (Windows and Linux).
+* **Testing**: we run the tests defined in the ``tests`` folder to make sure your changes do not break any existing functionality. The tests will be executed 4 times, covering two Python versions (the oldest and newest supported versions) on two operating systems (Windows and Linux). Pull requests into ``master``, such as releases, are also tested on macOS.
 * **Coverage**: based on the tests results, we also check the code coverage results from our test suite. There is an automation to check if the code coverage increased or decreased with your PR. It also points to potential introduced lines of code that should be tested.
 
 Once you open your PR or commit and push to your branch, the CI will be initialized.
