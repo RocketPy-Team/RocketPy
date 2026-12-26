@@ -3939,25 +3939,33 @@ class Flight:
     @funcify_method("Time (s)", "Upper Rail Button Normal Force (N)", "linear", "zero")
     def rail_button1_normal_force(self):
         """Upper rail button normal force as a Function of time. If
-        there's no rail button defined, the function returns a null Function."""
+        there's no rail button defined, the function returns a null Function. A
+        single button, given as two at the same position, has half of its force
+        here and half in the lower button."""
         return self.__calculate_rail_button_forces[0]
 
     @funcify_method("Time (s)", "Upper Rail Button Shear Force (N)", "linear", "zero")
     def rail_button1_shear_force(self):
         """Upper rail button shear force as a Function of time. If
-        there's no rail button defined, the function returns a null Function."""
+        there's no rail button defined, the function returns a null Function. A
+        single button, given as two at the same position, has half of its force
+        here and half in the lower button."""
         return self.__calculate_rail_button_forces[1]
 
     @funcify_method("Time (s)", "Lower Rail Button Normal Force (N)", "linear", "zero")
     def rail_button2_normal_force(self):
         """Lower rail button normal force as a Function of time. If
-        there's no rail button defined, the function returns a null Function."""
+        there's no rail button defined, the function returns a null Function. A
+        single button, given as two at the same position, has half of its force
+        here and half in the upper button."""
         return self.__calculate_rail_button_forces[2]
 
     @funcify_method("Time (s)", "Lower Rail Button Shear Force (N)", "linear", "zero")
     def rail_button2_shear_force(self):
         """Lower rail button shear force as a Function of time. If
-        there's no rail button defined, the function returns a null Function."""
+        there's no rail button defined, the function returns a null Function. A
+        single button, given as two at the same position, has half of its force
+        here and half in the upper button."""
         return self.__calculate_rail_button_forces[3]
 
     @property

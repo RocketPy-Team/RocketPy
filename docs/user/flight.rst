@@ -278,6 +278,9 @@ During the rail launch phase, RocketPy calculates reaction forces and internal b
 - ``rail_button2_normal_force`` : Normal reaction force at lower rail button
 - ``rail_button2_shear_force`` : Shear (tangential) reaction force at lower rail button
 
+The normal force acts along the radius of the button. If the rocket has a single
+button, given as two at the same position, each of them reports half of its force.
+
 **Rail Button Bending Moments (N⋅m):**
 
 - ``rail_button1_bending_moment`` : Time-dependent bending moment at upper rail button attachment
