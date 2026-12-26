@@ -1536,6 +1536,7 @@ def _read_kml_ellipses(path):
         if placemark.find("k:MultiGeometry", ns) is None:
             continue
         points = placemark.find(".//k:coordinates", ns).text.split()
+        assert points[0] == points[-1], "a KML ring ends on its first point"
         ellipses[placemark.find("k:name", ns).text] = (
             colors[placemark.find("k:styleUrl", ns).text],
             np.mean([float(point.split(",")[1]) for point in points]),

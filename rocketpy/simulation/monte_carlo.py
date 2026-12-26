@@ -1969,6 +1969,7 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 [ellipse], origin_lat, origin_lon, resolution=resolution
             )[0]
             points = [(lon, lat) for lat, lon in coordinates]
+            points += points[:1]  # a KML ring ends on its first point
 
             mult_ell = kml.newmultigeometry(name=name)
             mult_ell.newpolygon(
