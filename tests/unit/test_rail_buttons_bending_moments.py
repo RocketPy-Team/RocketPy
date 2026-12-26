@@ -6,6 +6,7 @@ of the calculate_rail_button_bending_moments method in isolation.
 
 import logging
 import warnings
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -210,6 +211,35 @@ def test_upper_bending_moment_is_zero_during_tip_off(crosswind_flight):
     assert flight.tip_off_end_time > flight.out_of_rail_time
     assert flight.rail_button1_bending_moment(t) == pytest.approx(0, abs=1e-9)
     assert flight.rail_button2_bending_moment(t) > 1
+
+
+@pytest.mark.parametrize(
+    "plot, attributes",
+    [
+        (
+            "rail_buttons_forces",
+            ["rail_button{}_normal_force", "rail_button{}_shear_force"],
+        ),
+        ("rail_buttons_bending_moments", ["rail_button{}_bending_moment"]),
+    ],
+)
+@patch("matplotlib.pyplot.show")
+def test_rail_button_plots_show_the_reported_maximum(
+    mock_show,  # pylint: disable=unused-argument
+    crosswind_flight,
+    plot,
+    attributes,
+):
+    """The plots cover the tip-off phase, where the lower button can peak."""
+    getattr(crosswind_flight.plots, plot)()
+    axes = plt.gcf().axes
+
+    for ax, attribute in zip(axes, attributes, strict=True):
+        assert ax.get_xlim()[1] == pytest.approx(crosswind_flight.tip_off_end_time)
+        for button, line in enumerate(ax.lines, start=1):
+            maximum = getattr(crosswind_flight, "max_" + attribute.format(button))
+            assert np.abs(line.get_ydata()).max() == pytest.approx(maximum)
+    plt.close("all")
 
 
 def test_railbuttons_serialization_roundtrip():
