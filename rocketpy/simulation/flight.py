@@ -1639,14 +1639,12 @@ class Flight:
             # Spin / Bank Angle
             self.phi_init = 0
 
-            # Consider Rail Buttons position, if there is rail buttons
+            # Roll the rocket so that its rail buttons, if any, face the rail
             try:
-                self.phi_init += (
-                    self.rocket.rail_buttons[0].component.angular_position_rad
-                    if self.rocket._csys == 1
-                    else 2 * np.pi
-                    - self.rocket.rail_buttons[0].component.angular_position_rad
-                )
+                angular_position = self.rocket.rail_buttons[
+                    0
+                ].component.angular_position_rad
+                self.phi_init = -angular_position * self.rocket._csys % (2 * np.pi)
             except IndexError:
                 pass
 

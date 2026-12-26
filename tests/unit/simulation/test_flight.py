@@ -496,9 +496,8 @@ def test_rail_buttons_share_the_weight_in_still_air(
     """Without wind the only load across the rail is the weight component
     m g cos(inclination). It acts at the center of mass, so by statics the upper
     button takes the fraction (z_cm - z_lower) / (z_upper - z_lower) of it. The
-    normal force is the part along the radius of the buttons, and the shear is the
-    tangential part. The coordinate system orientation of the rocket must not
-    change the result.
+    buttons face the rail, so it is all normal force. The angular position of the
+    buttons and the coordinate system orientation must not change the result.
 
     Parameters
     ----------
@@ -532,15 +531,6 @@ def test_rail_buttons_share_the_weight_in_still_air(
     weight = rocket.total_mass(t) * flight.env.gravity(flight.z(t))
     load = weight * np.cos(np.radians(85))
     upper_share = (z_cm - z_lower) / (z_upper - z_lower)
-    # Parts of the weight direction along the radius of the buttons and tangential
-    # to it. The x position of the buttons is in the user's frame
-    attitude = Matrix.transformation(flight.out_of_rail_state[6:10])
-    down = attitude.transpose @ Vector([0, 0, -1]) / np.cos(np.radians(85))
-    position = rocket.rail_buttons[0].position
-    radial_x = position.x * rocket._csys / rocket.radius
-    radial_y = position.y / rocket.radius
-    radial = down.x * radial_x + down.y * radial_y
-    tangential = down.x * radial_y - down.y * radial_x
 
     # Act
     normal1, shear1 = flight.rail_button1_normal_force, flight.rail_button1_shear_force
@@ -549,10 +539,10 @@ def test_rail_buttons_share_the_weight_in_still_air(
     # Assert
     upper, lower = load * upper_share, load * (1 - upper_share)
     assert min(load) > 10
-    assert normal1(t) == pytest.approx(upper * radial, rel=1e-3, abs=1e-6)
-    assert shear1(t) == pytest.approx(upper * tangential, rel=1e-3, abs=1e-6)
-    assert normal2(t) == pytest.approx(lower * radial, rel=1e-3, abs=1e-6)
-    assert shear2(t) == pytest.approx(lower * tangential, rel=1e-3, abs=1e-6)
+    assert normal1(t) == pytest.approx(upper, rel=1e-3)
+    assert shear1(t) == pytest.approx(0, abs=1e-6)
+    assert normal2(t) == pytest.approx(lower, rel=1e-3)
+    assert shear2(t) == pytest.approx(0, abs=1e-6)
 
 
 @pytest.mark.parametrize(
