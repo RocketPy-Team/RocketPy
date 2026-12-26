@@ -1135,7 +1135,8 @@ class Rocket:
         2. The function is stored as a table of values over the time in which
         the propellant mass changes (the burn and the flow of each tank). It
         is constant before and after that time. The stored times are those of
-        the thrust curve and of the propellant and tank data.
+        the thrust curve and of the propellant and tank data, plus 1000 evenly
+        spaced ones that keep it accurate where those data are sparse.
 
         Returns
         -------
@@ -1153,9 +1154,13 @@ class Rocket:
             / self.total_mass
         )
         # Sampled with straight lines between points, so ignition and burnout
-        # give no acceleration spike. The times are the ones the motor already
-        # uses: the thrust curve, the propellant tables and the tank tables.
-        functions = [self.motor.thrust, self.motor.propellant_mass]
+        # give no acceleration spike. The even grid is needed because the offset
+        # curves between two points even when the propellant mass does not.
+        functions = [
+            self.motor.thrust,
+            self.motor.propellant_mass,
+            self.center_of_propellant_position,
+        ]
         times = list(self.motor.burn_time)
         if hasattr(self.motor, "solid"):  # the grain of a hybrid motor
             functions.append(self.motor.solid.propellant_mass)
@@ -1166,7 +1171,7 @@ class Rocket:
         for function in functions:
             if function.is_array_source():
                 times.extend(function.x_array)
-        times = np.unique(times)
+        times = np.union1d(times, np.linspace(min(times), max(times), 1000))
         self.com_to_cdm_function = Function(
             np.column_stack([times, self.com_to_cdm_function(times)]),
             interpolation="linear",
