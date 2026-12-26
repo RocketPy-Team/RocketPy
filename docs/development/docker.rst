@@ -110,7 +110,7 @@ operational system.
 However, it is still useful to run the unit tests on different python versions.
 
 Currently, the ``docker-compose.yml`` file is configured to run the unit tests
-on python 3.10 and 3.12.
+on python 3.11 and 3.15.
 
 To run the unit tests on both python versions, run the following command
 **on your machine**, from inside the ``docker`` folder (the services mount
@@ -158,7 +158,7 @@ For example, to use a Windows-based image, you might change:
 
 .. code-block:: Dockerfile
 
-   FROM python:3.14
+   FROM python:3.15
 
 
 to

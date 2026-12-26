@@ -380,6 +380,29 @@ Logs from v1.13 have no study seed. Appending preserves their rows and emits a
 warning: the old random stream cannot be recovered. New rows record the reported
 seed. Indices start at zero, so a one-based v1.13 serial log gains index 0. Checkpoint fields (``index`` and ``seed``) are excluded from ``results``, summary statistics and plots.
 
+Checking convergence
+--------------------
+
+To see whether a study has run enough simulations, plot how a statistic of one
+result evolves as simulations accumulate. The shaded band is the bootstrap
+confidence interval of the statistic over the first ``n`` results. For a
+``MonteCarlo`` object named ``test_dispersion``:
+
+.. code-block:: python
+
+    import numpy as np
+
+    test_dispersion.plots.convergence(
+        attribute="apogee",
+        statistic=np.mean,
+        confidence_level=0.95,
+        n_points=20,
+    )
+
+A flat line with a narrow band means more simulations would barely change the
+result. This works on any finished study, including one loaded with
+``import_outputs``.
+
 Conclusion
 ----------
 

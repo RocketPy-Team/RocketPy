@@ -1,12 +1,14 @@
 import logging
 import os
+import warnings
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from rocketpy import Function, TrapezoidalFins, utilities
+from rocketpy import Function, TrapezoidalFin, TrapezoidalFins, utilities
+from rocketpy.rocket.components import Components
 
 
 @pytest.mark.parametrize(
@@ -155,11 +157,7 @@ def test_fin_flutter_analysis_matches_martin(
         rocket_radius=0.05,
         sweep_length=sweep * inch,
     )
-    flight = SimpleNamespace(
-        rocket=SimpleNamespace(fins=[fins]),
-        pressure=Function([(0, pressure * psi), (1, pressure * psi)]),
-        mach_number=Function([(0, 0.8), (1, 0.8)]),
-    )
+    flight = _constant_flight([fins], pressure * psi, 0.8)
 
     flutter_mach, safety_factor = utilities.fin_flutter_analysis(
         fin_thickness=thickness * inch,
@@ -171,6 +169,202 @@ def test_fin_flutter_analysis_matches_martin(
 
     assert flutter_mach(0) == pytest.approx(expected, rel=1e-9)
     assert safety_factor(0) == pytest.approx(expected / 0.8, rel=1e-9)
+
+
+def test_fin_flutter_analysis_without_wind(flight_calisto_robust):
+    """Without wind the Mach number is zero on the pad, where the safety factor
+    is undefined. Those points are left out, and the rest is the ratio of the
+    flutter and the freestream Mach numbers.
+
+    Parameters
+    ----------
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, in an atmosphere without wind.
+    """
+    mach = flight_calisto_robust.mach_number
+    assert mach[0, 1] == 0
+
+    flutter_mach, safety_factor = utilities.fin_flutter_analysis(
+        fin_thickness=2 / 1000,
+        shear_modulus=10e9,
+        flight=flight_calisto_robust,
+        see_prints=False,
+        see_graphs=False,
+    )
+
+    time = safety_factor[:, 0]
+    assert len(time) == np.count_nonzero(mach[:, 1] > 0)
+    assert safety_factor[:, 1] == pytest.approx(
+        np.array(flutter_mach(time)) / np.array(mach(time)), rel=1e-9
+    )
+    assert safety_factor(10) == pytest.approx(flutter_mach(10) / mach(10), rel=5e-3)
+    # The interpolation should not take the curve below its lowest sample
+    dense_time = np.linspace(0, time[-1], 20001)
+    assert min(safety_factor(dense_time)) >= safety_factor[:, 1].min() * (1 - 1e-9)
+
+
+@patch("matplotlib.pyplot.show")
+def test_fin_flutter_analysis_without_wind_output(
+    mock_show, flight_calisto_robust, capsys
+):
+    """Tests the prints and graphs for a flight without wind.
+
+    Parameters
+    ----------
+    mock_show : mock
+        Mock of matplotlib.pyplot.show function.
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, in an atmosphere without wind.
+    """
+    _, safety_factor = utilities.fin_flutter_analysis(
+        fin_thickness=2 / 1000,
+        shear_modulus=10e9,
+        flight=flight_calisto_robust,
+        see_prints=True,
+        see_graphs=True,
+    )
+
+    min_safety_factor = safety_factor[:, 1].min()
+    assert f"Min safety factor={min_safety_factor:.3f}" in capsys.readouterr().out
+    mock_show.assert_called()
+
+
+def test_flutter_safety_factor_with_different_time_samples():
+    """The flutter Mach number is evaluated at the times of the freestream Mach
+    number, so the two do not need to share the same samples."""
+    flight = SimpleNamespace(mach_number=Function([(0, 0), (1, 0.5), (2, 1), (3, 0.5)]))
+    flutter_mach = Function([(0, 2), (3, 5)], interpolation="linear")
+
+    safety_factor = utilities._flutter_safety_factor(flight, flutter_mach)
+
+    assert safety_factor[:, 0] == pytest.approx([1, 2, 3])
+    assert safety_factor[:, 1] == pytest.approx([6, 4, 10])
+
+
+@pytest.mark.parametrize("last_mach", [0, 0.1])
+def test_flutter_safety_factor_needs_two_positive_mach_samples(last_mach):
+    """A flight that stays on the pad has no safety factor to interpolate."""
+    flight = SimpleNamespace(mach_number=Function([(0, 0), (1, 0), (2, last_mach)]))
+    flutter_mach = Function([(0, 2), (1, 2), (2, 2)])
+
+    with pytest.raises(ValueError, match="at least two time samples"):
+        utilities._flutter_safety_factor(flight, flutter_mach)
+
+
+def _constant_flight(fins, pressure, mach_number):
+    """Minimal stand-in for a Flight with constant pressure and Mach number,
+    whose rocket has the given fins added in order."""
+    surfaces = Components()
+    for fin in fins:
+        surfaces.add(fin, 0)
+    return SimpleNamespace(
+        rocket=SimpleNamespace(aerodynamic_surfaces=surfaces),
+        pressure=Function([(0, pressure), (1, pressure)]),
+        mach_number=Function([(0, mach_number), (1, mach_number)]),
+    )
+
+
+def _individual_fins(root_chord, tip_chord, span):
+    return [
+        TrapezoidalFin(
+            angular_position=angle,
+            root_chord=root_chord,
+            tip_chord=tip_chord,
+            span=span,
+            rocket_radius=0.05,
+        )
+        for angle in (0, 90, 180, 270)
+    ]
+
+
+def test_fin_flutter_analysis_with_individual_fins():
+    """A rocket with only individual TrapezoidalFin objects must be analyzed,
+    giving the same result as a fin set with the same geometry."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.1, rocket_radius=0.05
+    )
+    results = []
+    for fins in ([fin_set], _individual_fins(0.15, 0.06, 0.1)):
+        flutter_mach, _ = utilities.fin_flutter_analysis(
+            fin_thickness=0.003,
+            shear_modulus=2.6e9,
+            flight=_constant_flight(fins, 50000, 0.8),
+            see_prints=False,
+            see_graphs=False,
+        )
+        results.append(flutter_mach(0))
+
+    assert results[1] == pytest.approx(results[0], rel=1e-12)
+
+
+def _flutter_mach_at_liftoff(fins, **kwargs):
+    flutter_mach, _ = utilities.fin_flutter_analysis(
+        fin_thickness=0.003,
+        shear_modulus=2.6e9,
+        flight=_constant_flight(fins, 50000, 0.8),
+        see_prints=False,
+        see_graphs=False,
+        **kwargs,
+    )
+    return flutter_mach(0)
+
+
+@pytest.mark.parametrize("small_fin_first", [False, True])
+def test_fin_flutter_analysis_uses_critical_fin_geometry(small_fin_first):
+    """With fins of different geometries, the one with the lowest flutter Mach
+    number must be analyzed and named in a warning, whatever the order in which
+    the fins were added."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.1, rocket_radius=0.05
+    )
+    small_fin = TrapezoidalFin(
+        angular_position=45,
+        root_chord=0.05,
+        tip_chord=0.03,
+        span=0.03,
+        rocket_radius=0.05,
+    )
+    fins = [small_fin, fin_set] if small_fin_first else [fin_set, small_fin]
+
+    with pytest.warns(UserWarning, match=r"root chord 0\.15 m, tip chord 0\.06 m"):
+        flutter_mach = _flutter_mach_at_liftoff(fins)
+
+    critical = _flutter_mach_at_liftoff([fin_set])
+    assert flutter_mach == pytest.approx(critical, rel=1e-12)
+    assert critical < _flutter_mach_at_liftoff([small_fin])
+
+
+def test_fin_flutter_analysis_critical_geometry_ignores_order():
+    """A geometry that appears again later must not change the result."""
+    fin_a = _individual_fins(0.15, 0.06, 0.1)
+    fin_b = _individual_fins(0.1, 0.05, 0.08)
+
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        aba = _flutter_mach_at_liftoff([*fin_a[:2], *fin_b, *fin_a[2:]])
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        ba = _flutter_mach_at_liftoff([*fin_b, *fin_a])
+
+    expected = min(_flutter_mach_at_liftoff(fin_a), _flutter_mach_at_liftoff(fin_b))
+    assert aba == pytest.approx(expected, rel=1e-12)
+    assert ba == pytest.approx(expected, rel=1e-12)
+
+
+def test_fin_flutter_analysis_does_not_warn_for_rounding_differences():
+    """Fins whose dimensions differ only by rounding error are one geometry."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.3, rocket_radius=0.05
+    )
+    fin = TrapezoidalFin(
+        angular_position=45,
+        root_chord=0.15,
+        tip_chord=0.06,
+        span=0.1 * 3,
+        rocket_radius=0.05,
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _flutter_mach_at_liftoff([fin_set, fin])
 
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):
@@ -512,3 +706,63 @@ def test_enable_logging_messages_are_captured(caplog):
         logger.info("test message from flight")
 
     assert "test message from flight" in caplog.text
+
+
+def _main_fins_and_canards():
+    main_fins = TrapezoidalFins(
+        n=4, root_chord=0.12, tip_chord=0.06, span=0.11, rocket_radius=0.05
+    )
+    canards = TrapezoidalFins(
+        n=4, root_chord=0.05, tip_chord=0.03, span=0.05, rocket_radius=0.05
+    )
+    return main_fins, canards
+
+
+def _flutter_mach(rocket_fins, fin_thickness, **kwargs):
+    flutter_mach, _ = utilities.fin_flutter_analysis(
+        fin_thickness=fin_thickness,
+        shear_modulus=2.6e9,
+        flight=_constant_flight(rocket_fins, 80000, 0.8),
+        see_prints=False,
+        see_graphs=False,
+        **kwargs,
+    )
+    return flutter_mach(0)
+
+
+def test_fin_flutter_analysis_fins_argument_selects_fin_set():
+    """Fins of different thicknesses are analyzed one set at a time: thin
+    canards flutter well before thicker main fins that look more critical
+    for a shared thickness."""
+    main_fins, canards = _main_fins_and_canards()
+    rocket_fins = [main_fins, canards]
+
+    with pytest.warns(UserWarning, match="analyze each of them with the 'fins'"):
+        _flutter_mach(rocket_fins, 0.005)
+    main_mach = _flutter_mach(rocket_fins, 0.005, fins=main_fins)
+    canard_mach = _flutter_mach(rocket_fins, 0.001, fins=canards)
+
+    assert main_mach == pytest.approx(1.44, abs=0.01)
+    assert canard_mach == pytest.approx(0.45, abs=0.01)
+    assert canard_mach == pytest.approx(_flutter_mach([canards], 0.001), rel=1e-12)
+
+
+def test_fin_flutter_analysis_fins_argument_accepts_individual_fins():
+    """A list of individual fins is one geometry, so no warning is issued."""
+    fins = _individual_fins(0.15, 0.06, 0.1)
+    other = _individual_fins(0.1, 0.05, 0.08)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        flutter_mach = _flutter_mach([*fins, *other], 0.003, fins=fins)
+
+    assert flutter_mach == pytest.approx(_flutter_mach(fins, 0.003), rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "fins, error", [([], ValueError), ("fins", TypeError), ([object()], TypeError)]
+)
+def test_fin_flutter_analysis_fins_argument_validation(fins, error):
+    main_fins, canards = _main_fins_and_canards()
+    with pytest.raises(error):
+        _flutter_mach([main_fins, canards], 0.005, fins=fins)
