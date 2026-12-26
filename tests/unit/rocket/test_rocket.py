@@ -11,6 +11,8 @@ from rocketpy import (
     Fluid,
     Function,
     GenericSurface,
+    LiquidMotor,
+    MassBasedTank,
     MassFlowRateBasedTank,
     NoseCone,
     Rocket,
@@ -724,6 +726,72 @@ def test_com_to_cdm_function_covers_sampled_mass(calisto_motorless):
     offset = rocket.evaluate_com_to_cdm_function()
 
     assert offset.x_array[[0, -1]] == pytest.approx([-1, 2])
+
+
+def test_com_to_cdm_function_covers_sampled_propellant_position(calisto):
+    """Include the times of a tabulated propellant position in the table."""
+    times = [-1, 1.2345, calisto.motor.burn_out_time + 1]
+    calisto.center_of_propellant_position = Function(
+        np.column_stack([times, [-0.8, -0.7, -0.9]]), interpolation="linear"
+    )
+
+    offset = calisto.evaluate_com_to_cdm_function()
+
+    assert np.isin(times, offset.x_array).all()
+    assert offset.x_array[[0, -1]] == pytest.approx([times[0], times[-1]])
+
+
+def test_com_to_cdm_function_includes_thrust_curve_times(calisto):
+    """Store the thrust curve times, which the mass table of the motor lacks."""
+    thrust_times = calisto.motor.thrust.x_array
+
+    assert not np.isin(thrust_times, calisto.motor.propellant_mass.x_array).all()
+    assert np.isin(thrust_times, calisto.com_to_cdm_function.x_array).all()
+
+
+def _add_liquid_motor(rocket, burn_time, liquid_masses, flux_time=(0, 10)):
+    """Add a liquid motor with one ``discretize=None`` tank per mass table."""
+    motor = LiquidMotor(
+        thrust_source=[[0, 1000], [burn_time, 1000]],
+        burn_time=burn_time,
+        dry_mass=2,
+        dry_inertia=(1, 1, 0.1),
+        nozzle_radius=0.05,
+        center_of_dry_mass_position=0.5,
+    )
+    for index, liquid_mass in enumerate(liquid_masses):
+        tank = MassBasedTank(
+            name=f"tank {index}",
+            geometry=CylindricalTank(0.1, 1.2),
+            flux_time=flux_time,
+            liquid=Fluid("liquid", 1000),
+            gas=Fluid("gas", 1),
+            liquid_mass=liquid_mass,
+            gas_mass=[[time, 0.001] for time, _ in liquid_mass],
+            discretize=None,
+        )
+        motor.add_tank(tank, position=1 + 1.5 * index)
+    rocket.add_motor(motor, position=-1.3)
+
+
+def test_com_to_cdm_function_sparse_tanks(calisto_motorless):
+    """Keep the offset accurate between the few points of sparse mass tables."""
+    rocket = calisto_motorless
+    _add_liquid_motor(rocket, 10, [[[0, 20], [10, 1]], [[0, 20], [4, 10], [10, 1]]])
+    times = np.linspace(0, 10, 777)
+
+    assert rocket.com_to_cdm_function(times) == pytest.approx(
+        rocket.center_of_dry_mass_position - rocket.center_of_mass(times),
+        abs=5e-4,
+    )
+
+
+def test_com_to_cdm_function_flux_time_beyond_mass_table(calisto_motorless):
+    """Cover the whole tank flow when the mass table and the burn are shorter."""
+    rocket = calisto_motorless
+    _add_liquid_motor(rocket, 8, [[[1, 20], [9, 1]]], flux_time=(-1, 10))
+
+    assert rocket.com_to_cdm_function.x_array[[0, -1]] == pytest.approx([-1, 10])
 
 
 def test_get_inertia_tensor_at_time(calisto):
