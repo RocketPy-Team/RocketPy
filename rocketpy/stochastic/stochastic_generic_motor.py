@@ -191,4 +191,5 @@ class StochasticGenericMotor(StochasticMotorModel):
                 "coordinate_system_orientation"
             ],
             interpolation_method=generated_dict["interpolate"],
+            reference_pressure=self.obj.reference_pressure,
         )
