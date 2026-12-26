@@ -13,6 +13,7 @@ from rocketpy.stochastic import (
     StochasticParachute,
     StochasticRailButtons,
     StochasticRocket,
+    StochasticSolidMotor,
     StochasticTrapezoidalFins,
 )
 
@@ -508,6 +509,67 @@ def test_rail_button_height_can_be_given_with_its_own_nominal(calisto):
     assert stochastic.create_object().button_height == pytest.approx(0.02, abs=0.002)
 
 
+@pytest.mark.parametrize(
+    "orientation, upper, lower",
+    [("tail_to_nose", 0.2, -0.5), ("nose_to_tail", -0.2, 0.5)],
+)
+def test_logged_upper_button_position_follows_the_orientation(
+    orientation, upper, lower
+):
+    """The distance used to be added for ``nose_to_tail`` rockets too, which
+    logged an upper button below the lower one.
+    """
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+        coordinate_system_orientation=orientation,
+    )
+    buttons = rocket.set_rail_buttons(upper, lower)
+    stochastic = StochasticRocket(rocket=rocket)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[lower])
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["upper_button_position"] == pytest.approx(upper)
+    assert sampled.rail_buttons[0].component.buttons_distance == pytest.approx(0.7)
+
+
+def test_negative_buttons_distance_logs_the_upper_button_on_the_right_side(calisto):
+    """The rocket only uses the size of the distance, so the log has to as well."""
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(rail_buttons=buttons, buttons_distance=[-0.7]),
+        lower_button_position=[-0.5],
+    )
+
+    stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["upper_button_position"] == pytest.approx(0.2)
+
+
+def test_rail_buttons_keep_their_position_when_none_is_given(calisto):
+    """The default is the position of the input buttons, a ``Vector``, which
+    used to raise a ``TypeError`` when the distance was added to it.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(buttons)
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["lower_button_position"] == pytest.approx(-0.5)
+    assert logged["upper_button_position"] == pytest.approx(0.2)
+    assert sampled.rail_buttons[0].position.z == pytest.approx(-0.5)
+
+
 @pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
 def test_an_unsupported_motor_type_raises_a_typed_error(
     request, calisto_robust, motor_fixture
@@ -546,3 +608,21 @@ def test_a_rejected_motor_keeps_the_existing_one(request, calisto, motor_fixture
         stochastic.add_motor(motor, position=-1.0)
 
     assert len(stochastic.motors) == before
+
+
+def test_adding_the_same_motor_wrapper_twice_replaces_the_motor(calisto):
+    """``add_motor`` is documented to replace the existing motor, so the same
+    wrapper must be accepted a second time and stored only once.
+    """
+    stochastic = StochasticRocket(rocket=calisto)
+    wrapper = StochasticSolidMotor(solid_motor=calisto.motor)
+
+    with pytest.warns(
+        UserWarning,
+        match="Only one motor can be added to the stochastic rocket",
+    ):
+        stochastic.add_motor(wrapper, position=-1.0)
+        stochastic.add_motor(wrapper, position=-1.0)
+
+    (stored,) = stochastic.motors
+    assert stored.component is wrapper
