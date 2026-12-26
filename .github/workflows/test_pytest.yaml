@@ -25,21 +25,26 @@ defaults:
     shell: bash
 
 env:
-  # The Pytest matrix below is 2 os x 2 python-version, so CodecovUpload must
-  # receive four coverage reports. Nothing can derive a matrix size from another
-  # job, so it is written out here; the guard in CodecovUpload fails loudly if
-  # the matrix grows and this does not.
-  COVERAGE_LEG_COUNT: 4
+  # The Pytest matrix below is 2 python-version x 3 os for master, or x 2 os
+  # otherwise. Nothing can derive a matrix size from another job, so the number
+  # of coverage reports is written out here; the guard in CodecovUpload fails
+  # loudly if the matrix grows and this does not.
+  COVERAGE_LEG_COUNT: ${{ (github.base_ref || github.ref_name) == 'master' && 6 || 4 }}
 
 jobs:
   Pytest:
     runs-on: ${{ matrix.os }}
     strategy:
-      # One platform's result should not decide the other three. Added in #1084;
+      # One platform's result should not decide the others. Added in #1084;
       # kept explicit here so it does not get tidied away later.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # macOS runners queue for a long time, so only pull requests into master
+        # (releases, hotfixes) and pushes to it are tested there.
+        os: >-
+          ${{ fromJSON((github.base_ref || github.ref_name) == 'master'
+          && '["ubuntu-latest", "macos-latest", "windows-latest"]'
+          || '["ubuntu-latest", "windows-latest"]') }}
         python-version: ["3.11", "3.15"]
     env:
       MPLBACKEND: Agg
@@ -117,8 +122,8 @@ jobs:
 
       # This is the only step that writes XML; the earlier ones only --cov-append
       # into .coverage. Naming the report here, rather than renaming it after
-      # the fact, is what lets CodecovUpload merge all four into one directory
-      # without them clobbering each other as four identical coverage.xml.
+      # the fact, is what lets CodecovUpload merge them all into one directory
+      # without them clobbering each other as identical coverage.xml.
       - name: Run Acceptance Tests
         run: >-
           pytest tests/acceptance --cov=rocketpy --cov-append
@@ -135,7 +140,7 @@ jobs:
           # tests above are flaky enough that re-runs are routine.
           overwrite: true
           # CodecovUpload consumes these minutes later and nothing else reads
-          # them, so the 90 day default would be four dead artifacts per run.
+          # them, so the 90 day default would be dead artifacts from every run.
           retention-days: 1
 
   CodecovUpload:
@@ -155,7 +160,7 @@ jobs:
           merge-multiple: true
 
       # download-artifact exits 0 when `pattern` matches fewer artifacts than
-      # expected, so three of four reports would otherwise look like a clean run
+      # expected, so a missing report would otherwise look like a clean run
       # and quietly under-report coverage. That silence is what #1088 is about.
       - name: Verify every leg reported coverage
         id: reports
