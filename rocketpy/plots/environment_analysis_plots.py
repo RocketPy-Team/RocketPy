@@ -1525,9 +1525,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             ax.plot(*self.env_analysis.average_wind_speed_profile_by_hour[hour], "r-")
             ax.set_title(f"{float(hour):05.2f}".replace(".", ":"), y=0.8)
             ax.autoscale(enable=True, axis="y", tight=True)
-            current_x_max = ax.get_xlim()[1]
             current_y_min, current_y_max = ax.get_ylim()
-            x_max = current_x_max if current_x_max > x_max else x_max
             y_max = current_y_max if current_y_max > y_max else y_max
             y_min = current_y_min if current_y_min < y_min else y_min
 
@@ -1542,6 +1540,10 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
                     altitude_asl_m
                 ) * convert_units(1, "m/s", self.env_analysis.unit_system["wind_speed"])
                 ax.plot(x, y, "b--")
+
+            # Read after plotting the forecast, which may be the strongest wind
+            current_x_max = ax.get_xlim()[1]
+            x_max = current_x_max if current_x_max > x_max else x_max
 
             ax.label_outer()
             ax.grid()

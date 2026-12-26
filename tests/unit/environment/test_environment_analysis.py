@@ -554,6 +554,27 @@ def test_wind_speed_profile_grid_converts_agl_heights_to_asl_metres():
     np.testing.assert_allclose(forecast_line.get_xdata(), expected_wind_speed)
 
 
+def test_wind_speed_profile_grid_shows_forecast_stronger_than_average():
+    """The strongest forecast should not be cut off in the last subplot."""
+    # Arrange
+    plots, _, _ = _forecast_plot_with_imperial_heights()
+    plots.env_analysis.forecast["18"] = SimpleNamespace(wind_speed=Function(20.0))
+
+    # Act
+    try:
+        with patch("rocketpy.plots.environment_analysis_plots.show_or_save_plot"):
+            plots.wind_speed_profile_grid()
+            axes = pyplot.gcf().axes
+            x_max = axes[0].get_xlim()[1]
+            strongest = max(line.get_xdata().max() for ax in axes for line in ax.lines)
+    finally:
+        pyplot.close("all")
+
+    # Assert
+    assert strongest == pytest.approx(20)
+    assert x_max > strongest
+
+
 @patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
 @patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints")
 @patch("rocketpy.environment.environment_analysis.Environment")
