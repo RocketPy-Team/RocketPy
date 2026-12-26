@@ -405,7 +405,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         # Plot average wind speed along day
         for hour_entries in self.surface_level_dict.values():
             plt.plot(
-                list(self.env_analysis.hours),
+                [int(hour) for hour in hour_entries.keys()],
                 [
                     (
                         val["surface10m_wind_velocity_x"] ** 2
