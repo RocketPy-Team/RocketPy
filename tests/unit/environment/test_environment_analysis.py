@@ -381,6 +381,33 @@ def test_pressure_level_data_without_time_in_range_raises_value_error(
     assert surface_file not in message
 
 
+def test_average_temperature_profile_shows_the_coldest_altitude():
+    """The mean and sigma curves should be inside the axes at every altitude."""
+    # Arrange
+    plots = object.__new__(_EnvironmentAnalysisPlots)
+    plots.env_analysis = SimpleNamespace(
+        temperature_profiles_list=[
+            np.array([20.0, -50.0]) + offset for offset in np.linspace(-10, 10, 21)
+        ],
+        altitude_list=np.array([0.0, 10000.0]),
+        unit_system={"length": "m", "temperature": "degC"},
+    )
+
+    # Act
+    try:
+        with patch("rocketpy.plots.environment_analysis_plots.show_or_save_plot"):
+            plots.average_temperature_profile()
+            ax = pyplot.gca()
+            lower, upper = ax.get_xlim()
+            curves = [line.get_xdata() for line in ax.lines[:5]]
+    finally:
+        pyplot.close("all")
+
+    # Assert
+    assert lower < np.min(curves)
+    assert np.max(curves) < upper
+
+
 def _write_complete_weather_file(path, *, kind, times=(0.0, 6.0)):
     """Write a synthetic surface or pressure-level weather file.
 
