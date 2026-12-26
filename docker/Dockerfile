@@ -1,8 +1,8 @@
 # Set base image 
-# python:3.15 is the newest version the test matrix covers, and is what the
+# python:3.14 is the newest version the test matrix covers, and is what the
 # python:latest tag resolves to today. Pinning keeps the two from drifting apart.
 # Get a full list of python images here: https://hub.docker.com/_/python/tags
-FROM python:3.15
+FROM python:3.14
 
 # set the working directory in the container
 WORKDIR /RocketPy
@@ -28,5 +28,4 @@ COPY . .
 CMD [ "python3", "-c", "import platform;import sys; print('Python ', sys.version, ' running on ', platform.platform())" ]
 
 # Install the rocketpy package # TODO: check if I can put this in editable mode
-# The tests need these extras. `animation` is left out: VTK crashes without a display.
-RUN pip install ".[env-analysis,monte-carlo,maps]"
+RUN pip install .

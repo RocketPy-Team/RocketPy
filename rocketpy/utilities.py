@@ -357,7 +357,20 @@ def fin_flutter_analysis(
     """
     # Collect the distinct geometries of every trapezoidal fin set and
     # individual fin
-    fin_surfaces = _flutter_fin_surfaces(flight, fins)
+    if fins is None:
+        fin_surfaces = flight.rocket.aerodynamic_surfaces.get_by_type(
+            (TrapezoidalFins, TrapezoidalFin)
+        )
+    else:
+        fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
+        if not fin_surfaces:
+            raise ValueError("fins must contain at least one fin set or fin.")
+        for fin in fin_surfaces:
+            if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
+                raise TypeError(
+                    "fins must be TrapezoidalFins or TrapezoidalFin objects, "
+                    f"got {type(fin).__name__}."
+                )
     fin_geometries = []
     for aero_surface in fin_surfaces:
         geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
@@ -413,25 +426,6 @@ def fin_flutter_analysis(
     # silently discarded (they were previously only returned when
     # ``see_graphs=False`` and otherwise only logged at INFO level).
     return flutter_mach, safety_factor
-
-
-def _flutter_fin_surfaces(flight, fins):
-    """Returns the fin sets and fins to analyze in ``fin_flutter_analysis``:
-    the given ``fins``, or all trapezoidal fins of the rocket if None."""
-    if fins is None:
-        return flight.rocket.aerodynamic_surfaces.get_by_type(
-            (TrapezoidalFins, TrapezoidalFin)
-        )
-    fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
-    if not fin_surfaces:
-        raise ValueError("fins must contain at least one fin set or fin.")
-    for fin in fin_surfaces:
-        if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
-            raise TypeError(
-                "fins must be TrapezoidalFins or TrapezoidalFin objects, "
-                f"got {type(fin).__name__}."
-            )
-    return fin_surfaces
 
 
 def _flutter_geometry_factor(geometry):

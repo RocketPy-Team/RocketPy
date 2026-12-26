@@ -861,11 +861,8 @@ class StochasticRocket(StochasticModel):
         lower_button_position_rnd = self._randomize_position(
             component_stochastic_rail_buttons.position
         )
-        if isinstance(lower_button_position_rnd, Vector):
-            lower_button_position_rnd = lower_button_position_rnd.z
         upper_button_position_rnd = (
-            abs(rail_buttons.buttons_distance) * self.obj._csys
-            + lower_button_position_rnd
+            rail_buttons.buttons_distance + lower_button_position_rnd
         )
         self.last_rnd_dict["rail_buttons"].append(stochastic_rail_buttons.last_rnd_dict)
         self.last_rnd_dict["rail_buttons"][-1]["lower_button_position"] = (
