@@ -817,3 +817,26 @@ def test_tank_center_of_mass_without_discretization_stays_in_tank(attribute):
 
     assert min(values) >= tank.geometry.bottom - 1e-12
     assert max(values) <= tank.geometry.top + 1e-12
+
+
+@pytest.mark.parametrize("discretize", [None, 50])
+def test_level_based_tank_keeps_final_state_after_flux_time(discretize):
+    """LevelBasedTank keeps its initial/final volume and mass outside flux_time
+    instead of inheriting extrapolation='zero' from TankGeometry.volume."""
+    tank = LevelBasedTank(
+        name="level based",
+        geometry=CylindricalTank(radius_function=0.06, height=0.8),
+        flux_time=3.9,
+        liquid=Fluid("liquid", 1100),
+        gas=Fluid("gas", 2.0),
+        liquid_height=[(0, 0.24), (2, -0.04), (3.9, -0.38)],
+        discretize=discretize,
+    )
+
+    assert tank.liquid_volume.get_extrapolation_method() == "constant"
+    for attr in ("liquid_volume", "liquid_mass", "fluid_mass", "fluid_volume"):
+        func = getattr(tank, attr)
+        assert func(-1.0) == pytest.approx(func(0.0))
+        assert func(3.91) == pytest.approx(func(3.9))
+        assert func(10.0) == pytest.approx(func(3.9))
+    assert tank.fluid_volume(10.0) == pytest.approx(tank.geometry.total_volume)

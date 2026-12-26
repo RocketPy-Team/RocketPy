@@ -1573,7 +1573,7 @@ class LevelBasedTank(Tank):
         """
         return self.geometry.volume.compose(
             self.liquid_height, tol=self._height_tolerance
-        )
+        ).set_extrapolation("constant")
 
     @funcify_method("Time (s)", "Gas Volume (m³)")
     def gas_volume(self):
