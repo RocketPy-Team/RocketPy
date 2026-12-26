@@ -1173,7 +1173,7 @@ def _fly(rocket, env, **kwargs):
 
 
 @pytest.mark.parametrize("time_overshoot", [True, False])
-@pytest.mark.parametrize("t_deploy", [0.05, 0.2, 0.3])
+@pytest.mark.parametrize("t_deploy", [0.05, 0.14, 0.2, 0.25, 0.3])
 def test_time_trigger_before_rail_exit_is_refused(
     calisto_motorless, cesaroni_m1670, example_plain_env, t_deploy, time_overshoot
 ):
