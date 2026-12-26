@@ -12,6 +12,18 @@ from rocketpy.stochastic.custom_sampler import CustomSampler
 from ..tools import _seed_sequence_to_int, get_distribution
 
 
+class _Omitted:
+    """Default of an argument whose explicit ``None`` means something else than
+    leaving it out.
+    """
+
+    def __repr__(self):
+        return "<omitted>"
+
+
+_OMITTED = _Omitted()
+
+
 def _snapshot_of(value):
     """Returns a copy of value that a later write cannot reach.
 
@@ -198,18 +210,19 @@ class StochasticModel:
         and y in one call and a y that will not validate must not leave x
         already replaced.
 
-        ``None`` leaves any earlier declaration alone. It reads the same way
-        whether the caller wrote it or left the argument out, and removing on
-        the second reading would take away an axis nobody mentioned.
+        ``None`` replaces an earlier declaration with the nominal value. The
+        input keeps its entry, so its nominal is not read again when a later
+        call leaves it out, and declaring it again does not change the order of
+        the draws. ``_OMITTED`` leaves the declaration alone, so that an axis
+        nobody mentioned is not taken away.
         """
         inputs = tuple(inputs)
-        # A None that already has a configuration is an axis the caller left
-        # out, since an omitted argument arrives the same way. It keeps what it
-        # had: not validated again, and its kept nominal not read again.
+        # A declared input the caller left out keeps what it had: not validated
+        # again, and its kept nominal not read again.
         untouched = {
             name
             for name, value in inputs
-            if value is None and name in self.__stochastic_dict
+            if value is _OMITTED and name in self.__stochastic_dict
         }
         kept = {
             name: self.__nominal_values.pop(name)
@@ -218,7 +231,9 @@ class StochasticModel:
         }
         try:
             validated = [
-                getattr(self, name) if name in untouched else validate(name, value)
+                getattr(self, name)
+                if name in untouched
+                else validate(name, None if value is _OMITTED else value)
                 for name, value in inputs
             ]
         except BaseException:
@@ -228,7 +243,7 @@ class StochasticModel:
             self.__nominal_values.update(kept)
             raise
         for name, value in inputs:
-            if value is not None:
+            if value is not _OMITTED:
                 self.__stochastic_dict[name] = value
         return validated
 
