@@ -664,7 +664,9 @@ class Flight:
         )
         self.flight_phases.add_phase(self.max_time)
 
-        # Simulate flight
+        resume_time = self.t_initial if self._initial_solution_given else None
+        for parachute in self.parachutes:
+            parachute._reset_pressure_signals(resume_time)
         self.__simulate(verbose)
 
         # Initialize prints and plots objects
