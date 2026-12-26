@@ -2381,3 +2381,20 @@ def test_compose_with_callable_source(outer_is_array, inner_is_array):
 
     # outer(inner(3)) == (3 + 1) * 2
     assert float(outer.compose(inner)(3.0)) == pytest.approx(8.0)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        np.nan,
+        np.inf,
+        -np.inf,
+        [[0, 0], [0.1, 2000], [3, 2000], [3.5, np.nan], [3.9, 0]],
+        [[0, 0], [0.1, np.nan], [1, 2000]],
+        [[0, 0], [np.inf, 1]],
+    ],
+)
+def test_function_rejects_non_finite_source_values(source):
+    """Scalar and array Function sources must contain only finite values."""
+    with pytest.raises(ValueError, match="finite"):
+        Function(source)

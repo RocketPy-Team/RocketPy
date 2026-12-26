@@ -1323,3 +1323,31 @@ def test_static_margin_follows_surface_radius_changed_after_adding(
     changed.evaluate_static_margin()
 
     assert changed.static_margin(0) == pytest.approx(fresh.static_margin(0))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"radius": np.nan},
+        {"radius": np.inf},
+        {"mass": np.nan},
+        {"mass": np.inf},
+        {"inertia": (np.nan, 6.321, 0.034)},
+        {"inertia": (6.321, 6.321, 0.034, np.inf, 0, 0)},
+        {"power_off_drag": float("nan")},
+        {"power_on_drag": float("inf")},
+    ],
+)
+def test_rocket_rejects_non_finite_inputs(kwargs):
+    """Rocket rejects non-finite radius, mass, inertia, and scalar drag inputs."""
+    params = {
+        "radius": 0.0635,
+        "mass": 14.426,
+        "inertia": (6.321, 6.321, 0.034),
+        "power_off_drag": 0.5,
+        "power_on_drag": 0.5,
+        "center_of_mass_without_motor": 0,
+    }
+    params.update(kwargs)
+    with pytest.raises(ValueError, match="finite"):
+        Rocket(**params)
