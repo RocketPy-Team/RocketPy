@@ -497,7 +497,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         )
         plt.plot(
             np.percentile(
-                self.env_analysis.wind_speed_profiles_list, 50 - 47.4, axis=0
+                self.env_analysis.wind_speed_profiles_list, 50 - 47.7, axis=0
             ),
             self.env_analysis.altitude_list,
             "b--",

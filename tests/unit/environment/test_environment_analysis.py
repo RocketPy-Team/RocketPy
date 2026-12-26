@@ -87,6 +87,33 @@ def test_unit_system_acceleration_is_an_acceleration_unit(
     assert converted == pytest.approx(standard_gravity, rel=1e-9)
 
 
+def test_average_wind_speed_profile_sigma_curves_are_symmetric():
+    """For evenly spread wind speeds, each pair of sigma curves should be
+    centered on the mean."""
+    # Arrange
+    mean = np.array([10.0, 20.0])
+    plots = object.__new__(_EnvironmentAnalysisPlots)
+    plots.env_analysis = SimpleNamespace(
+        average_wind_speed_profile=mean,
+        wind_speed_profiles_list=[mean + offset for offset in np.linspace(-5, 5, 101)],
+        altitude_list=np.array([0.0, 10000.0]),
+        unit_system={"length": "m", "wind_speed": "m/s"},
+    )
+
+    # Act
+    try:
+        with patch("rocketpy.plots.environment_analysis_plots.show_or_save_plot"):
+            plots.average_wind_speed_profile()
+            curves = [line.get_xdata() for line in pyplot.gca().lines[1:5]]
+    finally:
+        pyplot.close("all")
+
+    # Assert
+    lower_1sigma, upper_1sigma, lower_2sigma, upper_2sigma = curves
+    assert (lower_1sigma + upper_1sigma) / 2 == pytest.approx(mean)
+    assert (lower_2sigma + upper_2sigma) / 2 == pytest.approx(mean)
+
+
 def _analysis_with_synthetic_data(unit_system):
     """EnvironmentAnalysis whose weather files were already parsed, with one
     sounding from 0 to 12 km above a launch site at 100 m."""
