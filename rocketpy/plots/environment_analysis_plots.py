@@ -152,6 +152,24 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         for limit in self.__resolve_limits(wind_speed_limit, [20], "mph", "wind_speed"):
             plot_lines(limit, start, end, "g", (0, (15, 5, 2, 5)), label=label)
 
+    def __x_max_with_wind_speed_limit(self, x_max, wind_speed_limit):
+        """Returns the upper x limit that keeps the wind speed limit visible.
+
+        Parameters
+        ----------
+        x_max : float
+            Upper x limit needed by the data.
+        wind_speed_limit : bool or float
+            See the public plot methods.
+
+        Returns
+        -------
+        float
+        """
+        limits = self.__resolve_limits(wind_speed_limit, [20], "mph", "wind_speed")
+        # The margin keeps the line off the edge of the axes
+        return max([x_max, *(1.05 * limits)])
+
     # Surface level plots
 
     def wind_gust_distribution(self, *, filename=None):
@@ -259,7 +277,12 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             f"Sustained surface wind speed ({self.env_analysis.unit_system['wind_speed']})"
         )
         plt.title("Sustained Wind Speed Distribution (at surface+10m)")
-        plt.xlim(0, max(self.env_analysis.surface_10m_wind_speed_list))
+        plt.xlim(
+            0,
+            self.__x_max_with_wind_speed_limit(
+                max(self.env_analysis.surface_10m_wind_speed_list), wind_speed_limit
+            ),
+        )
         plt.legend()
         show_or_save_plot(filename)
 
@@ -1315,7 +1338,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             ax.label_outer()
             ax.grid()
         # Set x and y limits for the last axis. Since axes are shared, set to all
-        ax.set_xlim(x_min, x_max)
+        ax.set_xlim(x_min, self.__x_max_with_wind_speed_limit(x_max, wind_speed_limit))
         ax.set_ylim(y_min, y_max)
         ax.xaxis.set_major_locator(
             mtick.MaxNLocator(integer=True, nbins=5, prune="lower")
@@ -1417,7 +1440,13 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         # Define function to initialize animation
         def init():
-            ax.set_xlim(0, np.ceil(self.env_analysis.record_max_surface_10m_wind_speed))
+            ax.set_xlim(
+                0,
+                self.__x_max_with_wind_speed_limit(
+                    np.ceil(self.env_analysis.record_max_surface_10m_wind_speed),
+                    wind_speed_limit,
+                ),
+            )
             ax.set_ylim(0, maximum_probability_density)
             ax.set_xlabel(
                 f"Sustained Surface Wind Speed ({self.env_analysis.unit_system['wind_speed']})"
@@ -1725,7 +1754,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         self.__plot_clear_range_limits(
             ax,
-            (0, self.env_analysis.max_average_wind_speed_at_altitude + 5),
+            (0, 360),
             clear_range_limits,
         )
         if ax.collections:

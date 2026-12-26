@@ -379,6 +379,30 @@ def test_wind_speed_limit_is_drawn_at_given_value(method, unit_system, limit, ex
         assert _drawn_wind_speed_limits(ax, method) == pytest.approx([expected])
 
 
+@pytest.mark.parametrize("limit", [True, 8.9, 50])
+@pytest.mark.parametrize("method", WIND_SPEED_LIMIT_PLOTS)
+def test_wind_speed_limit_above_the_data_is_inside_the_axes(method, limit):
+    """The highest wind speed in the synthetic data is below all of these."""
+    fig = _draw_limits_plot(method, wind_speed_limit=limit)
+
+    for ax in fig.axes:
+        evolution = method == "average_surface10m_wind_speed_evolution"
+        lower, upper = ax.get_ylim() if evolution else ax.get_xlim()
+        (drawn,) = _drawn_wind_speed_limits(ax, method)
+        assert lower < drawn < upper
+
+
+def test_wind_heading_animation_bands_span_the_whole_axis():
+    """The heading axis goes from 0 to 360 degrees, whatever the wind speed."""
+    fig = _draw_limits_plot("animate_wind_heading_profile", clear_range_limits=True)
+
+    (ax,) = fig.axes
+    assert ax.collections
+    for band in ax.collections:
+        headings = band.get_paths()[0].vertices[:, 0]
+        assert (headings.min(), headings.max()) == ax.get_xlim() == (0, 360)
+
+
 @pytest.mark.parametrize(
     "method, parameter",
     [(method, "clear_range_limits") for method in CLEAR_RANGE_PLOTS]
