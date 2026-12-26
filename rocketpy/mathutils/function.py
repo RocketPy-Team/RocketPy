@@ -3783,11 +3783,16 @@ class Function:  # pylint: disable=too-many-public-methods
                         "must be greater than or equal to the number of columns."
                     )
 
+            if not np.all(np.isfinite(source)):
+                raise ValueError("Source must contain only finite values.")
+
             return source, inputs, outputs, None, None
 
         if isinstance(source, NUMERICAL_TYPES):
             # Return scalar directly — set_source will handle it as SCALAR
             scalar = complex(source) if np.iscomplexobj(source) else float(source)
+            if not np.isfinite(scalar):
+                raise ValueError("Source must be a finite number.")
             return scalar, inputs, outputs, None, None
 
         # If source is a callable function

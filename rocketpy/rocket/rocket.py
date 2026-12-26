@@ -324,13 +324,17 @@ class Rocket:
         # radius/mass, and any length-3 or length-6 sequence (tuple, list or
         # numpy array) for inertia, matching the permissive behavior of earlier
         # versions (numpy inputs are common when computing inertia tensors).
-        if not isinstance(radius, numbers.Real) or radius <= 0:
+        if (
+            not isinstance(radius, numbers.Real)
+            or not np.isfinite(radius)
+            or radius <= 0
+        ):
             raise InvalidParameterError(
-                f"Rocket radius must be a positive number, got {radius!r}."
+                f"Rocket radius must be a positive finite number, got {radius!r}."
             )
-        if not isinstance(mass, numbers.Real) or mass <= 0:
+        if not isinstance(mass, numbers.Real) or not np.isfinite(mass) or mass <= 0:
             raise InvalidParameterError(
-                f"Rocket mass must be a positive number, got {mass!r}."
+                f"Rocket mass must be a positive finite number, got {mass!r}."
             )
         try:
             inertia_length = len(inertia)
@@ -341,6 +345,12 @@ class Rocket:
                 "Inertia must be a length-3 (I_11, I_22, I_33) or length-6 "
                 "(I_11, I_22, I_33, I_12, I_13, I_23) sequence, "
                 f"got {inertia!r}."
+            )
+        if not all(
+            isinstance(value, numbers.Real) and np.isfinite(value) for value in inertia
+        ):
+            raise InvalidInertiaError(
+                f"Inertia components must be finite real numbers, got {inertia!r}."
             )
 
         # Define rocket inertia attributes in SI units
@@ -2498,6 +2508,10 @@ class Rocket:
 
         # Case 4: scalar input means a constant drag coefficient in all conditions.
         if isinstance(input_data, (int, float)):
+            if not np.isfinite(input_data):
+                raise ValueError(
+                    f"{coeff_name} must be a finite number, got {input_data!r}."
+                )
             return Function(
                 lambda alpha, beta, mach, reynolds, pitch_rate, yaw_rate, roll_rate: (
                     float(input_data)

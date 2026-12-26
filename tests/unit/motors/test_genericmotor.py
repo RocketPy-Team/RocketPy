@@ -472,3 +472,21 @@ def test_thrustcurve_api_requests_pass_timeout(monkeypatch, tmp_path):
         "Every ThrustCurve API request must use a (connect, read) timeout of "
         f"(5, 30); captured timeouts were {captured_timeouts}"
     )
+
+
+@pytest.mark.parametrize("bad_mass", [float("nan"), float("inf"), float("-inf")])
+def test_generic_motor_rejects_non_finite_dry_mass(bad_mass):
+    """Motor rejects non-finite dry_mass values."""
+    with pytest.raises(ValueError, match="finite"):
+        GenericMotor(
+            thrust_source="data/motors/cesaroni/Cesaroni_M1670.eng",
+            burn_time=3.9,
+            chamber_radius=0.033,
+            chamber_height=0.6,
+            chamber_position=0.4,
+            propellant_initial_mass=2.9,
+            nozzle_radius=0.033,
+            dry_mass=bad_mass,
+            center_of_dry_mass_position=0.3,
+            dry_inertia=(0.125, 0.125, 0.002),
+        )
