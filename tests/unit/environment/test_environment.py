@@ -1967,3 +1967,264 @@ def test_windy_launch_outside_the_forecast_raises_value_error(
 
     with pytest.raises(ValueError, match="outside the Windy"):
         example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+
+def _hydrostatic_pressure_and_temperature(env, height, base_height, base_p, base_t):
+    """Closed-form ISA troposphere hydrostatic continuation below ``base_height``."""
+    lapse_rate = -6.5e-3
+    temperature = base_t + lapse_rate * (height - base_height)
+    exponent = -env.standard_g / (lapse_rate * env.air_gas_constant)
+    pressure = base_p * (temperature / base_t) ** exponent
+    return pressure, temperature
+
+
+def test_reanalysis_extrapolates_below_lowest_pressure_level():
+    """Continue pressure, temperature and derived profiles hydrostatically below
+    the lowest weather level while keeping constant extrapolation above the top.
+    """
+    # Arrange
+    env = Environment(
+        date=(2023, 10, 14, 14), latitude=39.39, longitude=-8.2895, elevation=107
+    )
+
+    # Act
+    env.set_atmospheric_model(
+        type="Reanalysis",
+        file="data/weather/euroc_2023_all_windows.nc",
+        dictionary="ECMWF",
+    )
+
+    # Assert
+    base_height = float(np.min(env.height))
+    lowest_idx = int(np.argmin(env.height))
+    base_pressure = float(env.levels[lowest_idx])
+    base_temperature = float(env.temperature(base_height))
+    assert base_height > env.elevation
+
+    expected_p, expected_t = _hydrostatic_pressure_and_temperature(
+        env, 107.0, base_height, base_pressure, base_temperature
+    )
+    assert float(env.pressure(107.0)) == pytest.approx(expected_p, abs=0.5)
+    assert float(env.pressure(107.0)) == pytest.approx(100683.0, abs=1.0)
+    assert float(env.temperature(107.0)) == pytest.approx(expected_t, abs=1e-6)
+
+    expected_density = float(env.pressure(107.0)) / (
+        env.air_gas_constant * float(env.temperature(107.0))
+    )
+    assert env.density.is_array_source()
+    assert float(env.density(107.0)) == pytest.approx(expected_density, rel=1e-5)
+    assert float(env.speed_of_sound(107.0)) == pytest.approx(
+        (1.4 * env.air_gas_constant * float(env.temperature(107.0))) ** 0.5, rel=1e-6
+    )
+    assert float(env.dynamic_viscosity(107.0)) > float(
+        env.dynamic_viscosity(base_height)
+    )
+
+    # barometric_height must invert pressure accurately below and above base_height
+    for height in (-400.0, 0.0, 107.0, 140.0, 170.0, 200.0):
+        assert float(env.barometric_height(env.pressure(height))) == pytest.approx(
+            height, abs=1e-6
+        )
+
+    # Wind stays constant below the lowest weather level
+    assert float(env.wind_velocity_x(107.0)) == pytest.approx(
+        float(env.wind_velocity_x(base_height)), rel=1e-9
+    )
+
+    # Constant extrapolation above the top level is preserved (never negative)
+    top_height = float(np.max(env.height))
+    top_pressure = float(env.pressure(top_height))
+    top_temperature = float(env.temperature(top_height))
+    for high_alt in (top_height + 10_000.0, top_height + 50_000.0):
+        assert float(env.pressure(high_alt)) == pytest.approx(top_pressure, rel=1e-9)
+        assert float(env.pressure(high_alt)) > 0.0
+        assert float(env.temperature(high_alt)) == pytest.approx(
+            top_temperature, rel=1e-9
+        )
+
+
+def test_reanalysis_extrapolation_survives_late_elevation_and_serialization():
+    """Lower-atmosphere extrapolation does not depend on initial elevation and
+    is preserved across ``to_dict`` / ``from_dict`` round-trips.
+    """
+    # Arrange
+    env = Environment(
+        date=(2023, 10, 14, 14), latitude=39.39, longitude=-8.2895, elevation=1400
+    )
+
+    # Act
+    env.set_atmospheric_model(
+        type="Reanalysis",
+        file="data/weather/euroc_2023_all_windows.nc",
+        dictionary="ECMWF",
+    )
+    env.set_elevation(107)
+    restored = Environment.from_dict(env.to_dict())
+
+    # Assert
+    assert float(env.pressure(107.0)) == pytest.approx(100683.0, abs=1.0)
+    assert float(restored.pressure(107.0)) == pytest.approx(
+        float(env.pressure(107.0)), rel=1e-9
+    )
+    assert float(restored.temperature(107.0)) == pytest.approx(
+        float(env.temperature(107.0)), rel=1e-9
+    )
+    assert float(restored.density(107.0)) == pytest.approx(
+        float(env.density(107.0)), rel=1e-9
+    )
+    assert float(restored.barometric_height(restored.pressure(107.0))) == pytest.approx(
+        107.0, abs=1e-6
+    )
+
+
+def test_windy_extrapolates_below_lowest_level_for_high_surface_pressure(
+    example_euroc_env, monkeypatch
+):
+    """Windy profiles continue hydrostatically below 1000 hPa so high surface
+    pressures yield consistent pad elevation and pressure.
+    """
+    # Arrange
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_atmospheric_data_from_windy",
+        lambda *_: _windy_point_forecast(
+            _launch_ms(example_euroc_env), surface_pressure=101325.0
+        ),
+    )
+
+    # Act
+    example_euroc_env.set_atmospheric_model(type="Windy", file="GFS", api_key="k")
+
+    # Assert
+    assert example_euroc_env.elevation == pytest.approx(0.0, abs=1.0)
+    assert float(example_euroc_env.pressure(example_euroc_env.elevation)) == (
+        pytest.approx(101325.0, abs=1.0)
+    )
+    assert float(
+        example_euroc_env.barometric_height(example_euroc_env.pressure(0.0))
+    ) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_ensemble_extrapolates_below_lowest_member_level():
+    """Ensemble members continue pressure and temperature hydrostatically below
+    their lowest level.
+    """
+    # Arrange
+    env = Environment(latitude=32.99, longitude=-106.97, elevation=0.0)
+    env.create_ensemble(_user_defined_ensemble_profiles())
+
+    # Act: member 1 starts at 100 m ASL (101325 Pa, 290 K)
+    env.select_ensemble_member(1)
+
+    # Assert
+    expected_p, expected_t = _hydrostatic_pressure_and_temperature(
+        env, 0.0, 100.0, 101325.0, 290.0
+    )
+    assert float(env.pressure(0.0)) == pytest.approx(expected_p, abs=0.5)
+    assert float(env.temperature(0.0)) == pytest.approx(expected_t, abs=1e-6)
+    assert float(env.barometric_height(env.pressure(0.0))) == pytest.approx(
+        0.0, abs=1e-6
+    )
+
+
+def test_open_meteo_extrapolates_below_lowest_level(example_euroc_env, monkeypatch):
+    """Open-Meteo profiles continue hydrostatically below the 1000 hPa level."""
+    # Arrange
+    response = {
+        "latitude": 39.4,
+        "longitude": -8.3,
+        "elevation": 50.0,
+        "hourly": {
+            "time": [int(example_euroc_env.datetime_date.timestamp())],
+            "geopotential_height_1000hPa": [200.0],
+            "temperature_1000hPa": [20.0],
+            "wind_speed_1000hPa": [5.0],
+            "wind_direction_1000hPa": [270.0],
+            "geopotential_height_850hPa": [1600.0],
+            "temperature_850hPa": [10.0],
+            "wind_speed_850hPa": [10.0],
+            "wind_direction_850hPa": [270.0],
+        },
+    }
+    monkeypatch.setattr(
+        "rocketpy.environment.environment.fetch_open_meteo_forecast",
+        lambda *_args, **_kwargs: response,
+    )
+
+    # Act
+    example_euroc_env.set_atmospheric_model(type="open_meteo")
+
+    # Assert
+    base_height = float(example_euroc_env.height[0])
+    expected_p, expected_t = _hydrostatic_pressure_and_temperature(
+        example_euroc_env, 50.0, base_height, 100_000.0, 293.15
+    )
+    assert float(example_euroc_env.pressure(50.0)) == pytest.approx(expected_p, abs=0.5)
+    assert float(example_euroc_env.temperature(50.0)) == pytest.approx(
+        expected_t, abs=1e-6
+    )
+    assert float(
+        example_euroc_env.barometric_height(example_euroc_env.pressure(50.0))
+    ) == pytest.approx(50.0, abs=1e-6)
+
+
+def test_lower_atmosphere_extrapolation_is_independent_of_level_order(
+    example_plain_env,
+):
+    """Ascending and descending pressure-level orderings yield the same
+    hydrostatic lower-atmosphere extension.
+    """
+    # Arrange
+    heights = np.array([200.0, 1500.0, 5500.0])
+    pressures = np.array([100_000.0, 85_000.0, 50_000.0])
+    temperatures = np.array([295.0, 285.0, 255.0])
+
+    # Act
+    asc_h, asc_p, asc_t = example_plain_env._Environment__extrapolate_lower_atmosphere(
+        heights, pressures, temperatures
+    )
+    desc_h, desc_p, desc_t = (
+        example_plain_env._Environment__extrapolate_lower_atmosphere(
+            heights[::-1], pressures[::-1], temperatures[::-1]
+        )
+    )
+
+    # Assert
+    asc_order = np.argsort(asc_h)
+    desc_order = np.argsort(desc_h)
+    npt.assert_allclose(asc_h[asc_order], desc_h[desc_order])
+    npt.assert_allclose(asc_p[asc_order], desc_p[desc_order])
+    npt.assert_allclose(asc_t[asc_order], desc_t[desc_order])
+
+
+@pytest.mark.parametrize(
+    "heights, pressures, temperatures",
+    [
+        (
+            [-2000.0, 0.0, 1000.0],
+            [127_000.0, 101_325.0, 90_000.0],
+            [301.0, 288.0, 281.0],
+        ),
+        (
+            [-2500.0, 0.0, 1000.0],
+            [134_000.0, 101_325.0, 90_000.0],
+            [304.0, 288.0, 281.0],
+        ),
+        ([200.0, 1500.0], [0.0, 85_000.0], [295.0, 285.0]),
+        ([200.0, 1500.0], [100_000.0, 85_000.0], [0.0, 285.0]),
+    ],
+)
+def test_lower_atmosphere_extrapolation_skips_boundary_and_invalid_inputs(
+    example_plain_env, heights, pressures, temperatures
+):
+    """Leave profiles unchanged when already at/below the lower floor or when
+    the lowest pressure or temperature is non-positive.
+    """
+    # Act
+    out_h, out_p, out_t = example_plain_env._Environment__extrapolate_lower_atmosphere(
+        heights, pressures, temperatures
+    )
+
+    # Assert
+    npt.assert_allclose(out_h, heights)
+    npt.assert_allclose(out_p, pressures)
+    npt.assert_allclose(out_t, temperatures)

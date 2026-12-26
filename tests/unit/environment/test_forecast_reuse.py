@@ -267,13 +267,19 @@ def test_a_reused_forecast_leaves_the_environment_as_a_processed_one(server):
 
 def test_reused_results_are_copies(server):
     first = server.forecast()
+    expected_length = len(first.temperature.source)
     second = server.forecast()
     second.temperature.set_discrete(0, 1000, 7)
     third = server.forecast()
 
+    assert expected_length != 7
     assert second.temperature is not first.temperature
     assert len(second.temperature.source) == 7
-    assert len(first.temperature.source) == len(third.temperature.source) == 5
+    assert (
+        len(first.temperature.source)
+        == len(third.temperature.source)
+        == expected_length
+    )
 
 
 def test_reused_wind_angles_do_not_read_another_environment(server):
