@@ -560,6 +560,43 @@ def test_rail_button_name_survives_from_dict(calisto):
     assert rocket.rail_buttons[0].component.name == "My buttons"
 
 
+@pytest.mark.parametrize(
+    "rocket_fixture, upper, lower",
+    [("calisto", 0.08, -0.6), ("calisto_nose_to_tail", -0.08, 0.6)],
+)
+def test_swapped_rail_buttons_are_put_in_order(rocket_fixture, upper, lower, request):
+    """Swapped positions give a warning and the same buttons as ordered ones."""
+    rocket = request.getfixturevalue(rocket_fixture)
+
+    with pytest.warns(UserWarning, match="swapped"):
+        rocket.set_rail_buttons(
+            upper_button_position=lower, lower_button_position=upper
+        )
+
+    assert rocket.rail_buttons[0].position.z == lower
+    assert rocket.rail_buttons[0].component.buttons_distance == pytest.approx(0.68)
+
+
+@pytest.mark.parametrize(
+    "rocket_fixture, upper, lower",
+    [
+        ("calisto", 0.08, -0.6),
+        ("calisto_nose_to_tail", -0.08, 0.6),
+        ("calisto", -0.3, -0.3),
+    ],
+)
+def test_ordered_rail_buttons_survive_from_dict(rocket_fixture, upper, lower, request):
+    """Ordered buttons are kept, with no warning, also when reloaded."""
+    rocket = request.getfixturevalue(rocket_fixture)
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="The upper rail button")
+        rocket.set_rail_buttons(upper, lower)
+        reloaded = Rocket.from_dict(rocket.to_dict())
+
+    assert reloaded.rail_buttons[0].position.z == lower
+
+
 def test_evaluate_total_mass(calisto_motorless):
     """Tests the evaluate_total_mass method of the Rocket class.
     Both with respect to return instances and expected behaviour.

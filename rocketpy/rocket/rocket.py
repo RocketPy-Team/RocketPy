@@ -2129,6 +2129,16 @@ class Rocket:
             RailButtons object created
         """
         radius = radius or self.radius
+        if (upper_button_position - lower_button_position) * self._csys < 0:
+            warnings.warn(
+                "The upper rail button is closer to the nozzle than the lower one. "
+                "Their positions will be swapped.",
+                UserWarning,
+            )
+            upper_button_position, lower_button_position = (
+                lower_button_position,
+                upper_button_position,
+            )
         buttons_distance = abs(upper_button_position - lower_button_position)
         rail_buttons = RailButtons(
             buttons_distance=buttons_distance,
@@ -2441,7 +2451,8 @@ class Rocket:
 
         for button, position in data["rail_buttons"]:
             rocket.set_rail_buttons(
-                upper_button_position=position[2] + button.buttons_distance,
+                upper_button_position=position[2]
+                + abs(button.buttons_distance) * rocket._csys,
                 lower_button_position=position[2],
                 angular_position=button.angular_position,
                 radius=button.rocket_radius,
