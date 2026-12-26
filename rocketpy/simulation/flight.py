@@ -16,12 +16,10 @@ from ..plots.flight_plots import _FlightPlots
 from ..prints.flight_prints import _FlightPrints
 from ..rocket import PointMassRocket
 from ..tools import (
-    calculate_cubic_hermite_coefficients,
     deprecated,
     euler313_to_quaternions,
     find_closest,
     find_root_linear_interpolation,
-    find_roots_cubic_function,
     inverted_haversine,
     quaternions_to_nutation,
     quaternions_to_precession,
@@ -766,6 +764,12 @@ class Flight:
                     ):
                         break
 
+                    # A long step can hold both the apogee and the impact. Only the
+                    # apogee has been handled so far, and no parachute opened.
+                    if self.y_sol[2] < self.env.elevation:
+                        self.__handle_impact_event(phase, phase_index, node_index)
+                        break
+
                     # If controlled flight, post process must be done on sim time
                     # Post-process controllers if needed
                     if self._controllers:
@@ -1090,6 +1094,41 @@ class Flight:
 
         return brentq(distance_left, phase.solver.t_old, phase.solver.t)
 
+    def __root_find_impact_time(self, phase):
+        """Find the time, within the last solver step, at which the rocket
+        reaches the ground.
+
+        The search runs on the solver's own interpolation of the step, so the
+        result is as accurate as the solution itself, however long the step is.
+
+        Parameters
+        ----------
+        phase : FlightPhase
+            The current flight phase, whose solver has just taken a step that
+            ends below the ground.
+
+        Returns
+        -------
+        float
+            Simulation time of the impact, in seconds.
+
+        Raises
+        ------
+        ValueError
+            If the rocket was already below the ground before the step.
+        """
+        interpolator = phase.solver.dense_output()
+
+        def height(t):
+            return interpolator(t)[2] - self.env.elevation
+
+        # The rocket only falls after the apogee, which may be in this same step
+        t_start = max(phase.solver.t_old, self.apogee_time)
+        if height(t_start) < 0:
+            raise ValueError("No valid roots found when solving for impact time.")
+
+        return brentq(height, t_start, phase.solver.t)
+
     def __handle_out_of_rail_event(self, phase, phase_index, node_index):
         """Handle the out of rail event (upper rail button leaving the rail, at
         ``effective_1rl``).
@@ -1253,31 +1292,8 @@ class Flight:
         bool
             True to indicate the simulation should break.
         """
-        # Check exactly when it happened using root finding
-        # Cubic Hermite interpolation (ax**3 + bx**2 + cx + d)
-        a, b, c, d = calculate_cubic_hermite_coefficients(
-            x0=0,  # t0
-            x1=float(phase.solver.step_size),  # t1 - t0
-            y0=float(self.solution[-2][3] - self.env.elevation),  # z0
-            yp0=float(self.solution[-2][6]),  # vz0
-            y1=float(self.solution[-1][3] - self.env.elevation),  # z1
-            yp1=float(self.solution[-1][6]),  # vz1
-        )
-        # Find roots
-        t_roots = find_roots_cubic_function(a, b, c, d)
-        # Find correct root
-        t1 = self.solution[-1][0] - self.solution[-2][0]
-        valid_t_root = [
-            t_root.real
-            for t_root in t_roots
-            if abs(t_root.imag) < 0.001 and 0 < t_root.real < t1
-        ]
-        if len(valid_t_root) > 1:  # pragma: no cover
-            raise ValueError("Multiple roots found when solving for impact time.")
-        if len(valid_t_root) == 0:
-            raise ValueError("No valid roots found when solving for impact time.")
-        # Determine impact state at t_root
-        self.t = self.t_final = valid_t_root[0] + self.solution[-2][0]
+        # Determine impact state at the instant the ground is reached
+        self.t = self.t_final = self.__root_find_impact_time(phase)
         interpolator = phase.solver.dense_output()
         self.y_sol = self.impact_state = interpolator(self.t)
         # Roll back solution

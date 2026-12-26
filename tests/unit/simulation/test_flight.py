@@ -85,20 +85,28 @@ def setup_rocket_with_given_static_margin(rocket, static_margin):
 # Tests
 
 
-def _make_impact_event_state():
+def _make_impact_event_state(step_start):
+    """Flight that has just taken a solver step from ``step_start`` to t = 12 s.
+    It leaves the ground at 7 s, has its apogee at 9 s and lands at 11 s."""
+
+    def interpolator(t):
+        return np.array([2, 3, 100 + 4 - (t - 9) ** 2, 4, 5, -2 * (t - 9)])
+
     flight = object.__new__(Flight)
-    flight.env = SimpleNamespace(elevation=0)
+    flight.env = SimpleNamespace(elevation=100)
+    flight.apogee_time = 9
     flight.solution = [
-        [10.0, 0, 0, 1, 0, 0, -1],
-        [11.0, 0, 0, -1, 0, 0, -1],
+        [step_start, *interpolator(step_start)],
+        [12.0, *interpolator(12.0)],
     ]
     flight.flight_phases = SimpleNamespace(
         flush_after=MagicMock(), add_phase=MagicMock()
     )
 
     solver = SimpleNamespace(
-        step_size=1.0,
-        dense_output=lambda: lambda _: np.array([2, 3, 0, 4, 5, -6]),
+        t_old=step_start,
+        t=12.0,
+        dense_output=lambda: interpolator,
         status="running",
     )
     time_nodes = SimpleNamespace(flush_after=MagicMock(), add_node=MagicMock())
@@ -106,42 +114,31 @@ def _make_impact_event_state():
     return flight, phase
 
 
-@pytest.mark.parametrize(
-    "roots, match",
-    [
-        ([-1 + 0j, 2 + 0j], "No valid roots found"),
-        ([0.25 + 0j, 0.75 + 0j], "Multiple roots found"),
-    ],
-)
-def test_handle_impact_event_reports_invalid_root_counts(roots, match):
-    flight, phase = _make_impact_event_state()
+def test_handle_impact_event_reports_step_that_starts_below_the_ground():
+    flight, phase = _make_impact_event_state(step_start=11.5)
 
-    with patch(
-        "rocketpy.simulation.flight.find_roots_cubic_function", return_value=roots
-    ):
-        with pytest.raises(ValueError, match=match):
-            flight._Flight__handle_impact_event(phase, phase_index=1, node_index=2)
+    with pytest.raises(ValueError, match="No valid roots found"):
+        flight._Flight__handle_impact_event(phase, phase_index=1, node_index=2)
 
 
-def test_handle_impact_event_uses_single_valid_root():
-    flight, phase = _make_impact_event_state()
+@pytest.mark.parametrize("step_start", [10.0, 7.0])
+def test_handle_impact_event_finds_the_landing(step_start):
+    """Tests that the impact is where the solver's interpolation crosses the
+    ground after the apogee, also when the step starts at the launch (7 s)."""
+    flight, phase = _make_impact_event_state(step_start)
 
-    with patch(
-        "rocketpy.simulation.flight.find_roots_cubic_function",
-        return_value=[0.5 + 0j],
-    ):
-        handled = flight._Flight__handle_impact_event(
-            phase, phase_index=1, node_index=2
-        )
+    handled = flight._Flight__handle_impact_event(phase, phase_index=1, node_index=2)
 
     assert handled is True
-    assert flight.t == flight.t_final == pytest.approx(10.5)
-    assert flight.impact_velocity == -6
+    assert flight.t == flight.t_final == pytest.approx(11)
+    assert flight.z_impact == pytest.approx(100)
+    assert flight.impact_velocity == pytest.approx(-4)
+    assert flight.solution[-1][0] == flight.t
     assert phase.solver.status == "finished"
     flight.flight_phases.flush_after.assert_called_once_with(1)
-    flight.flight_phases.add_phase.assert_called_once_with(10.5)
+    flight.flight_phases.add_phase.assert_called_once_with(flight.t)
     phase.time_nodes.flush_after.assert_called_once_with(2)
-    phase.time_nodes.add_node.assert_called_once_with(10.5, [], [], [])
+    phase.time_nodes.add_node.assert_called_once_with(flight.t, [], [], [])
 
 
 def test_get_solution_at_time(flight_calisto):
