@@ -403,6 +403,8 @@ class Motor(ABC):
         """
         if dry_mass is not None:
             if isinstance(dry_mass, (int, float)):
+                if not np.isfinite(dry_mass):
+                    raise ValueError("Dry mass must be a finite number.")
                 self._dry_mass = dry_mass
             else:
                 raise ValueError("Dry mass must be a number.")
