@@ -5,7 +5,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from rocketpy import Flight, Rocket, SolidMotor
+from rocketpy import Flight, GenericMotor, Rocket, SolidMotor
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -69,6 +69,54 @@ def test_flight_with_delayed_burn_leaves_rail(example_plain_env):
     assert flight.out_of_rail_time > 8.0
     assert flight.out_of_rail_velocity > 10.0
     assert flight.apogee - example_plain_env.elevation > 1000.0
+
+
+@pytest.mark.parametrize("burn_start", [0, 8])
+@pytest.mark.parametrize("options", [{}, {"max_time": 20}, {"rtol": 1e-9}])
+def test_flight_with_thrust_starting_at_zero_leaves_rail(
+    calisto_motorless, cesaroni_m1670, example_plain_env, burn_start, options
+):
+    """Regression test for #1358: the solver must not step over the burn of a
+    motor whose thrust curve starts at 0 N, whatever ``max_time`` and ``rtol``.
+
+    Parameters
+    ----------
+    calisto_motorless : rocketpy.Rocket
+        The Calisto rocket without a motor, this is a pytest fixture.
+    cesaroni_m1670 : rocketpy.SolidMotor
+        A motor whose thrust curve starts at 0 N, this is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        A plain environment object, this is a pytest fixture.
+    burn_start : int
+        Time by which the thrust curve is delayed, in seconds.
+    options : dict
+        Flight arguments that change the first step of the solver.
+    """
+    thrust = cesaroni_m1670.thrust.source + [burn_start, 0]
+    assert thrust[0, 1] == 0
+    motor = GenericMotor(
+        thrust_source=thrust,
+        burn_time=(burn_start, burn_start + 3.9),
+        chamber_radius=0.033,
+        chamber_height=0.6,
+        chamber_position=0.4,
+        propellant_initial_mass=2.9,
+        nozzle_radius=0.033,
+        dry_mass=1.8,
+        center_of_dry_mass_position=0.3,
+        dry_inertia=(0.125, 0.125, 0.002),
+    )
+    calisto_motorless.add_motor(motor, position=-1.373)
+
+    flight = Flight(
+        rocket=calisto_motorless,
+        environment=example_plain_env,
+        rail_length=5.2,
+        terminate_on_apogee=True,
+        **options,
+    )
+
+    assert flight.out_of_rail_time - burn_start == pytest.approx(0.41, abs=0.02)
 
 
 @pytest.mark.parametrize(

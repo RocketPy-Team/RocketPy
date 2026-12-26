@@ -695,16 +695,7 @@ class Flight:
             # Create solver for this flight phase
             self.function_evaluations.append(0)
 
-            phase.solver = self._solver(
-                phase.derivative,
-                t0=phase.t,
-                y0=self.y_sol,
-                t_bound=phase.time_bound,
-                rtol=self.rtol,
-                atol=self.atol,
-                max_step=self.max_time_step,
-                min_step=self.min_time_step,
-            )
+            phase.solver = self.__create_solver(phase, phase.t, phase.time_bound)
 
             # Initialize phase time nodes
             self.__setup_phase_time_nodes(phase)
@@ -739,6 +730,13 @@ class Flight:
                 while phase.solver.status == "running":
                     # Execute solver step, log solution and function evaluations
                     phase.solver.step()
+                    if self.__stepped_over_lift_off(phase):
+                        # Discard the step and stop at peak thrust first
+                        t_peak = self.rocket.motor.max_thrust_time
+                        phase.time_nodes.add_node(t_peak, [], [], [])
+                        phase.time_nodes.sort()
+                        phase.solver = self.__create_solver(phase, self.t, t_peak)
+                        continue
                     self.solution += [[phase.solver.t, *phase.solver.y]]
                     self.function_evaluations.append(phase.solver.nfev)
 
@@ -781,6 +779,47 @@ class Flight:
         if verbose:
             print(f"\n>>> Simulation Completed at Time: {self.t:3.4f} s")
         logger.info("Simulation completed at time: %3.4f s", self.t)
+
+    def __create_solver(self, phase, t0, t_bound):
+        """Create the ODE solver of a flight phase, starting from the current
+        state at ``t0``."""
+        return self._solver(
+            phase.derivative,
+            t0=t0,
+            y0=self.y_sol,
+            t_bound=t_bound,
+            rtol=self.rtol,
+            atol=self.atol,
+            max_step=self.max_time_step,
+            min_step=self.min_time_step,
+        )
+
+    def __stepped_over_lift_off(self, phase):
+        """Check if the last solver step missed the lift-off.
+
+        While the thrust does not overcome the weight, the derivative on the rail
+        is zero. A thrust curve that starts at 0 N can then let the solver step
+        over the whole burn, leaving the rocket on the rail (#1358). That is the
+        case if the rocket did not move in a step that contains the peak thrust,
+        although this thrust is enough to move it.
+
+        Parameters
+        ----------
+        phase : FlightPhase
+            The current flight phase, whose solver has just taken a step.
+
+        Returns
+        -------
+        bool
+            True if the step has to be discarded.
+        """
+        t_peak = getattr(self.rocket.motor, "max_thrust_time", 0)
+        return (
+            len(self.out_of_rail_state) == 1  # still on the rail
+            and self.t < t_peak < phase.solver.t
+            and np.array_equal(phase.solver.y, self.y_sol)
+            and np.any(phase.derivative(t_peak, self.y_sol))
+        )
 
     def __setup_phase_time_nodes(self, phase):
         """Set up time nodes for the current phase.
