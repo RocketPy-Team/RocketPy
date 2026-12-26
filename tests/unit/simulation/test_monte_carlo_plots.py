@@ -164,3 +164,110 @@ def test_plot_comparison_draws_horizontal_box_plots_without_deprecated_arguments
 
     assert _box_plot_x_range(plt.gcf().axes[0]) == (100, 600)
     mock_show.assert_called_once()
+
+
+CONVERGENCE = {"apogee": list(np.linspace(3000, 3100, 50))}
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_plots_one_point_per_sample_size(mock_show):  # pylint: disable=unused-argument
+    """The statistic is drawn at n_points sample sizes, ending at the total
+    number of results."""
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    assert monte_carlo.plots.convergence("apogee", n_points=10, random_state=1) is None
+
+    line = plt.gca().get_lines()[0]
+    assert len(line.get_xdata()) == 10
+    assert line.get_xdata()[-1] == 50
+    assert line.get_ydata()[-1] == pytest.approx(np.mean(CONVERGENCE["apogee"]))
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_caps_the_points_at_the_number_of_results(mock_show):  # pylint: disable=unused-argument
+    """Asking for more points than results gives one point per sample size
+    from 2 to the number of results."""
+    monte_carlo = MockMonteCarlo({"apogee": [1.0, 2.0, 3.0, 4.0]})
+
+    monte_carlo.plots.convergence("apogee", n_points=20, random_state=1)
+
+    assert list(plt.gca().get_lines()[0].get_xdata()) == [2, 3, 4]
+
+
+def test_convergence_rejects_an_unknown_attribute():
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    with pytest.raises(ValueError, match="not found in results"):
+        monte_carlo.plots.convergence("max_mach")
+
+
+def test_convergence_saves_to_a_file(tmp_path):
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+    filename = tmp_path / "convergence.png"
+
+    monte_carlo.plots.convergence("apogee", random_state=1, filename=str(filename))
+
+    assert filename.exists()
+
+
+@pytest.mark.parametrize("bad", [float("nan"), None, float("inf")])
+def test_convergence_rejects_non_finite_results(bad):
+    """A NaN, None or infinite result would silently cut the plot short."""
+    values = list(CONVERGENCE["apogee"])
+    values[20] = bad
+    monte_carlo = MockMonteCarlo({"apogee": values})
+
+    with pytest.raises(ValueError, match="NaN, None or infinite"):
+        monte_carlo.plots.convergence("apogee")
+
+
+@pytest.mark.parametrize("bad", [[[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], [{"a": 1}] * 3])
+def test_convergence_rejects_non_scalar_results(bad):
+    monte_carlo = MockMonteCarlo({"apogee": bad})
+
+    with pytest.raises(ValueError, match="one number per simulation"):
+        monte_carlo.plots.convergence("apogee")
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_single_point_uses_every_result(mock_show):  # pylint: disable=unused-argument
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    monte_carlo.plots.convergence("apogee", n_points=1, random_state=1)
+
+    assert list(plt.gca().get_lines()[0].get_xdata()) == [50]
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_accepts_a_statistic_with_axis(mock_show):  # pylint: disable=unused-argument
+    """scipy.stats.bootstrap calls vectorized statistics with ``axis``."""
+
+    def mean(x, axis):
+        return np.mean(x, axis=axis)
+
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    monte_carlo.plots.convergence("apogee", statistic=mean, n_points=3, random_state=1)
+
+    line = plt.gca().get_lines()[0]
+    assert line.get_ydata()[-1] == pytest.approx(np.mean(CONVERGENCE["apogee"]))
+
+
+@patch("matplotlib.pyplot.show")
+def test_convergence_accepts_numpy_integers_and_labels_exact_level(mock_show):  # pylint: disable=unused-argument
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    monte_carlo.plots.convergence(
+        "apogee", n_points=np.int64(5), confidence_level=0.999, random_state=1
+    )
+
+    labels = [text.get_text() for text in plt.gca().get_legend().get_texts()]
+    assert "99.9% confidence interval" in labels
+
+
+@pytest.mark.parametrize("n_resamples", [0, -1, 1.5])
+def test_convergence_rejects_invalid_n_resamples(n_resamples):
+    monte_carlo = MockMonteCarlo(dict(CONVERGENCE))
+
+    with pytest.raises(ValueError, match="n_resamples"):
+        monte_carlo.plots.convergence("apogee", n_resamples=n_resamples)

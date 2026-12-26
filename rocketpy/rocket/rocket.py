@@ -2001,6 +2001,8 @@ class Rocket:
         lower_button_position,
         angular_position=45,
         radius=None,
+        button_height=None,
+        name="Rail Buttons",
     ):
         """Adds rail buttons to the rocket, allowing for the calculation of
         forces exerted by them when the rocket is sliding in the launch rail.
@@ -2027,6 +2029,13 @@ class Rocket:
             4 fins. See :ref:`Angular Position Inputs <angular_position>`
         radius : int, float, optional
             Fuselage radius where the rail buttons are located.
+        button_height : int, float, optional
+            Height (standoff distance) of the rail buttons from the rocket body
+            surface to the rail contact point, in meters. Used to calculate the
+            bending moments at the attachment points, which are reported as zero
+            when it is None. Default is None.
+        name : str, optional
+            Name of the rail buttons. Default is "Rail Buttons".
 
         See Also
         --------
@@ -2042,6 +2051,8 @@ class Rocket:
         rail_buttons = RailButtons(
             buttons_distance=buttons_distance,
             angular_position=angular_position,
+            button_height=button_height,
+            name=name,
             rocket_radius=radius,
         )
         self.rail_buttons = Components()
@@ -2352,6 +2363,8 @@ class Rocket:
                 lower_button_position=position[2],
                 angular_position=button.angular_position,
                 radius=button.rocket_radius,
+                button_height=button.button_height,
+                name=button.name,
             )
 
         for parachute in data["parachutes"]:

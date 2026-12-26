@@ -4,9 +4,10 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import matplotlib as plt
-from matplotlib import pyplot
+import netCDF4
 import numpy as np
 import pytest
+from matplotlib import pyplot
 
 from rocketpy import EnvironmentAnalysis, Function
 from rocketpy.plots.environment_analysis_plots import _EnvironmentAnalysisPlots
@@ -150,6 +151,274 @@ def _forecast_plot_with_imperial_heights():
     plots = object.__new__(_EnvironmentAnalysisPlots)
     plots.env_analysis = analysis
     return plots, wind_speed, heights_agl_ft
+
+
+def _write_weather_file(path, times=(0.0, 6.0)):
+    """Writes a weather file whose time variable takes *times* hours since
+    2020-01-01 00:00 UTC."""
+    with netCDF4.Dataset(path, "w") as dataset:
+        dataset.createDimension("time", len(times) or None)
+        dataset.createDimension("level", 1)
+        dataset.createDimension("latitude", 3)
+        dataset.createDimension("longitude", 3)
+        time = dataset.createVariable("time", "f8", ("time",))
+        time.units = "hours since 2020-01-01 00:00:00"
+        time[:] = np.array(times, dtype=float)
+        dataset.createVariable("level", "f8", ("level",))[:] = [1000.0]
+        dataset.createVariable("latitude", "f8", ("latitude",))[:] = [
+            31.0,
+            33.0,
+            35.0,
+        ]
+        dataset.createVariable("longitude", "f8", ("longitude",))[:] = [
+            -109.0,
+            -107.0,
+            -105.0,
+        ]
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "start_date, end_date, start_hour, end_hour, requested",
+    [
+        (
+            datetime(2030, 6, 1),
+            datetime(2030, 6, 30),
+            6,
+            18,
+            "[2030-06-01 00:00:00+00:00, 2030-06-30 00:00:00+00:00) "
+            "and hour range [6, 18)",
+        ),
+        (
+            datetime(2020, 1, 1),
+            datetime(2020, 1, 2),
+            6,
+            6,
+            "[2020-01-01 00:00:00+00:00, 2020-01-02 00:00:00+00:00) "
+            "and hour range [6, 6)",
+        ),
+    ],
+)
+def test_no_time_in_requested_range_raises_value_error(
+    tmp_path, start_date, end_date, start_hour, end_hour, requested
+):
+    """A range outside the file, or an hour range with no hour in it, raises
+    a ValueError naming the requested range, the file, and its first and last
+    times."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "weather.nc")
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        EnvironmentAnalysis(
+            start_date=start_date,
+            end_date=end_date,
+            start_hour=start_hour,
+            end_hour=end_hour,
+            latitude=32.990254,
+            longitude=-106.974998,
+            timezone="UTC",
+            surface_data_file=weather_file,
+            pressure_level_data_file=weather_file,
+        )
+
+    # Assert
+    message = str(exc_info.value)
+    assert requested in message
+    assert weather_file in message
+    assert (
+        "A time matches only when both its date and its hour are in range, and the "
+        "file's time steps may have gaps. Its first and last times are "
+        "2020-01-01 00:00:00+00:00 and 2020-01-01 06:00:00+00:00." in message
+    )
+    if start_hour >= end_hour:
+        assert "The hour range [6, 6) is empty." in message
+    else:
+        assert "is empty." not in message
+
+
+def test_unsorted_file_reports_earliest_and_latest_time(tmp_path):
+    """The coverage message uses the earliest and latest times even when the
+    file's times are not in ascending order."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "weather.nc", times=(6.0, 0.0))
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        EnvironmentAnalysis(
+            start_date=datetime(2030, 6, 1),
+            end_date=datetime(2030, 6, 30),
+            start_hour=6,
+            end_hour=18,
+            latitude=32.990254,
+            longitude=-106.974998,
+            timezone="UTC",
+            surface_data_file=weather_file,
+            pressure_level_data_file=weather_file,
+        )
+
+    # Assert
+    assert (
+        "Its first and last times are 2020-01-01 00:00:00+00:00 and "
+        "2020-01-01 06:00:00+00:00." in str(exc_info.value)
+    )
+
+
+def test_weather_file_without_time_steps_raises_value_error(tmp_path):
+    """A weather file with no time steps raises a ValueError naming the file,
+    not an IndexError."""
+    # Arrange
+    weather_file = _write_weather_file(tmp_path / "empty.nc", times=())
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        EnvironmentAnalysis(
+            start_date=datetime(2030, 6, 1),
+            end_date=datetime(2030, 6, 30),
+            start_hour=6,
+            end_hour=18,
+            latitude=32.990254,
+            longitude=-106.974998,
+            timezone="UTC",
+            surface_data_file=weather_file,
+            pressure_level_data_file=weather_file,
+        )
+
+    # Assert
+    message = str(exc_info.value)
+    assert weather_file in message
+    assert "has no time steps" in message
+
+
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints")
+def test_pressure_level_data_without_time_in_range_raises_value_error(
+    _mock_prints, _mock_plots, tmp_path
+):
+    """The pressure level parser raises the same ValueError when no time of
+    the file is in the requested range, naming the pressure level file."""
+    # Arrange
+    surface_file = _write_weather_file(tmp_path / "surface.nc")
+    pressure_file = _write_weather_file(tmp_path / "pressure_levels.nc")
+    analysis = EnvironmentAnalysis(
+        start_date=datetime(2030, 6, 1),
+        end_date=datetime(2030, 6, 30),
+        start_hour=6,
+        end_hour=18,
+        latitude=32.990254,
+        longitude=-106.974998,
+        timezone="UTC",
+        surface_data_file=surface_file,
+        pressure_level_data_file=pressure_file,
+    )
+
+    # Act
+    with pytest.raises(ValueError) as exc_info:
+        _ = analysis.original_pressure_level_data
+
+    # Assert
+    message = str(exc_info.value)
+    assert (
+        "[2030-06-01 00:00:00+00:00, 2030-06-30 00:00:00+00:00) "
+        "and hour range [6, 18)" in message
+    )
+    assert (
+        "Its first and last times are 2020-01-01 00:00:00+00:00 and "
+        "2020-01-01 06:00:00+00:00." in message
+    )
+    assert pressure_file in message
+    assert surface_file not in message
+
+
+def _write_complete_weather_file(path, *, kind, times=(0.0, 6.0)):
+    """Write a synthetic surface or pressure-level weather file.
+
+    Times are hours since 2020-01-01 00:00 UTC; every variable is constant so
+    that no interpolation detail affects the parsed profiles.
+    """
+    with netCDF4.Dataset(path, "w") as dataset:
+        dataset.createDimension("time", len(times))
+        if kind == "pressure":
+            dataset.createDimension("level", 2)
+        dataset.createDimension("latitude", 3)
+        dataset.createDimension("longitude", 3)
+        time = dataset.createVariable("time", "f8", ("time",))
+        time.units = "hours since 2020-01-01 00:00:00"
+        time[:] = np.array(times, dtype=float)
+        if kind == "pressure":
+            dataset.createVariable("level", "f8", ("level",))[:] = [1000.0, 500.0]
+        dataset.createVariable("latitude", "f8", ("latitude",))[:] = [
+            31.0,
+            33.0,
+            35.0,
+        ]
+        dataset.createVariable("longitude", "f8", ("longitude",))[:] = [
+            -109.0,
+            -107.0,
+            -105.0,
+        ]
+        if kind == "pressure":
+            shape = (len(times), 2, 3, 3)
+            for name in ("z", "u", "v", "t"):
+                dataset.createVariable(
+                    name, "f8", ("time", "level", "longitude", "latitude")
+                )[:] = np.full(shape, 100.0)
+        else:
+            shape = (len(times), 3, 3)
+            for name in (
+                "z",
+                "u100",
+                "v100",
+                "u10",
+                "v10",
+                "t2m",
+                "cbh",
+                "i10fg",
+                "sp",
+                "tp",
+            ):
+                dataset.createVariable(name, "f8", ("time", "longitude", "latitude"))[
+                    :
+                ] = np.full(shape, 100.0)
+    return str(path)
+
+
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots")
+@patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints")
+@patch.object(
+    EnvironmentAnalysis,
+    "_EnvironmentAnalysis__check_requirements",
+)
+def test_parses_all_time_entries_in_range(
+    _mock_check_requirements, _mock_prints, _mock_plots, tmp_path
+):
+    """Both parsers build profiles for every accepted time entry, and surface
+    elevation is taken from the last accepted time."""
+    surface_file = _write_complete_weather_file(
+        tmp_path / "surface.nc", kind="surface", times=(0.0, 6.0, 12.0)
+    )
+    pressure_file = _write_complete_weather_file(
+        tmp_path / "pressure_levels.nc", kind="pressure", times=(0.0, 6.0, 12.0)
+    )
+    analysis = EnvironmentAnalysis(
+        start_date=datetime(2020, 1, 1),
+        end_date=datetime(2020, 1, 2),
+        start_hour=6,
+        end_hour=18,
+        latitude=32.990254,
+        longitude=-106.974998,
+        timezone="UTC",
+        surface_data_file=surface_file,
+        pressure_level_data_file=pressure_file,
+    )
+
+    surface_data = analysis.original_surface_data
+    pressure_data = analysis.original_pressure_level_data
+
+    assert sorted(surface_data.keys()) == ["2020.1.1"]
+    assert sorted(surface_data["2020.1.1"].keys()) == ["12", "6"]
+    assert sorted(pressure_data["2020.1.1"].keys()) == ["12", "6"]
+    assert analysis.original_elevation > 0
 
 
 def test_wind_speed_profile_grid_handles_string_forecast_keys():
@@ -359,17 +628,17 @@ def test_values(env_analysis):
     env_analysis : EnvironmentAnalysis
         A simple object of the EnvironmentAnalysis class.
     """
-    assert pytest.approx(0.07569172, 1e-2) == env_analysis.record_min_surface_wind_speed
+    assert pytest.approx(0.1266490, 1e-2) == env_analysis.record_min_surface_wind_speed
     assert (
         pytest.approx(env_analysis.max_average_temperature_at_altitude, 1e-6)
-        == 24.52549
+        == 24.12287
     )
     assert (
         pytest.approx(env_analysis.min_average_temperature_at_altitude, 1e-6)
-        == -63.18178
+        == -63.14410
     )
-    assert pytest.approx(env_analysis.std_pressure_at_10000ft, 1e-6) == 13.58699
-    assert pytest.approx(env_analysis.std_pressure_at_30000ft, 1e-6) == 38.48947
+    assert pytest.approx(env_analysis.std_pressure_at_10000ft, 1e-6) == 5.338055
+    assert pytest.approx(env_analysis.std_pressure_at_30000ft, 1e-6) == 42.94889
 
 
 @pytest.mark.slow
@@ -438,3 +707,68 @@ def test_pressure_level_wind_profile_uses_velocity_components(env_analysis):
     vy = hour_data["wind_velocity_y"](height)
     speed = hour_data["wind_speed"](height)
     assert speed == pytest.approx((vx**2 + vy**2) ** 0.5, rel=1e-6)
+
+
+@pytest.mark.parametrize("file_offset", [0, 360])
+def test_weather_file_values_are_interpolated_at_the_launch_site(tmp_path, file_offset):
+    """The files store latitude before longitude. On a grid with fewer latitudes
+    than longitudes, swapping them reads other points or runs out of the grid.
+    The longitudes of a file range from -180 to 180 or from 0 to 360."""
+    latitudes = np.array([40.0, 39.0, 38.0])
+    longitudes = np.array([-10.0, -9.0, -8.0, -7.0, -6.0]) + file_offset
+    levels = np.array([1000.0, 900.0, 800.0])
+    latitude, longitude = 38.25, -6.5
+
+    def value(level, lat, lon):
+        # Linear in lat and lon, so bilinear interpolation is exact
+        return 1000 * (level + 1) + 10 * lat + lon
+
+    def write(path, names, dimensions, values):
+        with netCDF4.Dataset(path, "w") as data:
+            for name, axis in dimensions.items():
+                data.createDimension(name, len(axis))
+                data.createVariable(name, "f8", (name,))[:] = axis
+            data["time"].units = "hours since 2026-01-01 00:00:00"
+            for name in names:
+                data.createVariable(name, "f8", tuple(dimensions))[:] = values
+
+    surface_file = str(tmp_path / "surface.nc")
+    write(
+        surface_file,
+        ["u100", "v100", "u10", "v10", "t2m", "cbh", "i10fg", "sp", "tp", "z"],
+        {"time": [12.0], "latitude": latitudes, "longitude": longitudes},
+        value(0, latitudes[:, None], longitudes)[None],
+    )
+    pressure_level_file = str(tmp_path / "pressure_levels.nc")
+    write(
+        pressure_level_file,
+        ["z", "u", "v", "t"],
+        {
+            "time": [12.0],
+            "level": levels,
+            "latitude": latitudes,
+            "longitude": longitudes,
+        },
+        value(np.arange(3)[:, None, None], latitudes[:, None], longitudes)[None],
+    )
+    with (
+        patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPlots"),
+        patch("rocketpy.environment.environment_analysis._EnvironmentAnalysisPrints"),
+        patch.object(EnvironmentAnalysis, "_EnvironmentAnalysis__check_requirements"),
+    ):
+        analysis = EnvironmentAnalysis(
+            start_date=datetime(2026, 1, 1),
+            end_date=datetime(2026, 1, 2),
+            latitude=latitude,
+            longitude=longitude,
+            timezone="UTC",
+            surface_data_file=surface_file,
+            pressure_level_data_file=pressure_level_file,
+        )
+
+    surface = analysis.original_surface_data["2026.1.1"]["12"]
+    sounding = analysis.original_pressure_level_data["2026.1.1"]["12"]
+
+    expected = [value(level, latitude, longitude + file_offset) for level in range(3)]
+    assert surface["surface_temperature"] == pytest.approx(expected[0])
+    np.testing.assert_allclose(sounding["temperature"].source[:, 1], expected)

@@ -85,9 +85,15 @@ Requirements
 Python Version
 ^^^^^^^^^^^^^^
 
-RocketPy supports Python 3.10 and above.
+RocketPy supports Python 3.11 and above.
 Sorry, there are currently no plans to support earlier versions.
-If you really need to run RocketPy on Python 3.8 or earlier, feel free to submit an issue and we will see what we can do!
+If you really need to run RocketPy on Python 3.10 or earlier, feel free to submit an issue and we will see what we can do!
+
+.. note::
+
+    On Python 3.15, saving ``.rpy`` files and running Monte Carlo simulations,
+    serial or parallel, need a ``dill`` release newer than 0.4.1. Until one is
+    available, use Python 3.14 or earlier for these features.
 
 Required Packages
 ^^^^^^^^^^^^^^^^^
@@ -95,8 +101,8 @@ Required Packages
 The following packages are needed in order to run RocketPy:
 
 - Numpy >= 1.23
-- Scipy >= 1.8
-- Matplotlib >= 3.9
+- Scipy >= 1.9.2
+- Matplotlib >= 3.10
 - netCDF4 >= 1.6.4
 - requests
 - pytz
@@ -115,8 +121,8 @@ The packages needed can be installed via ``pip`` by running the following lines 
 .. code-block:: shell
 
     pip install "numpy>=1.23"
-    pip install "scipy>=1.8"
-    pip install "matplotlib>=3.9"
+    pip install "scipy>=1.9.2"
+    pip install "matplotlib>=3.10"
     pip install "netCDF4>=1.6.4"
     pip install requests
     pip install pytz
@@ -133,7 +139,7 @@ To update Scipy and install netCDF4 using Conda, the following code is used:
 
 .. code-block:: shell
 
-    conda install "scipy>=1.8"
+    conda install "scipy>=1.9.2"
     conda install -c anaconda "netcdf4>=1.6.4"
 
 
@@ -152,7 +158,7 @@ RocketPy has several optional feature sets that can be installed individually.
 
 .. code-block:: shell
 
-    pip install rocketpy[env_analysis]
+    pip install rocketpy[env-analysis]
 
 **3D Flight Animation** — interactive 3D animations of rocket trajectory and
 attitude using `PyVista <https://pyvista.org/>`_ (a desktop environment is

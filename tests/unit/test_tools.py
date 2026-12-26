@@ -13,6 +13,9 @@ from rocketpy.tools import (
     euler313_to_quaternions,
     find_roots_cubic_function,
     generate_monte_carlo_ellipses,
+    geopotential_height_to_geometric_height,
+    geopotential_to_height_agl,
+    geopotential_to_height_asl,
     haversine,
     inverted_haversine,
     mercator_to_wgs84,
@@ -22,7 +25,6 @@ from rocketpy.tools import (
     quaternions_to_spin,
     tuple_handler,
 )
-
 
 WEB_MERCATOR_EARTH_RADIUS = 6378137.0
 
@@ -370,3 +372,23 @@ def test_seed_sequence_to_int_keeps_the_full_width():
     assert seed.bit_length() <= 128
     assert seed != _seed_sequence_to_int(b)
     assert seed == _seed_sequence_to_int(a), "reading it twice moved the seed"
+
+
+@pytest.mark.parametrize(
+    "geopotential_height, geometric_height",
+    [(0, 0), (11000, 11019), (20000, 20063), (32000, 32162)],
+)
+def test_geopotential_conversions_match_standard_atmosphere(
+    geopotential_height, geometric_height
+):
+    """With the default Earth radius, the layer heights of the U.S. Standard
+    Atmosphere, 1976 are matched within 1 m up to 32 km."""
+    geopotential = geopotential_height * 9.80665
+
+    from_height = geopotential_height_to_geometric_height(geopotential_height)
+    asl = geopotential_to_height_asl(geopotential)
+    agl = geopotential_to_height_agl(geopotential, elevation=1000)
+
+    assert from_height == pytest.approx(geometric_height, abs=1)
+    assert asl == pytest.approx(geometric_height, abs=1)
+    assert agl == pytest.approx(geometric_height - 1000, abs=1)

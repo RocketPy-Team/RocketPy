@@ -759,6 +759,8 @@ class StochasticRailButtons(StochasticModel):
         Distance between the buttons in meters.
     angular_position : tuple, list, int, float
         Angular position of the buttons in degrees.
+    button_height : tuple, list, int, float
+        Height of the buttons in meters.
     name : list[str]
         List with the name of the object. This attribute can not be randomized.
     """
@@ -768,6 +770,7 @@ class StochasticRailButtons(StochasticModel):
         rail_buttons=None,
         buttons_distance=None,
         angular_position=None,
+        button_height=None,
     ):
         """Initializes the Stochastic RailButtons class.
 
@@ -783,13 +786,21 @@ class StochasticRailButtons(StochasticModel):
             Distance between the buttons in meters.
         angular_position : tuple, list, int, float
             Angular position of the buttons in degrees.
+        button_height : tuple, list, int, float
+            Height of the buttons in meters.
         """
         super().__init__(
             rail_buttons,
             buttons_distance=buttons_distance,
             angular_position=angular_position,
+            button_height=button_height,
             name=None,
         )
+        if isinstance(self.button_height, tuple) and self.button_height[0] is None:
+            raise StochasticValueError(
+                "'button_height': the rail buttons have no height, so give it as "
+                "(nominal, standard_deviation)."
+            )
 
     def create_object(self):
         """Creates and returns a RailButtons object from the randomly generated

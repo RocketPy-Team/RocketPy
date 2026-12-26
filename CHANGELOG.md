@@ -40,6 +40,9 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: Fix the 80 km base pressure of the Standard Atmosphere table (`8.86272e-2` → `8.86272e-1` Pa), which put `env.pressure` off from about 78 km up (-27 % at 80.5 km). [#1275](https://github.com/RocketPy-Team/RocketPy/issues/1275) [#1277](https://github.com/RocketPy-Team/RocketPy/pull/1277)
+- BUG: `pressure_ISA` extrapolates `"constant"` above its top knot (81 km ASL) instead of naturally, so `env.pressure` above 81 km keeps the 80 km base pressure instead of going negative and then growing, and `barometric_height` keeps the height of that knot below 0.886 Pa instead of returning decreasing heights. Results above 81 km ASL and below -2 km ASL (pressures above 127 774 Pa) change. [#1278](https://github.com/RocketPy-Team/RocketPy/issues/1278) [#1279](https://github.com/RocketPy-Team/RocketPy/pull/1279)
+
 - BUG: Seed the `MonteCarlo.simulate_convergence` bootstrap from the study seed and read Monte Carlo logs back in simulation order, so the same seed stops after the same batch, in parallel too. A finished study now warns that nothing was run. [#1198](https://github.com/RocketPy-Team/RocketPy/pull/1198)
 - BUG: fetch Windy forecasts from the official Point Forecast API, which requires an API key [#1254](https://github.com/RocketPy-Team/RocketPy/pull/1254)
 - BUG: Fix inverted and wrong factors in the units conversion table. Results computed with `ft/s^2`, `atm`, `mg`, `g`, `deg` and `grad` change, and those with `lb`, `mmHg` and `inHg` change by at most about 3 parts per million. [#1199](https://github.com/RocketPy-Team/RocketPy/pull/1199)
