@@ -2,6 +2,7 @@
 individual method of the Function class. The tests are made on both the
 expected behaviour and the return instances."""
 
+import warnings
 import weakref
 
 import matplotlib as plt
@@ -131,6 +132,22 @@ def test_differentiate_complex_step_1d_array_source(interpolation):
 
     # Assert
     assert derivative == pytest.approx(expected_derivative)
+
+
+def test_differentiate_complex_step_float32_no_nan_or_warning():
+    """float32 scalar results do not underflow dx to 0 and produce NaN on NumPy 2."""
+    # Scalar fast paths (validate=False) normalize NumPy scalars to Python float
+    for func in (Function(0.0) + np.float32(0), np.float32(0) + Function(0.0)):
+        assert isinstance(func.source, float)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            assert func.differentiate_complex_step(1.0) == 0.0
+
+    # Non-scalar Functions returning float32 (e.g. GenericMotor coast inertia)
+    func_callable = Function(lambda _x: np.float32(5.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert func_callable.differentiate_complex_step(1.0) == 0.0
 
 
 def test_get_value():
