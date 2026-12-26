@@ -10,8 +10,6 @@ from rocketpy.units import convert_units
 from ..tools import find_two_closest_integers, import_optional_dependency
 from .plot_helpers import show_or_save_plot
 
-# TODO: `wind_speed_limit` and `clear_range_limits` and should be numbers, not booleans
-
 
 class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
     """Class that holds plot methods for EnvironmentAnalysis class.
@@ -71,6 +69,106 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             return np.round(wind_scale_truncated, 1)
         else:
             return np.round(wind_scale_truncated, 0)
+
+    def __resolve_limits(self, limits, defaults, default_unit, quantity):
+        """Returns the limits to be drawn, in the analysis unit system.
+
+        Parameters
+        ----------
+        limits : bool, float or sequence of floats
+            If True, the defaults are used. If False, there are no limits.
+            Numbers are already in the analysis unit system.
+        defaults : list[float]
+            Default limits, expressed in ``default_unit``.
+        default_unit : str
+            Unit of the default limits.
+        quantity : str
+            Key of ``unit_system`` that the limits refer to.
+
+        Returns
+        -------
+        numpy.ndarray
+        """
+        # Booleans must be checked first, since True == 1
+        if limits is None or isinstance(limits, (bool, np.bool_)):
+            return convert_units(
+                np.array(defaults if limits else []),
+                default_unit,
+                self.env_analysis.unit_system[quantity],
+            )
+        return np.atleast_1d(limits)
+
+    def __plot_clear_range_limits(self, ax, x_limits, clear_range_limits):
+        """Plots a band of ± 30% around each clear sky range altitude.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes
+            Axes to draw on.
+        x_limits : tuple[float, float]
+            Horizontal limits of the bands.
+        clear_range_limits : bool, float or sequence of floats
+            See the public plot methods.
+
+        Returns
+        -------
+        None
+        """
+        unit = self.env_analysis.unit_system["length"]
+        for altitude in self.__resolve_limits(
+            clear_range_limits, [10000, 30000], "ft", "length"
+        ):
+            ax.fill_between(
+                x_limits,
+                0.7 * altitude,
+                1.3 * altitude,
+                color="g",
+                alpha=0.2,
+                label=f"{altitude:,g} {unit} ± 30%",
+            )
+
+    def __plot_wind_speed_limit(
+        self, plot_lines, wind_speed_limit, start, end, label="Wind Speed Limit"
+    ):
+        """Plots the wind speed limit as a dashed line.
+
+        Parameters
+        ----------
+        plot_lines : callable
+            The ``vlines`` or ``hlines`` method of the axes to draw on.
+        wind_speed_limit : bool or float
+            See the public plot methods.
+        start : float
+            Where the line starts.
+        end : float
+            Where the line ends.
+        label : str, optional
+            Label of the line. The default is "Wind Speed Limit".
+
+        Returns
+        -------
+        None
+        """
+        for limit in self.__resolve_limits(wind_speed_limit, [20], "mph", "wind_speed"):
+            plot_lines(limit, start, end, "g", (0, (15, 5, 2, 5)), label=label)
+
+    def __x_max_with_wind_speed_limit(self, x_max, wind_speed_limit):
+        """Returns the upper x limit that keeps the wind speed limit visible.
+
+        Parameters
+        ----------
+        x_max : float
+            Upper x limit needed by the data.
+        wind_speed_limit : bool or float
+            See the public plot methods.
+
+        Returns
+        -------
+        float
+        """
+        limits = self.__resolve_limits(wind_speed_limit, [20], "mph", "wind_speed")
+        # The margin keeps the line off the edge of the axes
+        return max([x_max, *(1.05 * limits)])
 
     # Surface level plots
 
@@ -133,9 +231,10 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        wind_speed_limit : bool, optional
-            If True, plots the wind speed limit as a vertical line. The default
-            is False.
+        wind_speed_limit : bool or float, optional
+            Wind speed limit to plot as a vertical line, in the wind speed unit
+            of the analysis unit system, e.g. ``8.9``. If True, uses the default
+            of 20 mph. If False, no line is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -170,15 +269,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             label="Weibull Distribution",
         )
 
-        if wind_speed_limit:
-            plt.vlines(
-                convert_units(20, "mph", self.env_analysis.unit_system["wind_speed"]),
-                0,
-                0.3,
-                "g",
-                (0, (15, 5, 2, 5)),
-                label="Wind Speed Limit",
-            )  # Plot Wind Speed Limit
+        self.__plot_wind_speed_limit(plt.vlines, wind_speed_limit, 0, 0.3)
 
         # Label plot
         plt.ylabel("Probability")
@@ -186,7 +277,12 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             f"Sustained surface wind speed ({self.env_analysis.unit_system['wind_speed']})"
         )
         plt.title("Sustained Wind Speed Distribution (at surface+10m)")
-        plt.xlim(0, max(self.env_analysis.surface_10m_wind_speed_list))
+        plt.xlim(
+            0,
+            self.__x_max_with_wind_speed_limit(
+                max(self.env_analysis.surface_10m_wind_speed_list), wind_speed_limit
+            ),
+        )
         plt.legend()
         show_or_save_plot(filename)
 
@@ -275,9 +371,10 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        wind_speed_limit : bool, optional
-            If True, plots the wind speed limit as a horizontal line. The default
-            is False.
+        wind_speed_limit : bool or float, optional
+            Wind speed limit to plot as a horizontal line, in the wind speed unit
+            of the analysis unit system, e.g. ``8.9``. If True, uses the default
+            of 20 mph. If False, no line is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -348,15 +445,12 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         )
         plt.autoscale(enable=True, axis="x", tight=True)
 
-        if wind_speed_limit:
-            plt.hlines(
-                convert_units(20, "mph", self.env_analysis.unit_system["wind_speed"]),
-                min(self.env_analysis.hours),
-                max(self.env_analysis.hours),
-                "g",
-                (0, (15, 5, 2, 5)),
-                label="Wind Speed Limit",
-            )
+        self.__plot_wind_speed_limit(
+            plt.hlines,
+            wind_speed_limit,
+            min(self.env_analysis.hours),
+            max(self.env_analysis.hours),
+        )
 
         plt.xlabel("Time (hours)")
         plt.ylabel(
@@ -459,8 +553,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            If True, clears the range limits. The default is False.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -520,28 +617,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         plt.autoscale(enable=True, axis="x", tight=True)
         plt.autoscale(enable=True, axis="y", tight=True)
 
-        if clear_range_limits:
-            x_min, xmax, _, _ = plt.axis()
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(plt.gca(), plt.xlim(), clear_range_limits)
 
         plt.xlabel(f"Wind speed ({self.env_analysis.unit_system['wind_speed']})")
         plt.ylabel(f"Altitude AGL ({self.env_analysis.unit_system['length']})")
@@ -567,8 +643,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            If True, clears the range limits. The default is False.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -593,28 +672,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             label="$\\mu$ Y",
         )
 
-        if clear_range_limits:
-            x_min, xmax, _, _ = plt.axis()
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(plt.gca(), plt.xlim(), clear_range_limits)
 
         plt.autoscale(enable=True, axis="x", tight=True)
         plt.autoscale(enable=True, axis="y", tight=True)
@@ -632,8 +690,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            If True, clears the range limits. The default is False.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -655,28 +716,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         plt.autoscale(enable=True, axis="x", tight=True)
         plt.autoscale(enable=True, axis="y", tight=True)
 
-        if clear_range_limits:
-            x_min, xmax = 0, 360
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(plt.gca(), (0, 360), clear_range_limits)
 
         plt.xlabel(f"Wind heading ({self.env_analysis.unit_system['angle']})")
         plt.ylabel(f"Altitude AGL ({self.env_analysis.unit_system['length']})")
@@ -691,8 +731,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            If True, clears the range limits. The default is False.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -745,28 +788,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         plt.autoscale(enable=True, axis="x", tight=True)
         plt.autoscale(enable=True, axis="y", tight=True)
 
-        if clear_range_limits:
-            x_min, xmax, _, _ = plt.axis()
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(plt.gca(), plt.xlim(), clear_range_limits)
 
         plt.xlabel(f"Pressure ({self.env_analysis.unit_system['pressure']})")
         plt.ylabel(f"Altitude AGL ({self.env_analysis.unit_system['length']})")
@@ -784,8 +806,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            If True, clears the range limits. The default is False.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -837,28 +862,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         plt.autoscale(enable=True, axis="x", tight=True)
         plt.autoscale(enable=True, axis="y", tight=True)
 
-        if clear_range_limits:
-            x_min, xmax, _, _ = plt.axis()
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            plt.fill_between(
-                [x_min, xmax],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(plt.gca(), plt.xlim(), clear_range_limits)
 
         plt.xlabel(f"Temperature ({self.env_analysis.unit_system['temperature']})")
         plt.ylabel(f"Altitude AGL ({self.env_analysis.unit_system['length']})")
@@ -1275,8 +1279,10 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        wind_speed_limit : bool, optional
-            Whether to plot the wind speed limit as a vertical line
+        wind_speed_limit : bool or float, optional
+            Wind speed limit to plot as a vertical line, in the wind speed unit
+            of the analysis unit system, e.g. ``8.9``. If True, uses the default
+            of 20 mph. If False, no line is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -1332,7 +1338,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             ax.label_outer()
             ax.grid()
         # Set x and y limits for the last axis. Since axes are shared, set to all
-        ax.set_xlim(x_min, x_max)
+        ax.set_xlim(x_min, self.__x_max_with_wind_speed_limit(x_max, wind_speed_limit))
         ax.set_ylim(y_min, y_max)
         ax.xaxis.set_major_locator(
             mtick.MaxNLocator(integer=True, nbins=5, prune="lower")
@@ -1341,20 +1347,14 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             mtick.MaxNLocator(integer=True, nbins=4, prune="lower")
         )
 
-        if wind_speed_limit:
-            for i, j in [(i, j) for i in range(n_rows) for j in range(n_cols)]:
-                # Clear Sky Range Altitude Limits j]
-                ax = axs[i, j]
-                ax.vlines(
-                    convert_units(
-                        20, "mph", self.env_analysis.unit_system["wind_speed"]
-                    ),
-                    0,
-                    ax.get_ylim()[1],
-                    "g",
-                    (0, (15, 5, 2, 5)),
-                    label="Wind Speed Limits",
-                )
+        for ax in axs.flat:
+            self.__plot_wind_speed_limit(
+                ax.vlines,
+                wind_speed_limit,
+                0,
+                ax.get_ylim()[1],
+                label="Wind Speed Limits",
+            )
 
         # Set title and axis labels for entire figure
         handles, labels = ax.get_legend_handles_labels()
@@ -1379,8 +1379,10 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        wind_speed_limit : bool, optional
-            Whether to plot the wind speed limit as a vertical line
+        wind_speed_limit : bool or float, optional
+            Wind speed limit to plot as a vertical line, in the wind speed unit
+            of the analysis unit system, e.g. ``8.9``. If True, uses the default
+            of 20 mph. If False, no line is plotted. The default is False.
 
         Returns
         -------
@@ -1438,7 +1440,13 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         # Define function to initialize animation
         def init():
-            ax.set_xlim(0, np.ceil(self.env_analysis.record_max_surface_10m_wind_speed))
+            ax.set_xlim(
+                0,
+                self.__x_max_with_wind_speed_limit(
+                    np.ceil(self.env_analysis.record_max_surface_10m_wind_speed),
+                    wind_speed_limit,
+                ),
+            )
             ax.set_ylim(0, maximum_probability_density)
             ax.set_xlabel(
                 f"Sustained Surface Wind Speed ({self.env_analysis.unit_system['wind_speed']})"
@@ -1446,17 +1454,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             ax.set_ylabel("Probability")
             ax.set_title("Sustained Surface Wind Distribution")
 
-            if wind_speed_limit:
-                ax.vlines(
-                    convert_units(
-                        20, "mph", self.env_analysis.unit_system["wind_speed"]
-                    ),
-                    0,
-                    0.3,
-                    "g",
-                    (0, (15, 5, 2, 5)),
-                    label="Wind Speed Limit",
-                )
+            self.__plot_wind_speed_limit(ax.vlines, wind_speed_limit, 0, 0.3)
 
             return (ln, *bar_container.patches, tx)
 
@@ -1500,8 +1498,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            Whether to clear the sky range limits or not, by default False
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -1556,38 +1557,8 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             mtick.MaxNLocator(integer=True, nbins=4, prune="lower")
         )
 
-        if clear_range_limits:
-            for i, j in [(i, j) for i in range(n_rows) for j in range(n_cols)]:
-                # Clear Sky Range Altitude Limits
-                ax = axs[i, j]
-                ax.fill_between(
-                    [x_min, x_max],
-                    0.7
-                    * convert_units(
-                        10000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    1.3
-                    * convert_units(
-                        10000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    color="g",
-                    alpha=0.2,
-                    label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-                )
-                ax.fill_between(
-                    [x_min, x_max],
-                    0.7
-                    * convert_units(
-                        30000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    1.3
-                    * convert_units(
-                        30000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    color="g",
-                    alpha=0.2,
-                    label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-                )
+        for ax in axs.flat:
+            self.__plot_clear_range_limits(ax, (x_min, x_max), clear_range_limits)
 
         # Set title and axis labels for entire figure
         fig.suptitle("Average Wind Profile")
@@ -1595,15 +1566,17 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         fig.supylabel(f"Altitude AGL ({self.env_analysis.unit_system['length']})")
         show_or_save_plot(filename)
 
-    def wind_heading_profile_grid(self, clear_range_limits=False, *, filename=None):  # pylint: disable=too-many-statements
+    def wind_heading_profile_grid(self, clear_range_limits=False, *, filename=None):
         """Creates a grid of plots with the wind heading profile over the
         average day. Each subplot represents a different hour of the day.
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            Whether to clear the sky range limits or not, by default False. This
-            is useful when the launch site is constrained in terms or altitude.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         filename : str | None, optional
             The path the plot should be saved to. By default None, in which case
             the plot will be shown instead of saved. Supported file endings are:
@@ -1648,38 +1621,8 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             mtick.MaxNLocator(integer=True, nbins=4, prune="lower")
         )
 
-        if clear_range_limits:
-            for i, j in [(i, j) for i in range(n_rows) for j in range(n_cols)]:
-                # Clear Sky range limits
-                ax = axs[i, j]
-                ax.fill_between(
-                    [0, 360],
-                    0.7
-                    * convert_units(
-                        10000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    1.3
-                    * convert_units(
-                        10000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    color="g",
-                    alpha=0.2,
-                    label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-                )
-                ax.fill_between(
-                    [0, 360],
-                    0.7
-                    * convert_units(
-                        30000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    1.3
-                    * convert_units(
-                        30000, "ft", self.env_analysis.unit_system["length"]
-                    ),
-                    color="g",
-                    alpha=0.2,
-                    label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-                )
+        for ax in axs.flat:
+            self.__plot_clear_range_limits(ax, (0, 360), clear_range_limits)
 
         # Set title and axis labels for entire figure
         fig.suptitle("Average Wind Heading Profile")
@@ -1692,9 +1635,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            Whether to clear the sky range limits or not, by default False. This
-            is useful when the launch site is constrained in terms or altitude.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         """
         module = import_optional_dependency("IPython.display")
         HTML = module.HTML  # this is a class
@@ -1740,28 +1685,12 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             blit=True,
         )
 
-        if clear_range_limits:
-            # Clear sky range limits
-            ax.fill_between(
-                [0, self.env_analysis.max_average_wind_speed_at_altitude + 5],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            ax.fill_between(
-                [0, self.env_analysis.max_average_wind_speed_at_altitude + 5],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(
+            ax,
+            (0, self.env_analysis.max_average_wind_speed_at_altitude + 5),
+            clear_range_limits,
+        )
+        if ax.collections:
             fig.legend(loc="upper right")
 
         plt.close(fig)
@@ -1773,9 +1702,11 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
 
         Parameters
         ----------
-        clear_range_limits : bool, optional
-            Whether to clear the sky range limits or not, by default False. This
-            is useful when the launch site is constrained in terms or altitude.
+        clear_range_limits : bool, float or sequence of floats, optional
+            Altitudes around which to plot clear sky range bands of ± 30%, in
+            the length unit of the analysis unit system, e.g. ``(3000, 9000)``.
+            If True, uses the defaults of 10,000 ft and 30,000 ft. If False, no
+            band is plotted. The default is False.
         """
         module = import_optional_dependency("IPython.display")
         HTML = module.HTML  # this is a class
@@ -1821,28 +1752,12 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
             blit=True,
         )
 
-        if clear_range_limits:
-            # Clear sky range limits
-            ax.fill_between(
-                [0, self.env_analysis.max_average_wind_speed_at_altitude + 5],
-                0.7
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(10000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"10,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
-            ax.fill_between(
-                [0, self.env_analysis.max_average_wind_speed_at_altitude + 5],
-                0.7
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                1.3
-                * convert_units(30000, "ft", self.env_analysis.unit_system["length"]),
-                color="g",
-                alpha=0.2,
-                label=f"30,000 {self.env_analysis.unit_system['length']} ± 30%",
-            )
+        self.__plot_clear_range_limits(
+            ax,
+            (0, 360),
+            clear_range_limits,
+        )
+        if ax.collections:
             fig.legend(loc="upper right")
 
         plt.close(fig)

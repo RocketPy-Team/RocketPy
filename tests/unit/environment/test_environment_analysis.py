@@ -517,6 +517,175 @@ def test_environment_object_does_not_depend_on_unit_system(
             )
 
 
+CLEAR_RANGE_PLOTS = [
+    "average_wind_speed_profile",
+    "average_wind_velocity_xy_profile",
+    "average_wind_heading_profile",
+    "average_pressure_profile",
+    "average_temperature_profile",
+    "wind_speed_profile_grid",
+    "wind_heading_profile_grid",
+    "animate_wind_speed_profile",
+    "animate_wind_heading_profile",
+]
+WIND_SPEED_LIMIT_PLOTS = [
+    "surface10m_wind_speed_distribution",
+    "average_surface10m_wind_speed_evolution",
+    "surface_wind_speed_distribution_grid",
+    "animate_surface_wind_speed_distribution",
+]
+
+
+def _draw_limits_plot(method, unit_system="metric", **kwargs):
+    """Call a plot method on synthetic data with four hours in each of five days
+    and return the figure it draws."""
+    analysis = _analysis_with_synthetic_data(unit_system)
+    sounding = analysis.original_pressure_level_data["2026 01 01"]["12"]
+    dates = [f"2026 01 0{day}" for day in range(1, 6)]
+    hours = ["0", "6", "12", "18"]
+    surface = {
+        date: {
+            hour: {
+                "surface10m_wind_velocity_x": 2.0 + i + 0.5 * j,
+                "surface10m_wind_velocity_y": 1.0,
+            }
+            for j, hour in enumerate(hours)
+        }
+        for i, date in enumerate(dates)
+    }
+    vars(analysis)["_EnvironmentAnalysis__parse_pressure_level_data"] = (
+        {date: dict.fromkeys(hours, sounding) for date in dates},
+    )
+    vars(analysis)["_EnvironmentAnalysis__parse_surface_data"] = (
+        surface,
+        *[None] * 4,
+        100,
+    )
+    module = "rocketpy.plots.environment_analysis_plots"
+    try:
+        with (
+            patch(f"{module}.show_or_save_plot"),
+            patch(f"{module}.FuncAnimation") as animation,
+        ):
+            animation.return_value.to_jshtml.return_value = ""
+            getattr(_EnvironmentAnalysisPlots(analysis), method)(**kwargs)
+            if not animation.called:
+                return pyplot.gcf()
+            animation.call_args.kwargs["init_func"]()
+            return animation.call_args.args[0]
+    finally:
+        pyplot.close("all")
+
+
+def _drawn_bands(ax):
+    """Label, lower and upper altitude of each clear range band in the axes."""
+    bands = []
+    for band in ax.collections:
+        altitudes = band.get_paths()[0].vertices[:, 1]
+        bands.append((band.get_label(), altitudes.min(), altitudes.max()))
+    return bands
+
+
+def _drawn_wind_speed_limits(ax, method):
+    """Wind speed of each limit line in the axes."""
+    axis = 1 if method == "average_surface10m_wind_speed_evolution" else 0
+    return [
+        segment[0][axis] for lines in ax.collections for segment in lines.get_segments()
+    ]
+
+
+@pytest.mark.parametrize(
+    "unit_system, limits, expected",
+    [
+        ("metric", True, {"3,048 m ± 30%": 3048, "9,144 m ± 30%": 9144}),
+        ("imperial", True, {"10,000 ft ± 30%": 10000, "30,000 ft ± 30%": 30000}),
+        ("metric", (3000, 9000), {"3,000 m ± 30%": 3000, "9,000 m ± 30%": 9000}),
+        ("imperial", (4500.5,), {"4,500.5 ft ± 30%": 4500.5}),
+        ("metric", 1, {"1 m ± 30%": 1}),
+    ],
+)
+@pytest.mark.parametrize("method", CLEAR_RANGE_PLOTS)
+def test_clear_range_limits_labels_match_drawn_bands(
+    method, unit_system, limits, expected
+):
+    """Each band should span ±30% of the altitude written in its label, both for
+    the default limits and for numbers in the analysis unit system."""
+    fig = _draw_limits_plot(method, unit_system, clear_range_limits=limits)
+
+    for ax in fig.axes:
+        bands = _drawn_bands(ax)
+        assert [label for label, _, _ in bands] == list(expected)
+        for label, lower, upper in bands:
+            assert (lower, upper) == pytest.approx(
+                (0.7 * expected[label], 1.3 * expected[label])
+            )
+
+    # The grids have no legend, only labelled bands
+    legends = fig.legends + [ax.get_legend() for ax in fig.axes if ax.get_legend()]
+    assert len(legends) == (0 if method.endswith("_grid") else 1)
+    for legend in legends:
+        texts = [text.get_text() for text in legend.get_texts()]
+        assert [text for text in texts if "30%" in text] == list(expected)
+
+
+@pytest.mark.parametrize(
+    "unit_system, limit, expected",
+    [
+        ("metric", True, 20 * 0.44704),
+        ("imperial", True, 20),
+        ("metric", 8.9, 8.9),
+        ("imperial", 15, 15),
+        ("metric", 1, 1),
+    ],
+)
+@pytest.mark.parametrize("method", WIND_SPEED_LIMIT_PLOTS)
+def test_wind_speed_limit_is_drawn_at_given_value(method, unit_system, limit, expected):
+    """True should draw the default of 20 mph, and a number should be drawn where
+    given, in the analysis unit system."""
+    fig = _draw_limits_plot(method, unit_system, wind_speed_limit=limit)
+
+    for ax in fig.axes:
+        assert _drawn_wind_speed_limits(ax, method) == pytest.approx([expected])
+
+
+@pytest.mark.parametrize("limit", [True, 8.9, 50])
+@pytest.mark.parametrize("method", WIND_SPEED_LIMIT_PLOTS)
+def test_wind_speed_limit_above_the_data_is_inside_the_axes(method, limit):
+    """The highest wind speed in the synthetic data is below all of these."""
+    fig = _draw_limits_plot(method, wind_speed_limit=limit)
+
+    for ax in fig.axes:
+        evolution = method == "average_surface10m_wind_speed_evolution"
+        lower, upper = ax.get_ylim() if evolution else ax.get_xlim()
+        (drawn,) = _drawn_wind_speed_limits(ax, method)
+        assert lower < drawn < upper
+
+
+def test_wind_heading_animation_bands_span_the_whole_axis():
+    """The heading axis goes from 0 to 360 degrees, whatever the wind speed."""
+    fig = _draw_limits_plot("animate_wind_heading_profile", clear_range_limits=True)
+
+    (ax,) = fig.axes
+    assert ax.collections
+    for band in ax.collections:
+        headings = band.get_paths()[0].vertices[:, 0]
+        assert (headings.min(), headings.max()) == ax.get_xlim() == (0, 360)
+
+
+@pytest.mark.parametrize(
+    "method, parameter",
+    [(method, "clear_range_limits") for method in CLEAR_RANGE_PLOTS]
+    + [(method, "wind_speed_limit") for method in WIND_SPEED_LIMIT_PLOTS],
+)
+def test_limits_are_not_drawn_when_false(method, parameter):
+    """False should draw no limit at all."""
+    fig = _draw_limits_plot(method, **{parameter: False})
+
+    assert fig.axes
+    assert not any(ax.collections for ax in fig.axes)
+    assert not fig.legends or parameter == "wind_speed_limit"
+
+
 @pytest.mark.slow
 @patch("matplotlib.pyplot.show")
 def test_distribution_plots(mock_show, env_analysis):  # pylint: disable=unused-argument
