@@ -119,6 +119,64 @@ def test_flight_with_thrust_starting_at_zero_leaves_rail(
     assert flight.out_of_rail_time - burn_start == pytest.approx(0.41, abs=0.02)
 
 
+TWO_PULSES = [
+    [0, 0],
+    [0.05, 1500],
+    [1.5, 1500],
+    [1.6, 0],
+    [5, 0],
+    [5.05, 2000],
+    [7, 1800],
+    [7.1, 0],
+]
+LIFTS_ONLY_WHEN_LIGHTER = [[0, 0], [0.1, 184], [30, 183.5], [30.1, 0]]
+
+
+@pytest.mark.parametrize(
+    "thrust, options",
+    [
+        (TWO_PULSES, {"max_time": 3}),
+        (TWO_PULSES, {"max_time": 60, "rtol": 1e-3}),
+        (LIFTS_ONLY_WHEN_LIGHTER, {"max_time": 60}),
+    ],
+)
+def test_flight_leaves_rail_at_first_thrust_that_lifts_it(
+    calisto_motorless, example_plain_env, thrust, options
+):
+    """The lift-off must match a finely stepped flight, even if the rocket can
+    not lift off at the peak thrust or can do it earlier."""
+    motor = GenericMotor(
+        thrust_source=thrust,
+        burn_time=thrust[-1][0],
+        chamber_radius=0.033,
+        chamber_height=0.6,
+        chamber_position=0.4,
+        propellant_initial_mass=2.9,
+        nozzle_radius=0.033,
+        dry_mass=1.8,
+        center_of_dry_mass_position=0.3,
+        dry_inertia=(0.125, 0.125, 0.002),
+    )
+    calisto_motorless.add_motor(motor, position=-1.373)
+
+    def fly(**kwargs):
+        return Flight(
+            rocket=calisto_motorless,
+            environment=example_plain_env,
+            rail_length=5.2,
+            terminate_on_apogee=True,
+            **kwargs,
+        )
+
+    flight = fly(**options)
+    reference = fly(max_time=options["max_time"], max_time_step=0.02)
+
+    assert reference.out_of_rail_time > 0
+    assert flight.out_of_rail_time == pytest.approx(
+        reference.out_of_rail_time, abs=0.02
+    )
+
+
 @pytest.mark.parametrize(
     "flight_fixture", ["flight_calisto_robust", "flight_calisto_robust_solid_eom"]
 )

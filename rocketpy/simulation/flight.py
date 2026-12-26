@@ -733,12 +733,12 @@ class Flight:
                 while phase.solver.status == "running":
                     # Execute solver step, log solution and function evaluations
                     phase.solver.step()
-                    if self.__stepped_over_lift_off(phase):
-                        # Discard the step and stop at peak thrust first
-                        t_peak = self.rocket.motor.max_thrust_time
-                        phase.time_nodes.add_node(t_peak, [], [], [])
+                    t_lift = self.__find_missed_lift_off(phase)
+                    if t_lift is not None:
+                        # Discard the step and stop where the thrust lifts the rocket
+                        phase.time_nodes.add_node(t_lift, [], [], [])
                         phase.time_nodes.sort()
-                        phase.solver = self.__create_solver(phase, self.t, t_peak)
+                        phase.solver = self.__create_solver(phase, self.t, t_lift)
                         continue
                     self.solution += [[phase.solver.t, *phase.solver.y]]
                     self.function_evaluations.append(phase.solver.nfev)
@@ -797,32 +797,19 @@ class Flight:
             min_step=self.min_time_step,
         )
 
-    def __stepped_over_lift_off(self, phase):
-        """Check if the last solver step missed the lift-off.
-
-        While the thrust does not overcome the weight, the derivative on the rail
-        is zero. A thrust curve that starts at 0 N can then let the solver step
-        over the whole burn, leaving the rocket on the rail (#1358). That is the
-        case if the rocket did not move in a step that contains the peak thrust,
-        although this thrust is enough to move it.
-
-        Parameters
-        ----------
-        phase : FlightPhase
-            The current flight phase, whose solver has just taken a step.
-
-        Returns
-        -------
-        bool
-            True if the step has to be discarded.
-        """
-        t_peak = getattr(self.rocket.motor, "max_thrust_time", 0)
-        return (
-            len(self.out_of_rail_state) == 1  # still on the rail
-            and self.t < t_peak < phase.solver.t
-            and np.array_equal(phase.solver.y, self.y_sol)
-            and np.any(phase.derivative(t_peak, self.y_sol))
-        )
+    def __find_missed_lift_off(self, phase):
+        """Return the first thrust sample inside the last solver step that can
+        move a rocket still at rest on the rail, or None. The derivative is zero
+        until lift-off, so the solver can step over the burn (#1358)."""
+        if len(self.out_of_rail_state) > 1 or not np.array_equal(
+            phase.solver.y, self.y_sol
+        ):
+            return None
+        times = self.rocket.motor.thrust.source[:, 0]
+        for t in times[(times > self.t) & (times < phase.solver.t)]:
+            if np.any(phase.derivative(t, self.y_sol)):
+                return t
+        return None
 
     def __setup_phase_time_nodes(self, phase):
         """Set up time nodes for the current phase.
