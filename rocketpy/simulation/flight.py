@@ -3987,13 +3987,16 @@ class Flight:
         Uses beam theory to determine the internal structural moments for
         stress analysis of the rail button attachments (fasteners and airframe).
 
-        The bending moment at each button attachment consists of:
+        The bending moment of each button is the magnitude of the moment of its
+        own reaction force, which has three perpendicular components:
 
-        1. Normal force moment: $M = N \\times d$, where $N$ is the normal
-           reaction force and $d$ is the distance from button to center of
-           dry mass.
-        2. Shear force cantilever moment: $M = S \\times h$, where $S$ is the
-           shear (tangential) force and $h$ is the button standoff height.
+        1. Normal force moment: $N \\times d$, where $N$ is the normal reaction
+           force and $d$ is the distance from the button to the center of dry
+           mass.
+        2. Shear force moment: $S \\times d$, where $S$ is the shear (tangential)
+           force.
+        3. Shear force cantilever moment: $S \\times h$, where $h$ is the button
+           standoff height.
 
         Returns
         -------
@@ -4010,7 +4013,9 @@ class Flight:
         Notes
         -----
         - Calculated only during the rail phase of flight
-        - Maximum values use absolute values for worst-case stress analysis
+        - The moments are magnitudes, so they are never negative
+        - The upper button moment is zero during the tip-off phase, when only the
+          lower button is on the rail
         - The bending moments represent internal stresses in the rocket
           airframe at the rail button attachment points
 
@@ -4066,11 +4071,13 @@ class Flight:
         S2 = self.rail_button2_shear_force
         t = N1.source[:, 0]
 
-        # Calculate bending moments at attachment points
-        # Primary contribution from shear force acting at button height
-        # Secondary contribution from normal force creating moment about attachment
-        m1_values = N2.source[:, 1] * d2 + S1.source[:, 1] * h_button
-        m2_values = N1.source[:, 1] * d1 + S2.source[:, 1] * h_button
+        # N * d, S * d and S * h act about perpendicular axes
+        m1_values = np.hypot(
+            N1.source[:, 1] * d1, S1.source[:, 1] * np.hypot(d1, h_button)
+        )
+        m2_values = np.hypot(
+            N2.source[:, 1] * d2, S2.source[:, 1] * np.hypot(d2, h_button)
+        )
 
         rail_button1_bending_moment = Function(
             np.column_stack([t, m1_values]),
@@ -4085,9 +4092,8 @@ class Flight:
             interpolation="linear",
         )
 
-        # Maximum bending moments (absolute value for stress calculations)
-        max_rail_button1_bending_moment = float(np.max(np.abs(m1_values)))
-        max_rail_button2_bending_moment = float(np.max(np.abs(m2_values)))
+        max_rail_button1_bending_moment = float(np.max(m1_values))
+        max_rail_button2_bending_moment = float(np.max(m2_values))
 
         return (
             rail_button1_bending_moment,

@@ -16,6 +16,22 @@ from rocketpy.mathutils.function import Function
 from rocketpy.rocket.aero_surface.rail_buttons import RailButtons
 
 
+@pytest.fixture
+def crosswind_flight(calisto_robust, example_spaceport_env):
+    """Rail phase of Calisto in a crosswind, with a rail button height."""
+    calisto_robust.rail_buttons[0].component.button_height = 0.02
+    example_spaceport_env.set_atmospheric_model(
+        type="custom_atmosphere", temperature=300, wind_u=8, wind_v=5
+    )
+    return Flight(
+        rocket=calisto_robust,
+        environment=example_spaceport_env,
+        rail_length=5.2,
+        inclination=85,
+        max_time=1.0,
+    )
+
+
 def test_bending_moment_zero_without_rail_buttons(calisto_motorless):
     """Verify bending moments return zero functions if no rail buttons present.
 
@@ -159,6 +175,41 @@ def test_bending_moments_with_opposite_coordinate_system_orientations(
     # Assert
     assert np.abs(tail_to_nose).max(axis=1).min() > 0.1
     assert nose_to_tail == pytest.approx(tail_to_nose, rel=1e-3)
+
+
+@pytest.mark.parametrize("button, z_button", [(1, 0.082), (2, -0.618)])
+def test_bending_moment_is_the_moment_of_the_force_of_the_button(
+    crosswind_flight, button, z_button
+):
+    """The bending moment of a button is the size of the moment of its own force,
+    applied at the button height, about the center of dry mass."""
+    # Arrange: components along the radius, the tangent and the rocket axis
+    flight = crosswind_flight
+    normal = getattr(flight, f"rail_button{button}_normal_force")
+    shear = getattr(flight, f"rail_button{button}_shear_force")
+    t = normal.x_array
+    arm = [0.02, 0, z_button - flight.rocket.center_of_dry_mass_position]
+    force = np.column_stack((normal(t), shear(t), np.zeros(len(t))))
+    expected = np.linalg.norm(np.cross(arm, force), axis=1)
+
+    # Act
+    moment = getattr(flight, f"rail_button{button}_bending_moment")
+    max_moment = getattr(flight, f"max_rail_button{button}_bending_moment")
+
+    # Assert
+    assert np.abs(shear(t)).max() > 0.1
+    assert moment(t) == pytest.approx(expected)
+    assert max_moment == pytest.approx(expected.max())
+
+
+def test_upper_bending_moment_is_zero_during_tip_off(crosswind_flight):
+    """Only the lower button is on the rail during the tip-off phase."""
+    flight = crosswind_flight
+    t = (flight.out_of_rail_time + flight.tip_off_end_time) / 2
+
+    assert flight.tip_off_end_time > flight.out_of_rail_time
+    assert flight.rail_button1_bending_moment(t) == pytest.approx(0, abs=1e-9)
+    assert flight.rail_button2_bending_moment(t) > 1
 
 
 def test_railbuttons_serialization_roundtrip():
