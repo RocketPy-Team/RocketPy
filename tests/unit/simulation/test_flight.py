@@ -1212,3 +1212,23 @@ def test_time_trigger_after_rail_exit_still_deploys(
     assert [(round(t, 6), p.name) for t, p in flight.parachute_events] == [
         (1.0, "early")
     ]
+
+
+def test_atol_given_as_numpy_array(calisto, example_plain_env):
+    """An absolute tolerance per state variable must give the same flight
+    whether it is a list or a NumPy array."""
+    options = {"rail_length": 5.2, "terminate_on_apogee": True, "max_time": 1}
+
+    from_list = Flight(calisto, example_plain_env, atol=13 * [1e-6], **options)
+    from_array = Flight(calisto, example_plain_env, atol=np.full(13, 1e-6), **options)
+
+    np.testing.assert_array_equal(from_array.atol, from_list.atol)
+    np.testing.assert_array_equal(from_array.solution, from_list.solution)
+
+
+@pytest.mark.parametrize("atol", [0, 0.0, 13 * [0], np.zeros(13)])
+def test_atol_of_zero_is_refused(calisto, example_plain_env, atol):
+    """No solver can start a launch without an absolute tolerance, because most
+    state variables are zero. The value must not be replaced silently either."""
+    with pytest.raises(ValueError, match="atol"):
+        Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
