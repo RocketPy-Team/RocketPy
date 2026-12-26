@@ -153,35 +153,55 @@ def _forecast_plot_with_imperial_heights():
     return plots, wind_speed, heights_agl_ft
 
 
-def test_surface10m_wind_speed_evolution_handles_dates_with_fewer_hours():
-    """Each date should be plotted against its own hours."""
+@pytest.mark.parametrize(
+    "method, variable",
+    [
+        ("average_surface_temperature_evolution", "surface_temperature"),
+        ("average_surface10m_wind_speed_evolution", "surface10m_wind_velocity_x"),
+        ("average_surface100m_wind_speed_evolution", "surface100m_wind_velocity_x"),
+    ],
+)
+def test_surface_evolution_when_the_first_date_has_fewer_hours(method, variable):
+    """Each date and the mean should be plotted at their own hours."""
     # Arrange
-    entry = {"surface10m_wind_velocity_x": 3.0, "surface10m_wind_velocity_y": 4.0}
-    hours = [0, 6, 12, 18]
-    plots = object.__new__(_EnvironmentAnalysisPlots)
-    plots.surface_level_dict = {
-        "2026 01 01": {"12": entry, "18": entry},
-        "2026 01 02": {str(hour): entry for hour in hours},
+    entries = {
+        str(hour): {
+            "surface_temperature": 0.0,
+            "surface10m_wind_velocity_x": 0.0,
+            "surface10m_wind_velocity_y": 0.0,
+            "surface100m_wind_velocity_x": 0.0,
+            "surface100m_wind_velocity_y": 0.0,
+            variable: hour + 1.0,
+        }
+        for hour in (0, 6, 12, 18)
     }
-    plots.env_analysis = SimpleNamespace(
-        hours=hours,
-        average_surface_10m_wind_speed_by_hour=dict.fromkeys(hours, 5.0),
-        std_surface_10m_wind_speed_by_hour=dict.fromkeys(hours, 0.0),
-        unit_system={"wind_speed": "m/s"},
+    analysis = _analysis_with_synthetic_data("SI")
+    vars(analysis)["_EnvironmentAnalysis__parse_surface_data"] = (
+        {
+            "2026 01 01": {hour: entries[hour] for hour in ("12", "18")},
+            "2026 01 02": entries,
+        },
+        *[None] * 4,
+        100,
     )
 
     # Act
     try:
         with patch("rocketpy.plots.environment_analysis_plots.show_or_save_plot"):
-            plots.average_surface10m_wind_speed_evolution()
-            first_date, second_date = pyplot.gca().lines[:2]
+            getattr(_EnvironmentAnalysisPlots(analysis), method)()
+            first_date, second_date, mean = pyplot.gca().lines[:3]
     finally:
         pyplot.close("all")
 
     # Assert
-    assert list(first_date.get_xdata()) == [12, 18]
-    assert list(second_date.get_xdata()) == hours
-    assert list(first_date.get_ydata()) == pytest.approx([5, 5])
+    assert mean.get_label() == "$\\mu$"
+    for line, hours in (
+        (first_date, [12, 18]),
+        (second_date, [0, 6, 12, 18]),
+        (mean, [0, 6, 12, 18]),
+    ):
+        assert list(line.get_xdata()) == hours
+        assert list(line.get_ydata()) == pytest.approx([hour + 1 for hour in hours])
 
 
 def _write_weather_file(path, times=(0.0, 6.0)):
