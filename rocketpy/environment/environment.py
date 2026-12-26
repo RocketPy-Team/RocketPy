@@ -72,6 +72,10 @@ from rocketpy.tools import (
 # that the ensemble comes from profiles given by the user, which have no date.
 _USER_DEFINED_ENSEMBLE_SOURCE = "RocketPy Environment.create_ensemble"
 
+# Maximum vertical step (m) for hydrostatic extrapolation below the lowest
+# weather pressure level; keeps piecewise-linear pressure error below 0.5 Pa.
+_LOWER_ATMOSPHERE_STEP = 50.0
+
 logger = logging.getLogger(__name__)
 
 # Forecasts downloaded in this Python session, kept in memory. Each
@@ -645,6 +649,64 @@ class Environment:
             outputs="Wind Speed (m/s)",
             interpolation="linear",
         )
+
+    def __extrapolate_lower_atmosphere(self, heights, pressures, temperatures):
+        """Continue pressure and temperature hydrostatically below the lowest
+        weather level down to the ISA lower altitude floor (-2000 m ASL) using
+        the standard troposphere lapse rate (-6.5 K/km).
+        """
+        heights = np.asarray(heights, dtype=float)
+        pressures = np.asarray(pressures, dtype=float)
+        temperatures = np.asarray(temperatures, dtype=float)
+
+        lowest_idx = int(np.argmin(heights))
+        lowest_height = heights[lowest_idx]
+        lowest_pressure = pressures[lowest_idx]
+        lowest_temperature = temperatures[lowest_idx]
+
+        min_height = self.__standard_atmosphere_layers["geopotential_height"][0]
+        if (
+            lowest_height <= min_height
+            or lowest_temperature <= 0
+            or lowest_pressure <= 0
+        ):
+            return heights, pressures, temperatures
+
+        lapse_rate = self.__standard_atmosphere_layers["beta"][0]
+        n_steps = max(
+            1, int(np.ceil((lowest_height - min_height) / _LOWER_ATMOSPHERE_STEP))
+        )
+        extra_heights = np.linspace(min_height, lowest_height, n_steps, endpoint=False)
+        extra_temperatures = lowest_temperature + lapse_rate * (
+            extra_heights - lowest_height
+        )
+        exponent = -self.standard_g / (lapse_rate * self.air_gas_constant)
+        extra_pressures = (
+            lowest_pressure * (extra_temperatures / lowest_temperature) ** exponent
+        )
+
+        return (
+            np.concatenate((extra_heights, heights)),
+            np.concatenate((extra_pressures, pressures)),
+            np.concatenate((extra_temperatures, temperatures)),
+        )
+
+    def __set_weather_profile_functions(self, data_array):
+        """Set pressure, barometric height, temperature and wind Functions from
+        an 8-column weather dataset array, continuing pressure and temperature
+        hydrostatically below the lowest pressure level.
+        """
+        heights, pressures, temperatures = self.__extrapolate_lower_atmosphere(
+            data_array[:, 1], data_array[:, 0], data_array[:, 2]
+        )
+        self.__set_pressure_function(np.column_stack((heights, pressures)))
+        self.__set_barometric_height_function(np.column_stack((pressures, heights)))
+        self.__set_temperature_function(np.column_stack((heights, temperatures)))
+        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
+        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
+        self.__set_wind_heading_function(data_array[:, (1, 5)])
+        self.__set_wind_direction_function(data_array[:, (1, 6)])
+        self.__set_wind_speed_function(data_array[:, (1, 7)])
 
     def __set_wind_angle_function(self, source, attribute, output):
         """Set ``attribute`` (e.g. ``wind_direction``) as a Function of height.
@@ -2049,14 +2111,7 @@ class Environment:
             )
 
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save maximum expected height
         self._max_expected_height = float(data_array[:, 1].max())
@@ -2227,14 +2282,7 @@ class Environment:
         )
 
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save maximum expected height
         self._max_expected_height = float(max(altitude_array[0], altitude_array[-1]))
@@ -3074,14 +3122,7 @@ class Environment:
             wind_speed,
         )
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save maximum expected height
         self._max_expected_height = max(height[0], height[-1])
@@ -3945,14 +3986,7 @@ class Environment:
         )
 
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save other attributes
         self._max_expected_height = max(height[0], height[-1])
