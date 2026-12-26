@@ -870,9 +870,7 @@ class _EnvironmentAnalysisPlots:  # pylint: disable=too-many-public-methods
         plt.legend()
         plt.xlim(
             min(
-                np.percentile(
-                    self.env_analysis.temperature_profiles_list, 99.85, axis=0
-                )
+                np.percentile(self.env_analysis.temperature_profiles_list, 0.15, axis=0)
             ),
             max(
                 np.percentile(
