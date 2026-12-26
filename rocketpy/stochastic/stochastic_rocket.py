@@ -1,6 +1,7 @@
 """Defines the StochasticRocket class."""
 
 import warnings
+from math import isclose
 
 from rocketpy.control import _Controller
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
@@ -948,11 +949,17 @@ class StochasticRocket(StochasticModel):
                 lower_button_position_rnd,
                 upper_button_position_rnd,
             ) = self._create_rail_buttons(component_rail_buttons)
+            # Buttons on the body follow its sampled radius
+            radius = component_rail_buttons.component.obj.rocket_radius
+            if radius is not None and isclose(radius, self._nominal("radius")):
+                radius = None
             rocket.set_rail_buttons(
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
+                radius=radius,
                 button_height=rail_buttons.button_height,
+                name=rail_buttons.name,
             )
 
         for parachute in self.parachutes:
