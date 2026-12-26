@@ -331,9 +331,12 @@ draws under a fixed seed. The rocket's own inputs, such as ``mass`` and
     component, so it is drawn from the rocket's own stream.
 
 .. note::
-    A stream belongs to one stochastic wrapper. Storing the same wrapper twice,
-    or sharing one between two rockets, is not supported: the second reset
-    replaces the first, and the two entries end up drawing from one generator.
+    A stream belongs to one stochastic wrapper. Adding the same wrapper to a
+    rocket twice raises ``StochasticValueError``: the two entries would draw
+    in turn from one generator instead of independently. Wrap the same
+    deterministic component twice to fly two of it. Sharing one wrapper
+    between two rockets is not supported either: the second reset replaces
+    the first, and both rockets end up drawing from one generator.
 
     A shared ``CustomSampler.seed_group`` keeps its own rule: a group belongs to
     one model. Sharing one between two components leaves each of them seeding it
@@ -376,6 +379,29 @@ still describe the same rocket, flight and environment.
 Logs from v1.13 have no study seed. Appending preserves their rows and emits a
 warning: the old random stream cannot be recovered. New rows record the reported
 seed. Indices start at zero, so a one-based v1.13 serial log gains index 0. Checkpoint fields (``index`` and ``seed``) are excluded from ``results``, summary statistics and plots.
+
+Checking convergence
+--------------------
+
+To see whether a study has run enough simulations, plot how a statistic of one
+result evolves as simulations accumulate. The shaded band is the bootstrap
+confidence interval of the statistic over the first ``n`` results. For a
+``MonteCarlo`` object named ``test_dispersion``:
+
+.. code-block:: python
+
+    import numpy as np
+
+    test_dispersion.plots.convergence(
+        attribute="apogee",
+        statistic=np.mean,
+        confidence_level=0.95,
+        n_points=20,
+    )
+
+A flat line with a narrow band means more simulations would barely change the
+result. This works on any finished study, including one loaded with
+``import_outputs``.
 
 Conclusion
 ----------

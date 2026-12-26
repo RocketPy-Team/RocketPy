@@ -435,6 +435,78 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                 f"{(lat_array[-1], lon_array[-1])}."
             )
 
+    def __get_time_entries(self, time_num_array, data_file):
+        """Select the times of a weather file within the analysis range.
+
+        Parameters
+        ----------
+        time_num_array : netCDF4.Variable
+            The time variable of the weather file.
+        data_file : str
+            Path of the weather file, named in the error messages.
+
+        Returns
+        -------
+        list[tuple[int, str, str]]
+            The index, date string and hour string of each time of the file
+            that falls within the requested date and hour ranges.
+
+        Raises
+        ------
+        ValueError
+            If the file has no time steps, or if no time of the file falls
+            within the requested ranges.
+        """
+        if len(time_num_array) == 0:
+            raise ValueError(f"The weather file {data_file} has no time steps.")
+
+        time_entries = []
+        for time_index, time_num in enumerate(time_num_array):
+            date_string, hour_string, date_time = time_num_to_date_string(
+                time_num,
+                time_num_array.units,
+                self.preferred_timezone,
+                calendar="gregorian",
+            )
+
+            # Check if date and hour are within analysis range
+            if not self.start_date <= date_time < self.end_date:
+                continue
+            if not self.start_hour <= date_time.hour < self.end_hour:
+                continue
+            time_entries.append((time_index, date_string, hour_string))
+
+        if not time_entries:
+            # The times in the file need not be sorted, so report the earliest
+            # and latest values rather than the first and last entries.
+            _, _, first_date_time = time_num_to_date_string(
+                time_num_array[:].min(),
+                time_num_array.units,
+                self.preferred_timezone,
+                calendar="gregorian",
+            )
+            _, _, last_date_time = time_num_to_date_string(
+                time_num_array[:].max(),
+                time_num_array.units,
+                self.preferred_timezone,
+                calendar="gregorian",
+            )
+            empty_hour_note = ""
+            if self.start_hour >= self.end_hour:
+                empty_hour_note = (
+                    f" The hour range [{self.start_hour}, {self.end_hour}) is empty."
+                )
+            raise ValueError(
+                "The requested date range "
+                f"[{self.start_date}, {self.end_date}) and hour range "
+                f"[{self.start_hour}, {self.end_hour}) have no data in {data_file}."
+                f"{empty_hour_note} A time matches only when both its date and its "
+                "hour are in range, and the file's time steps may have gaps. Its "
+                f"first and last times are {first_date_time} and {last_date_time}."
+            )
+
+        return time_entries
+
     def __localize_input_dates(self):
         if self.start_date.tzinfo is None:
             self.start_date = self.preferred_timezone.localize(self.start_date)
@@ -633,19 +705,10 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         self.__check_coordinates_inside_grid(lon_index, lat_index, lon_array, lat_array)
 
         # Loop through time and save all values
-        for time_index, time_num in enumerate(time_num_array):
-            date_string, hour_string, date_time = time_num_to_date_string(
-                time_num,
-                time_num_array.units,
-                self.preferred_timezone,
-                calendar="gregorian",
-            )
-
-            # Check if date is within analysis range
-            if not self.start_date <= date_time < self.end_date:
-                continue
-            if not self.start_hour <= date_time.hour < self.end_hour:
-                continue
+        time_entries = self.__get_time_entries(
+            time_num_array, self.pressure_level_data_file
+        )
+        for time_index, date_string, hour_string in time_entries:
             # Make sure keys exist
             if date_string not in dictionary:
                 dictionary[date_string] = {}
@@ -781,7 +844,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         return self.__parse_pressure_level_data[4]
 
     @cached_property
-    def __parse_surface_data(self):  # pylint: disable=too-many-statements
+    def __parse_surface_data(self):
         """
         Parse surface data from a weather file.
         Currently only supports files from ECMWF.
@@ -841,20 +904,8 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         self.__check_coordinates_inside_grid(lon_index, lat_index, lon_array, lat_array)
 
         # Loop through time and save all values
-        for time_index, time_num in enumerate(time_num_array):
-            date_string, hour_string, date_time = time_num_to_date_string(
-                time_num,
-                time_num_array.units,
-                self.preferred_timezone,
-                calendar="gregorian",
-            )
-
-            # Check if date is within analysis range
-            if not self.start_date <= date_time < self.end_date:
-                continue
-            if not self.start_hour <= date_time.hour < self.end_hour:
-                continue
-
+        time_entries = self.__get_time_entries(time_num_array, self.surface_data_file)
+        for time_index, date_string, hour_string in time_entries:
             # Make sure keys exist
             if date_string not in dictionary:
                 dictionary[date_string] = {}
@@ -871,6 +922,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                 )
 
         # Get elevation, time index does not matter, use last one
+        indices = (time_entries[-1][0], lon_index, lat_index)
         surface_geopotential = self.__extract_surface_data_value(
             surface_data, "z", indices, lon_array, lat_array
         )

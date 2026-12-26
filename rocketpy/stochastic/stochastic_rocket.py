@@ -174,6 +174,18 @@ class StochasticRocket(StochasticModel):
             center_of_mass_without_motor=center_of_mass_without_motor,
             coordinate_system_orientation=None,
         )
+        # Kept from here on, as the nominal value of any other input is
+        for name in self._ECCENTRICITIES:
+            self._nominal(name)
+
+    _ECCENTRICITIES = (
+        "cp_eccentricity_x",
+        "cp_eccentricity_y",
+        "thrust_eccentricity_x",
+        "thrust_eccentricity_y",
+        "cm_eccentricity_x",
+        "cm_eccentricity_y",
+    )
 
     # Nested stochastic objects, in spawn order. A collection's stream is
     # addressed by where its name falls in the two tuples read end to end, so
@@ -185,6 +197,34 @@ class StochasticRocket(StochasticModel):
     def _stochastic_collections(cls):
         """The names of every attribute holding nested stochastic objects."""
         return cls._POSITIONED_COLLECTIONS + cls._PLAIN_COLLECTIONS
+
+    def _validate_new_component(self, component):
+        """Reject a stochastic wrapper that is already on this rocket.
+
+        Stored twice, both entries draw in turn from one generator instead
+        of independently (and a parachute's pressure-noise seed, derived
+        from the wrapper seed and name, is identical), and a positioned
+        wrapper keeps only its second position. Two components need two
+        wrappers; wrapping the same deterministic object twice is fine.
+        Sharing a wrapper between rockets is not enforced here.
+
+        Raises
+        ------
+        StochasticValueError
+            If the wrapper is already stored on this rocket.
+        """
+        stored = []
+        for name in self._POSITIONED_COLLECTIONS:
+            stored.extend(entry.component for entry in getattr(self, name))
+        for name in self._PLAIN_COLLECTIONS:
+            stored.extend(getattr(self, name))
+        if any(component is other for other in stored):
+            raise StochasticValueError(
+                "This stochastic component is already added to the rocket. "
+                "One stochastic wrapper belongs to one component: create a "
+                "separate wrapper for the second component instead of "
+                "adding the same wrapper twice."
+            )
 
     def _set_stochastic(self, seed=None):
         """Set the stochastic attributes for Components, positions and
@@ -254,6 +294,11 @@ class StochasticRocket(StochasticModel):
             The motor to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the motor.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         # checks if there is a motor already
         if len(self.motors) > 0:
@@ -272,6 +317,7 @@ class StochasticRocket(StochasticModel):
                 motor = StochasticSolidMotor(solid_motor=motor)
             elif isinstance(motor, GenericMotor):
                 motor = StochasticGenericMotor(generic_motor=motor)
+        self._validate_new_component(motor)
         self.__components_map[motor] = position
         self.motors.add(motor, self._validate_position(motor, position))
 
@@ -302,6 +348,7 @@ class StochasticRocket(StochasticModel):
             # parameter after their own surface (`nosecone`, `tail`, ...), so
             # there is no one keyword that reaches all of them.
             surfaces = stochastic_type(surfaces)
+        self._validate_new_component(surfaces)
         self.__components_map[surfaces] = positions
         self.aerodynamic_surfaces.add(
             surfaces, self._validate_position(surfaces, positions)
@@ -316,6 +363,11 @@ class StochasticRocket(StochasticModel):
             The nose cone to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the nose cone.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             surfaces=nose,
@@ -334,6 +386,11 @@ class StochasticRocket(StochasticModel):
             The trapezoidal fins to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the trapezoidal fins.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             fins,
@@ -352,6 +409,11 @@ class StochasticRocket(StochasticModel):
             The elliptical fins to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the elliptical fins.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             fins,
@@ -370,6 +432,11 @@ class StochasticRocket(StochasticModel):
             The free form fins to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the free form fins.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             fins,
@@ -388,6 +455,11 @@ class StochasticRocket(StochasticModel):
             The tail to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the tail.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             tail,
@@ -404,6 +476,11 @@ class StochasticRocket(StochasticModel):
         ----------
         parachute : StochasticParachute or Parachute
             The parachute to be added to the stochastic rocket.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         # checks if input is a StochasticParachute type
         if not isinstance(parachute, (Parachute, StochasticParachute)):
@@ -412,6 +489,7 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(parachute, Parachute):
             parachute = StochasticParachute(parachute=parachute)
+        self._validate_new_component(parachute)
         self.parachutes.append(parachute)
 
     def set_rail_buttons(
@@ -420,6 +498,10 @@ class StochasticRocket(StochasticModel):
         lower_button_position=None,
     ):
         """Sets the rail buttons of the stochastic rocket.
+
+        Like ``Rocket.set_rail_buttons``, this is a setter: calling it
+        again replaces the previous buttons, so the same wrapper can be
+        set again to move them.
 
         Parameters
         ----------
@@ -434,10 +516,10 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(rail_buttons, RailButtons):
             rail_buttons = StochasticRailButtons(rail_buttons=rail_buttons)
+        position = self._validate_position(rail_buttons, lower_button_position)
         self.__components_map[rail_buttons] = lower_button_position
-        self.rail_buttons.add(
-            rail_buttons, self._validate_position(rail_buttons, lower_button_position)
-        )
+        self.rail_buttons = Components()
+        self.rail_buttons.add(rail_buttons, position)
 
     def add_air_brakes(self, air_brakes, controller):
         """Adds an air brake to the stochastic rocket.
@@ -448,6 +530,11 @@ class StochasticRocket(StochasticModel):
             The air brake to be added to the stochastic rocket.
         controller : _Controller
             Deterministic air brake controller.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         if not isinstance(air_brakes, (AirBrakes, StochasticAirBrakes)):
             raise StochasticTypeError(
@@ -455,7 +542,7 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(air_brakes, AirBrakes):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
-
+        self._validate_new_component(air_brakes)
         self.air_brakes.append(air_brakes)
         self.air_brake_controller = controller
 
@@ -747,8 +834,11 @@ class StochasticRocket(StochasticModel):
         lower_button_position_rnd = self._randomize_position(
             component_stochastic_rail_buttons.position
         )
+        if isinstance(lower_button_position_rnd, Vector):
+            lower_button_position_rnd = lower_button_position_rnd.z
         upper_button_position_rnd = (
-            rail_buttons.buttons_distance + lower_button_position_rnd
+            abs(rail_buttons.buttons_distance) * self.obj._csys
+            + lower_button_position_rnd
         )
         self.last_rnd_dict["rail_buttons"].append(stochastic_rail_buttons.last_rnd_dict)
         self.last_rnd_dict["rail_buttons"][-1]["lower_button_position"] = (
@@ -782,6 +872,24 @@ class StochasticRocket(StochasticModel):
         y_rnd = drawn_once(eccentricity + "_y", stochastic_y)
         return x_rnd, y_rnd
 
+    def _set_eccentricities(self, rocket):
+        """Sets the eccentricities of a sampled rocket. One that was not declared
+        keeps the input rocket's value, and nothing is drawn for it."""
+        for kind in ("cp_eccentricity", "thrust_eccentricity"):
+            if hasattr(self, f"{kind}_x"):
+                self._create_eccentricities(
+                    getattr(self, f"{kind}_x"), getattr(self, f"{kind}_y"), kind
+                )
+        for name in self._ECCENTRICITIES:
+            if name not in self.last_rnd_dict:
+                self.last_rnd_dict[name] = self._nominal(name)
+
+        values = [self.last_rnd_dict[name] for name in self._ECCENTRICITIES]
+        # CM first: it also sets the CP and thrust eccentricities, to -x and -y
+        rocket.add_cm_eccentricity(*values[4:])
+        rocket.add_cp_eccentricity(*values[:2])
+        rocket.add_thrust_eccentricity(*values[2:4])
+
     def create_object(self):
         """Creates and returns a Rocket object from the randomly generated input
         arguments.
@@ -813,22 +921,7 @@ class StochasticRocket(StochasticModel):
         rocket.power_off_drag_7d *= generated_dict["power_off_drag_factor"]
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
 
-        if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
-            cp_ecc_x, cp_ecc_y = self._create_eccentricities(
-                self.cp_eccentricity_x,
-                self.cp_eccentricity_y,
-                "cp_eccentricity",
-            )
-            rocket.add_cp_eccentricity(cp_ecc_x, cp_ecc_y)
-        if hasattr(self, "thrust_eccentricity_x") and hasattr(
-            self, "thrust_eccentricity_y"
-        ):
-            thrust_ecc_x, thrust_ecc_y = self._create_eccentricities(
-                self.thrust_eccentricity_x,
-                self.thrust_eccentricity_y,
-                "thrust_eccentricity",
-            )
-            rocket.add_thrust_eccentricity(thrust_ecc_x, thrust_ecc_y)
+        self._set_eccentricities(rocket)
 
         for component_motor in self.motors:
             motor, position_rnd = self._create_motor(component_motor)
@@ -859,6 +952,7 @@ class StochasticRocket(StochasticModel):
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
+                button_height=rail_buttons.button_height,
             )
 
         for parachute in self.parachutes:
