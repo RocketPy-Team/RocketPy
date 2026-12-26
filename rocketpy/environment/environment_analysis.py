@@ -1784,7 +1784,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         for date, val in self.converted_surface_data.items():
             for hour, sub_val in val.items():
                 history[hour][date] = sub_val["surface_temperature"]
-        return history
+        return dict(sorted(history.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_temperature_by_hour(self):
@@ -1880,7 +1880,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     sub_val["surface10m_wind_velocity_x"] ** 2
                     + sub_val["surface10m_wind_velocity_y"] ** 2
                 ) ** 0.5
-        return dictionary
+        return dict(sorted(dictionary.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_surface_10m_wind_speed_by_hour(self):
@@ -1976,7 +1976,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     sub_val["surface100m_wind_velocity_x"] ** 2
                     + sub_val["surface100m_wind_velocity_y"] ** 2
                 ) ** 0.5
-        return dictionary
+        return dict(sorted(dictionary.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_surface_100m_wind_speed_by_hour(self):
