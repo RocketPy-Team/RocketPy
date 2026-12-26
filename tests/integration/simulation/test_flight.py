@@ -177,6 +177,25 @@ def test_flight_leaves_rail_at_first_thrust_that_lifts_it(
     )
 
 
+def test_function_evaluations_do_not_decrease_when_lift_off_is_found(
+    calisto_motorless, cesaroni_m1670, example_plain_env
+):
+    """Restarting the solver to find the lift-off must keep the cumulative count
+    of function evaluations."""
+    calisto_motorless.add_motor(cesaroni_m1670, position=-1.373)
+
+    flight = Flight(
+        rocket=calisto_motorless,
+        environment=example_plain_env,
+        rail_length=5.2,
+        terminate_on_apogee=True,
+        rtol=1e-9,
+    )
+
+    on_rail = [t for t, *_ in flight.solution if t < flight.out_of_rail_time]
+    assert min(np.diff(flight.function_evaluations[: len(on_rail)])) >= 0
+
+
 @pytest.mark.parametrize(
     "flight_fixture", ["flight_calisto_robust", "flight_calisto_robust_solid_eom"]
 )

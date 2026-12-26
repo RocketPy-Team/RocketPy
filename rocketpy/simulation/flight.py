@@ -738,7 +738,9 @@ class Flight:
                         # Discard the step and stop where the thrust lifts the rocket
                         phase.time_nodes.add_node(t_lift, [], [], [])
                         phase.time_nodes.sort()
+                        nfev = phase.solver.nfev
                         phase.solver = self.__create_solver(phase, self.t, t_lift)
+                        phase.solver.nfev += nfev  # keep the count cumulative
                         continue
                     self.solution += [[phase.solver.t, *phase.solver.y]]
                     self.function_evaluations.append(phase.solver.nfev)
