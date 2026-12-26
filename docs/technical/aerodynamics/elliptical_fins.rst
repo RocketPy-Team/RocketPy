@@ -101,7 +101,7 @@ Transforming to the :math:`\xi` axis:
 Spanwise position of the Mean Aerodynamic Chord (:math:`Y_{ma}`)
 ----------------------------------------------------------------
 
-We can find the length of the *Mean Aerodynamic Chord* (:math:`Y_{ma}`)
+We can find the length of the *Mean Aerodynamic Chord* (:math:`c_{ma}`)
 using the known definition [Barrowman]_:
 
 .. math::
@@ -121,21 +121,30 @@ Solving the integral:
     
     c_{ma} = \frac{8 C_r}{3 \pi}
 
-Finally, the span wise position of the mean aerodynamic chord can be
-found by equating :math:`c_{ma}` with :math:`c(Y_{ma})` and solving for
-:math:`Y_{ma}`.
+The span wise position :math:`Y_{ma}` is used as the point where the lift of a
+canted fin acts. With the lift of each strip proportional to its chord, it is the
+centroid of the fin area:
 
 .. math::
     
-    c_{ma} = c(Y_{ma})
+    Y_{ma} = \frac{1}{A_{f}}\int_{0}^{s} y \, c(y) \,dy
 
 .. math::
     
-    \frac{8 C_r}{3 \pi} = Cr\sqrt{1 - \Bigl(\frac{Y_{ma}}{S}\Bigr)^2}
+    Y_{ma} = \frac{4}{\pi \, C_r \, S}\int_{0}^{s} y \, Cr\sqrt{1 - \Bigl(\frac{y}{S}\Bigr)^2} \,dy
+
+Solving the integral:
 
 .. math::
     
-    Y_{ma} = \frac{S}{3\pi}\sqrt{9\pi^2 - 64}
+    Y_{ma} = \frac{4 S}{3\pi}
+
+.. note::
+
+    On a trapezoidal fin, the local chord at :math:`Y_{ma}` equals :math:`c_{ma}`.
+    That does not hold in general for other shapes. On an elliptical fin the chord equals
+    :math:`c_{ma}` at :math:`0.529 \, S`, while the lift acts at
+    :math:`0.424 \, S`.
 
 Roll Geometrical Constant (:math:`R_{cte}`)
 -------------------------------------------

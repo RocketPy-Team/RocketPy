@@ -57,7 +57,8 @@ class EllipticalFin(Fin):
     EllipticalFin.gamma_c : float
         Fin mid-chord sweep angle.
     EllipticalFin.Yma : float
-        Span wise position of the mean aerodynamic chord.
+        Span wise position of the centroid of the fin area, used as the lever
+        arm of the fin lift.
     EllipticalFin.roll_geometrical_constant : float
         Geometrical constant used in roll calculations.
     EllipticalFin.tau : float
