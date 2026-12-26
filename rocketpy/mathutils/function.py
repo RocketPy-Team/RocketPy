@@ -347,6 +347,7 @@ class Function:  # pylint: disable=too-many-public-methods
 
         # Handle scalar (constant) source
         if isinstance(source, NUMERICAL_TYPES):
+            source = complex(source) if np.iscomplexobj(source) else float(source)
             self._source_type = SourceType.SCALAR
             self._scalar_value = source
             self.__dom_dim__ = 1
@@ -3145,7 +3146,7 @@ class Function:  # pylint: disable=too-many-public-methods
         [1] https://mdolab.engin.umich.edu/wiki/guide-complex-step-derivative-approximation
         """
         if order == 1:
-            return float(self.get_value_opt(x + dx * 1j).imag / dx)
+            return float(self.get_value_opt(x + dx * 1j).imag) / float(dx)
         else:  # pragma: no cover
             raise NotImplementedError(
                 "Only 1st order derivatives are supported yet. Set order=1."
