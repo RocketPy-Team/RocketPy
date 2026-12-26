@@ -774,6 +774,9 @@ class Flight:
                     if self._controllers:
                         phase.derivative(self.t, self.y_sol, post_processing=True)
 
+        if len(self.out_of_rail_state) == 1:
+            self.__raise_if_triggered_on_rail()
+
         self.t_final = self.t
         self.__transform_pressure_signals_lists_to_functions()
         if self._controllers:
@@ -911,6 +914,9 @@ class Flight:
             True if a parachute was triggered and the phase should break.
         """
         for parachute in node.parachutes:
+            if parachute not in self.parachutes:
+                continue  # Parachute already triggered, skip to next
+
             # Calculate and save pressure signal
             (
                 noisy_pressure,
@@ -929,11 +935,8 @@ class Flight:
             ):
                 continue  # Check next parachute
 
-            # Remove parachute from flight parachutes (if not already removed)
-            if parachute in self.parachutes:
-                self.parachutes.remove(parachute)
-            else:
-                continue  # Parachute already triggered, skip to next
+            # Remove parachute from flight parachutes
+            self.parachutes.remove(parachute)
 
             if self.__defer_trigger_on_rail(parachute, node.t):
                 continue
@@ -995,7 +998,8 @@ class Flight:
 
         Deploying there would swap the rail dynamics for free flight, so the
         rocket would sink into the ground or lose the parachute at rail exit.
-        The error is raised at rail exit, once that time is known.
+        The error is raised at rail exit, once that time is known, or at the end of
+        the simulation if the rocket never leaves the rail.
         """
         if len(self.out_of_rail_state) > 1:
             return False
@@ -1003,14 +1007,21 @@ class Flight:
         return True
 
     def __raise_if_triggered_on_rail(self):
-        """Raise if a parachute trigger fired before the rail exit."""
+        """Raise if a parachute trigger fired on the rail. Called at rail exit, or
+        at the end of a simulation in which the rocket never left the rail."""
         if not self._triggered_on_rail:
             return
         parachute, t = self._triggered_on_rail[0]
+        if len(self.out_of_rail_state) == 1:
+            reason = "but the rocket never leaves the rail."
+        else:
+            reason = (
+                f"before the rocket leaves the rail at "
+                f"{round(self.out_of_rail_time, 3):g} s."
+            )
         raise ValueError(
             f"Parachute '{parachute.name}' is set to deploy at {round(t, 3):g} s, "
-            f"before the rocket leaves the rail at "
-            f"{round(self.out_of_rail_time, 3):g} s."
+            f"{reason}"
         )
 
     def __check_simulation_events(self, phase, phase_index, node_index):
@@ -1415,6 +1426,9 @@ class Flight:
             True if a parachute was triggered and the simulation should break.
         """
         for parachute in overshootable_node.parachutes:
+            if parachute not in self.parachutes:
+                continue  # Parachute already triggered, skip to next
+
             is_ascending = overshootable_node.y_sol[5] >= 0
             trigger_falling_only = getattr(parachute, "_trigger_falling_only", False)
             trigger_needs_height = getattr(parachute, "_trigger_needs_height", True)
@@ -1451,11 +1465,8 @@ class Flight:
             ):
                 continue  # Check next parachute
 
-            # Remove parachute from flight parachutes (if not already removed)
-            if parachute in self.parachutes:
-                self.parachutes.remove(parachute)
-            else:
-                continue  # Parachute already triggered, skip to next
+            # Remove parachute from flight parachutes
+            self.parachutes.remove(parachute)
 
             if self.__defer_trigger_on_rail(parachute, overshootable_node.t):
                 continue

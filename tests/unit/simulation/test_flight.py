@@ -1159,7 +1159,7 @@ def _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, trigger):
     return rocket
 
 
-def _fly(rocket, env, **kwargs):
+def _fly(rocket, env, max_time=600, **kwargs):
     return Flight(
         rocket=rocket,
         environment=env,
@@ -1167,13 +1167,13 @@ def _fly(rocket, env, **kwargs):
         inclination=85,
         heading=0,
         terminate_on_apogee=False,
-        max_time=600,
+        max_time=max_time,
         **kwargs,
     )
 
 
 @pytest.mark.parametrize("time_overshoot", [True, False])
-@pytest.mark.parametrize("t_deploy", [0.05, 0.14, 0.2, 0.25, 0.3])
+@pytest.mark.parametrize("t_deploy", [i / 100 for i in range(1, 34)])
 def test_time_trigger_before_rail_exit_is_refused(
     calisto_motorless, cesaroni_m1670, example_plain_env, t_deploy, time_overshoot
 ):
@@ -1201,6 +1201,41 @@ def test_callable_trigger_on_the_rail_is_refused(
     )
     with pytest.raises(ValueError, match="before the rocket leaves the rail"):
         _fly(rocket, example_plain_env)
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+def test_trigger_on_the_rail_is_refused_if_rocket_never_leaves_it(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    """The parachute used to be dropped without an error when the thrust could
+    not lift the rocket off the rail."""
+    calisto_motorless.mass = 500
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, ("time", 0.5))
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Parachute 'early' is set to deploy at 0\.5 s, "
+            r"but the rocket never leaves the rail"
+        ),
+    ):
+        _fly(rocket, example_plain_env, max_time=30, time_overshoot=time_overshoot)
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+def test_trigger_on_the_rail_is_not_called_again(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    """A trigger that already fired is not evaluated at later samples."""
+    calls = []
+
+    def trigger(_pressure, _height, _state):
+        calls.append(True)
+        return True
+
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, trigger)
+    with pytest.raises(ValueError, match="before the rocket leaves the rail"):
+        _fly(rocket, example_plain_env, time_overshoot=time_overshoot)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("time_overshoot", [True, False])
