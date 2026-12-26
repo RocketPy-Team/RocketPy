@@ -546,6 +546,14 @@ def test_rail_button_height_survives_from_dict(calisto, button_height):
     assert rocket.rail_buttons[0].component.button_height == button_height
 
 
+def test_rail_button_name_survives_from_dict(calisto):
+    calisto.set_rail_buttons(0.2, -0.5, name="My buttons")
+
+    rocket = Rocket.from_dict(calisto.to_dict())
+
+    assert rocket.rail_buttons[0].component.name == "My buttons"
+
+
 def test_evaluate_total_mass(calisto_motorless):
     """Tests the evaluate_total_mass method of the Rocket class.
     Both with respect to return instances and expected behaviour.
