@@ -1,9 +1,10 @@
+import inspect
 from numbers import Real
 
 import numpy as np
 import pytest
 
-from rocketpy.exceptions import StochasticValueError
+from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.rocket.aero_surface import FreeFormFins
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
@@ -567,3 +568,165 @@ def test_rail_buttons_keep_their_position_when_none_is_given(calisto):
     assert logged["lower_button_position"] == pytest.approx(-0.5)
     assert logged["upper_button_position"] == pytest.approx(0.2)
     assert sampled.rail_buttons[0].position.z == pytest.approx(-0.5)
+
+
+ECCENTRICITY_AXES = pytest.mark.parametrize(
+    "add_them, axis, other",
+    [
+        ("add_cp_eccentricity", "x", "y"),
+        ("add_cp_eccentricity", "y", "x"),
+        ("add_thrust_eccentricity", "x", "y"),
+        ("add_thrust_eccentricity", "y", "x"),
+    ],
+)
+
+
+def _axis_name(add_them, axis):
+    """The attribute one axis of an ``add_*_eccentricity`` method configures."""
+    return f"{add_them.removeprefix('add_')}_{axis}"
+
+
+@ECCENTRICITY_AXES
+def test_none_takes_away_a_declared_eccentricity(calisto, add_them, axis, other):
+    """An explicit ``None`` removes one axis, and a reseed must not restore it."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+
+    getattr(stochastic, add_them)(**{axis: None})
+    before_reseed = next(stochastic.dict_generator())
+    stochastic._set_stochastic(7)
+    after_reseed = next(stochastic.dict_generator())
+
+    for generated in (before_reseed, after_reseed):
+        assert generated[_axis_name(add_them, axis)] == 0
+        assert generated[_axis_name(add_them, other)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_stays_cleared_when_left_out(
+    calisto, add_them, axis, other
+):
+    """Configuring the other axis afterwards must not bring the first one back."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    getattr(stochastic, add_them)(**{axis: None})
+
+    getattr(stochastic, add_them)(**{other: 0.002})
+    stochastic._set_stochastic(7)
+    generated = next(stochastic.dict_generator())
+
+    assert generated[_axis_name(add_them, axis)] == 0
+    assert generated[_axis_name(add_them, other)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_leaving_out_an_eccentricity_axis_changes_nothing(
+    calisto, add_them, axis, other
+):
+    """An omitted axis is not declared at first and keeps its value later on."""
+    axis_name = _axis_name(add_them, axis)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+
+    getattr(stochastic, add_them)(**{other: 0.002})
+    assert axis_name not in next(stochastic.dict_generator())
+
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    getattr(stochastic, add_them)(**{other: 0.005})
+    stochastic._set_stochastic(7)
+
+    assert axis_name in next(stochastic.dict_generator())
+    assert getattr(stochastic, axis_name)[1] == 0.001
+    assert getattr(stochastic, _axis_name(add_them, other))[1] == 0.005
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_can_be_configured_again(calisto, add_them, axis, other):
+    """Clearing is not final, and the next distribution is the one drawn."""
+    axis_name = _axis_name(add_them, axis)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+    getattr(stochastic, add_them)(**{axis: None})
+    stochastic._set_stochastic(7)
+    assert next(stochastic.dict_generator())[axis_name] == 0
+
+    getattr(stochastic, add_them)(**{axis: (0.5, 0.003)})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator())[axis_name] != 0
+    assert getattr(stochastic, axis_name)[:2] == (0.5, 0.003)
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_is_built_and_reported_as_a_constant(
+    calisto, add_them, axis, other
+):
+    """The rocket's own value is what remains once the distribution is gone."""
+    axis_name = _axis_name(add_them, axis)
+    setattr(calisto, axis_name, 0.25)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+
+    getattr(stochastic, add_them)(**{axis: None})
+    stochastic._set_stochastic(7)
+    rocket = stochastic.create_object()
+    constants, _, _ = stochastic.visualize_attributes().partition(
+        "Stochastic Attributes:"
+    )
+
+    assert getattr(rocket, axis_name) == 0.25
+    assert stochastic.last_rnd_dict[axis_name] == 0.25
+    assert axis_name in constants
+
+
+@ECCENTRICITY_AXES
+def test_a_refused_call_does_not_clear_an_eccentricity(calisto, add_them, axis, other):
+    """Both axes change or neither does, and that includes a removal."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001})
+
+    with pytest.raises(StochasticTypeError):
+        getattr(stochastic, add_them)(**{axis: None, other: object()})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator())[_axis_name(add_them, axis)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_keeps_its_constant_when_left_out(
+    calisto, add_them, axis, other
+):
+    """Leaving out a cleared axis must not read the rocket's value again."""
+    axis_name = _axis_name(add_them, axis)
+    setattr(calisto, axis_name, 0.25)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: None})
+
+    setattr(calisto, axis_name, 0.9)
+    getattr(stochastic, add_them)(**{other: 0.002})
+
+    assert getattr(stochastic, axis_name) == [0.25]
+
+
+@ECCENTRICITY_AXES
+def test_declaring_a_cleared_eccentricity_again_draws_the_same_samples(
+    calisto, add_them, axis, other
+):
+    """The same declarations and seed give the same samples after a removal."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+    stochastic._set_stochastic(7)
+    expected = next(stochastic.dict_generator())
+
+    getattr(stochastic, add_them)(**{axis: None})
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator()) == expected
+
+
+@pytest.mark.parametrize("add_them", ["add_cp_eccentricity", "add_thrust_eccentricity"])
+def test_an_omitted_eccentricity_is_readable_in_the_signature(add_them):
+    """The documentation shows the defaults through their ``repr``."""
+    signature = str(inspect.signature(getattr(StochasticRocket, add_them)))
+
+    assert signature == "(self, x=<omitted>, y=<omitted>)"

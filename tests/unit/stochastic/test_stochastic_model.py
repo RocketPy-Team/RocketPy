@@ -415,12 +415,10 @@ def test_an_axis_left_out_keeps_everything_it_had(calisto, add_them, kept):
 
 
 def test_leaving_an_axis_out_does_not_take_away_what_it_declared(calisto):
-    """``None`` reads the same whether it was written or the argument was
-    left out, so a call that mentions only x has to leave y where it was.
+    """A call that mentions only x has to leave y where it was.
 
-    Removing on the second reading would take away an axis nobody mentioned,
-    which is why removal needs an argument the caller cannot supply by
-    omission. That is #1171 rather than this change.
+    Only an explicit ``None`` removes an axis, since removing on omission would
+    take away one nobody mentioned.
     """
     stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
     stochastic.add_cp_eccentricity(x=0.001, y=0.002)
@@ -436,8 +434,8 @@ def test_leaving_an_axis_out_does_not_take_away_what_it_declared(calisto):
 def test_a_half_that_was_never_given_is_not_declared(calisto):
     """The control for the one above.
 
-    ``None`` also means an axis the caller never mentioned, and removing what
-    was never there has to stay a no-op rather than an error.
+    An axis the caller never mentioned has nothing to keep, so leaving it out
+    must not declare it.
     """
     stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
     stochastic.add_cp_eccentricity(x=0.001)
