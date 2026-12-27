@@ -6,6 +6,7 @@ simulations, and RASAero simulations.
 """
 
 import os
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -493,7 +494,7 @@ def test_add_data_with_flight_object(flight_calisto):
     # Standard variables should be registered when present
     assert "z" in source
     assert "vz" in source
-    assert "altitude" in source  # alias to z
+    assert "altitude" in source
     assert isinstance(source["z"], Function)
 
 
@@ -554,8 +555,89 @@ def test_add_data_with_flight_data_importer(flight_calisto, tmp_path):
     assert "Imported" in comparator.data_sources
     source = comparator.data_sources["Imported"]
 
-    # z should be registered, altitude alias should exist
+    # z should be registered, and altitude derived from it
     assert "z" in source
     assert isinstance(source["z"], Function)
-    assert "altitude" in source
-    assert source["altitude"] is source["z"]
+    # altitude is above ground level, while z is above sea level
+    elevation = flight_calisto.env.elevation
+    assert source["altitude"](time_data) == pytest.approx(z_data - elevation)
+
+
+def _source_from_flight(flight, _):
+    return flight
+
+
+def _source_from_importer(variables):
+    def build(flight, tmp_path):
+        csv_path = tmp_path / "log.csv"
+        columns = [flight.time] + [getattr(flight, v)(flight.time) for v in variables]
+        header = ",".join(("time", *variables))
+        np.savetxt(
+            csv_path, np.transpose(columns), delimiter=",", header=header, comments=""
+        )
+        return FlightDataImporter(
+            paths=str(csv_path), columns_map={v: v for v in ("time", *variables)}
+        )
+
+    return build
+
+
+def _source_from_dict(variables):
+    def build(flight, _):
+        return {v: (flight.time, getattr(flight, v)(flight.time)) for v in variables}
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "build_source, compared",
+    [
+        (_source_from_flight, ("altitude", "z")),
+        (_source_from_importer(["z"]), ("altitude", "z")),
+        (_source_from_importer(["altitude"]), ("altitude",)),
+        (_source_from_importer(["altitude", "z"]), ("altitude", "z")),
+        (_source_from_dict(["altitude"]), ("altitude",)),
+        (_source_from_dict(["z"]), ("z",)),
+        (_source_from_dict(["altitude", "z"]), ("altitude", "z")),
+    ],
+    ids=[
+        "flight",
+        "importer_z",
+        "importer_altitude",
+        "importer_both",
+        "dict_altitude",
+        "dict_z",
+        "dict_both",
+    ],
+)
+def test_same_flight_above_sea_level_has_no_altitude_error(
+    flight_calisto_robust, tmp_path, build_source, compared
+):
+    """Test that a flight matches its own data when launched above sea level."""
+    flight = flight_calisto_robust  # launched 1400 m above sea level
+    comparator = FlightComparator(flight)
+
+    comparator.add_data("Same flight", build_source(flight, tmp_path))
+
+    source = comparator.data_sources["Same flight"]
+    t_grid = np.linspace(0, flight.t_final, 200)
+    for variable in compared:
+        expected = getattr(flight, variable)(t_grid)
+        assert source[variable](t_grid) == pytest.approx(expected, abs=5)
+
+    apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
+    assert apogee["RocketPy"] == pytest.approx(flight.apogee)
+    assert apogee["Same flight"]["value"] == pytest.approx(flight.apogee, abs=5)
+
+
+def test_compare_key_events_flight_like_object_without_env():
+    """Test that a Flight-like reference with no environment is still accepted."""
+    flight = SimpleNamespace(
+        t_final=2, apogee=100, apogee_time=1, max_speed=50, impact_velocity=-40
+    )
+    comparator = FlightComparator(flight)
+    comparator.add_data("Log", {"altitude": ([0, 1, 2], [0, 100, 0])})
+
+    apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
+
+    assert apogee["Log"]["value"] == pytest.approx(100, abs=1)

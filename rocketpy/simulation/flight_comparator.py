@@ -85,6 +85,11 @@ class FlightComparator:
         self.flight = flight
         self.data_sources = {}  # The format is {'Source Name': {'variable': Function}}
 
+    @property
+    def _elevation(self):
+        """Launch site elevation, or zero for a Flight-like object without env."""
+        return getattr(getattr(self.flight, "env", None), "elevation", 0)
+
     def add_data(self, label, data_dict):  # pylint: disable=too-many-statements
         """
         Add an external dataset to the comparator.
@@ -106,8 +111,13 @@ class FlightComparator:
             will be registered automatically when available.
 
             If a FlightDataImporter object is provided, all flight attributes will be
-            registered automatically. In both cases, 'altitude' will be aliased to 'z'
-            if present.
+            registered automatically. If it has 'z' but not 'altitude', the latter is
+            calculated with the elevation of the reference flight.
+
+        Notes
+        -----
+        As in the Flight class, 'z' is the height above sea level and 'altitude'
+        is the height above ground level, both in meters.
         """
 
         if isinstance(data_dict, dict) and not data_dict:
@@ -144,6 +154,7 @@ class FlightComparator:
             external_flight = data_dict
             candidate_vars = [
                 "z",
+                "altitude",
                 "vz",
                 "x",
                 "y",
@@ -161,10 +172,6 @@ class FlightComparator:
                     if isinstance(value, Function):
                         processed_data[var] = value
 
-            # Provide 'altitude' alias for convenience if 'z' exists
-            if "z" in processed_data and "altitude" not in processed_data:
-                processed_data["altitude"] = processed_data["z"]
-
             if not processed_data:
                 warnings.warn(
                     f"No comparable variables found when using Flight "
@@ -176,6 +183,7 @@ class FlightComparator:
             importer = data_dict
             candidate_vars = [
                 "z",
+                "altitude",
                 "vz",
                 "x",
                 "y",
@@ -193,9 +201,9 @@ class FlightComparator:
                     if isinstance(value, Function):
                         processed_data[var] = value
 
-            # Provide 'altitude' alias for convenience if 'z' exists
+            # z is above sea level, while altitude is above ground level
             if "z" in processed_data and "altitude" not in processed_data:
-                processed_data["altitude"] = processed_data["z"]
+                processed_data["altitude"] = processed_data["z"] - self._elevation
 
             if not processed_data:
                 warnings.warn(
@@ -539,7 +547,8 @@ class FlightComparator:
 
     def compare_key_events(self):  # pylint: disable=too-many-statements
         """
-        Compare critical flight events across all data sources.
+        Compare critical flight events across all data sources. The apogee
+        altitude is above sea level.
 
         Returns
         -------
@@ -555,8 +564,13 @@ class FlightComparator:
         altitude_cache = {}
         for label, dataset in self.data_sources.items():
             if "altitude" in dataset or "z" in dataset:
-                alt_func = dataset.get("altitude", dataset.get("z"))
-                altitude_cache[label] = alt_func(t_grid)
+                # Flight.apogee is above sea level, like z
+                if "z" in dataset:
+                    altitude_cache[label] = dataset["z"](t_grid)
+                else:
+                    altitude_cache[label] = (
+                        dataset["altitude"](t_grid) + self._elevation
+                    )
         # 1. Compare Apogee Altitude
         rocketpy_apogee = self.flight.apogee
         apogee_results = {"RocketPy": rocketpy_apogee}
