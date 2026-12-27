@@ -1,5 +1,6 @@
 import copy
 import warnings
+from fractions import Fraction
 from itertools import product
 from unittest.mock import patch
 
@@ -1556,8 +1557,6 @@ def test_rocket_rejects_non_finite_inputs(kwargs):
 
 def test_rocket_accepts_numpy_real_drag_zero_d_inertia_and_fraction():
     """Rocket accepts NumPy real drag scalars, 0-d array inertia, and Fraction radius."""
-    from fractions import Fraction
-
     rocket = Rocket(
         radius=Fraction(127, 2000),
         mass=14.426,
