@@ -837,3 +837,27 @@ def test_adding_the_same_motor_wrapper_twice_replaces_the_motor(calisto):
 
     (stored,) = stochastic.motors
     assert stored.component is wrapper
+
+
+@pytest.mark.parametrize("position", [(-1.25, 0.001), [-1.25]])
+def test_a_nominal_motor_position_does_not_need_a_motor_on_the_rocket(
+    calisto_motorless, cesaroni_m1670, position
+):
+    """The input rocket's motor is only read when the nominal position is missing."""
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+
+    stochastic.add_motor(cesaroni_m1670, position=position)
+
+    (stored,) = stochastic.motors
+    assert stored.position[0] == -1.25
+
+
+@pytest.mark.parametrize("position", [None, 0.001])
+def test_a_missing_nominal_motor_position_needs_a_motor_on_the_rocket(
+    calisto_motorless, cesaroni_m1670, position
+):
+    """Without a nominal position there is no motor to take it from."""
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+
+    with pytest.raises(StochasticValueError):
+        stochastic.add_motor(cesaroni_m1670, position=position)

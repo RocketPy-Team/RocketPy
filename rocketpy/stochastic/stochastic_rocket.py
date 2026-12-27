@@ -747,10 +747,10 @@ class StochasticRocket(StochasticModel):
         )
         # special case for motor stochastic model
         if isinstance(validated_object, (StochasticMotorModel)):
-            if isinstance(self.obj.motor, EmptyMotor):
-                raise StochasticValueError(error_msg)
 
             def get_motor_position(self_object, _):
+                if isinstance(self_object.motor, EmptyMotor):
+                    raise StochasticValueError(error_msg)
                 return self_object.motor_position
 
             return get_motor_position
