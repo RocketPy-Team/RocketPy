@@ -86,7 +86,10 @@ passed in a few different ways:
 4. **As a list of values**: \
     The values will be randomly chosen from this list and \
     used as the parameter value during the simulation. You cannot assign standard \
-    deviations when using lists, nor can you assign different distribution types.
+    deviations when using lists, nor can you assign different distribution types. \
+    The exceptions are ``grain_number``, the nose cone ``kind`` and the number of \
+    fins ``n``: they are design choices, so only a single-item list is accepted, \
+    e.g. ``n=[4]``.
 
 5. **A CustomSampler object**: \
     An object from a class that inherits from ``CustomSampler``. This object \
@@ -379,6 +382,29 @@ still describe the same rocket, flight and environment.
 Logs from v1.13 have no study seed. Appending preserves their rows and emits a
 warning: the old random stream cannot be recovered. New rows record the reported
 seed. Indices start at zero, so a one-based v1.13 serial log gains index 0. Checkpoint fields (``index`` and ``seed``) are excluded from ``results``, summary statistics and plots.
+
+Checking convergence
+--------------------
+
+To see whether a study has run enough simulations, plot how a statistic of one
+result evolves as simulations accumulate. The shaded band is the bootstrap
+confidence interval of the statistic over the first ``n`` results. For a
+``MonteCarlo`` object named ``test_dispersion``:
+
+.. code-block:: python
+
+    import numpy as np
+
+    test_dispersion.plots.convergence(
+        attribute="apogee",
+        statistic=np.mean,
+        confidence_level=0.95,
+        n_points=20,
+    )
+
+A flat line with a narrow band means more simulations would barely change the
+result. This works on any finished study, including one loaded with
+``import_outputs``.
 
 Conclusion
 ----------

@@ -104,6 +104,11 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="negative_int_list",
         ),
         pytest.param(
+            lambda: _model_with_mass()._validate_positive_int_list("m", [0]),
+            StochasticValueError,
+            id="zero_int_list",
+        ),
+        pytest.param(
             lambda: _model_with_mass()._validate_positive_int_list("m", "abc"),
             StochasticTypeError,
             id="int_list_not_a_list",

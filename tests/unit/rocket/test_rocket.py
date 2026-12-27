@@ -6,7 +6,18 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, GenericSurface, NoseCone, Rocket, SolidMotor
+from rocketpy import (
+    CylindricalTank,
+    Fluid,
+    Function,
+    GenericSurface,
+    LiquidMotor,
+    MassBasedTank,
+    MassFlowRateBasedTank,
+    NoseCone,
+    Rocket,
+    SolidMotor,
+)
 from rocketpy.exceptions import (
     InvalidInertiaError,
     InvalidParameterError,
@@ -536,6 +547,24 @@ def test_set_rail_button(calisto):
     ].position.z == pytest.approx(0.2, 1e-12)
 
 
+@pytest.mark.parametrize("button_height", [None, 0.02])
+def test_rail_button_height_survives_from_dict(calisto, button_height):
+    """The height used to be dropped when a rocket was rebuilt from its dict."""
+    calisto.set_rail_buttons(0.2, -0.5, button_height=button_height)
+
+    rocket = Rocket.from_dict(calisto.to_dict())
+
+    assert rocket.rail_buttons[0].component.button_height == button_height
+
+
+def test_rail_button_name_survives_from_dict(calisto):
+    calisto.set_rail_buttons(0.2, -0.5, name="My buttons")
+
+    rocket = Rocket.from_dict(calisto.to_dict())
+
+    assert rocket.rail_buttons[0].component.name == "My buttons"
+
+
 def test_evaluate_total_mass(calisto_motorless):
     """Tests the evaluate_total_mass method of the Rocket class.
     Both with respect to return instances and expected behaviour.
@@ -632,12 +661,14 @@ def test_com_to_cdm_function_linear_samples(request, rocket_fixture):
     rocket = request.getfixturevalue(rocket_fixture)
     offset = rocket.com_to_cdm_function
 
-    assert offset.source.shape == (1000, 2)
     assert offset.get_interpolation_method() == "linear"
     assert offset.get_extrapolation_method() == "constant"
     assert np.isfinite(offset.source).all()
     for time in rocket.motor.burn_time:
+        # Ignition and burnout are points of the table, not times between two
+        assert time in offset.x_array
         assert np.isfinite(offset.differentiate_complex_step(time))
+        # Exactly zero, since the table has straight lines between its points
         assert offset.differentiate(time, order=2) == 0
 
 
@@ -648,12 +679,40 @@ def test_com_to_cdm_function_covers_tank_flux(calisto_hybrid_modded, oxidizer_ta
     end = oxidizer_tank.flux_time[-1]
     times = np.linspace(rocket.motor.burn_out_time, end, 20)
 
-    assert offset.x_array[-1] == end
-    np.testing.assert_allclose(
-        offset(times),
+    assert offset.x_array[-1] == pytest.approx(end)
+    assert offset(times) == pytest.approx(
         rocket.center_of_dry_mass_position - rocket.center_of_mass(times),
-        rtol=0,
-        atol=1e-3,
+        abs=1e-3,
+    )
+
+
+def test_com_to_cdm_function_long_tank_flow(calisto_motorless, hybrid_motor):
+    """Keep the offset accurate during the burn when a tank flows for much
+    longer than the burn."""
+    slow_tank = MassFlowRateBasedTank(
+        name="slow tank",
+        geometry=CylindricalTank(0.1, 1),
+        flux_time=(0, 600),
+        liquid=Fluid("liquid", 1000),
+        gas=Fluid("gas", 1),
+        initial_liquid_mass=3,
+        initial_gas_mass=0.01,
+        liquid_mass_flow_rate_in=0,
+        liquid_mass_flow_rate_out=0.004,
+        gas_mass_flow_rate_in=0,
+        gas_mass_flow_rate_out=0,
+    )
+    hybrid_motor.add_tank(slow_tank, position=0.3)
+    rocket = calisto_motorless
+    rocket.add_motor(hybrid_motor, position=-1.373)
+    offset = rocket.com_to_cdm_function
+    times = np.linspace(*rocket.motor.burn_time, 500)
+
+    for time in (*rocket.motor.burn_time, *slow_tank.flux_time):
+        assert time in offset.x_array
+    assert offset(times) == pytest.approx(
+        rocket.center_of_dry_mass_position - rocket.center_of_mass(times),
+        abs=5e-4,
     )
 
 
@@ -666,7 +725,73 @@ def test_com_to_cdm_function_covers_sampled_mass(calisto_motorless):
 
     offset = rocket.evaluate_com_to_cdm_function()
 
-    np.testing.assert_array_equal(offset.x_array[[0, -1]], [-1, 2])
+    assert offset.x_array[[0, -1]] == pytest.approx([-1, 2])
+
+
+def test_com_to_cdm_function_covers_sampled_propellant_position(calisto):
+    """Include the times of a tabulated propellant position in the table."""
+    times = [-1, 1.2345, calisto.motor.burn_out_time + 1]
+    calisto.center_of_propellant_position = Function(
+        np.column_stack([times, [-0.8, -0.7, -0.9]]), interpolation="linear"
+    )
+
+    offset = calisto.evaluate_com_to_cdm_function()
+
+    assert np.isin(times, offset.x_array).all()
+    assert offset.x_array[[0, -1]] == pytest.approx([times[0], times[-1]])
+
+
+def test_com_to_cdm_function_includes_thrust_curve_times(calisto):
+    """Store the thrust curve times, which the mass table of the motor lacks."""
+    thrust_times = calisto.motor.thrust.x_array
+
+    assert not np.isin(thrust_times, calisto.motor.propellant_mass.x_array).all()
+    assert np.isin(thrust_times, calisto.com_to_cdm_function.x_array).all()
+
+
+def _add_liquid_motor(rocket, burn_time, liquid_masses, flux_time=(0, 10)):
+    """Add a liquid motor with one ``discretize=None`` tank per mass table."""
+    motor = LiquidMotor(
+        thrust_source=[[0, 1000], [burn_time, 1000]],
+        burn_time=burn_time,
+        dry_mass=2,
+        dry_inertia=(1, 1, 0.1),
+        nozzle_radius=0.05,
+        center_of_dry_mass_position=0.5,
+    )
+    for index, liquid_mass in enumerate(liquid_masses):
+        tank = MassBasedTank(
+            name=f"tank {index}",
+            geometry=CylindricalTank(0.1, 1.2),
+            flux_time=flux_time,
+            liquid=Fluid("liquid", 1000),
+            gas=Fluid("gas", 1),
+            liquid_mass=liquid_mass,
+            gas_mass=[[time, 0.001] for time, _ in liquid_mass],
+            discretize=None,
+        )
+        motor.add_tank(tank, position=1 + 1.5 * index)
+    rocket.add_motor(motor, position=-1.3)
+
+
+def test_com_to_cdm_function_sparse_tanks(calisto_motorless):
+    """Keep the offset accurate between the few points of sparse mass tables."""
+    rocket = calisto_motorless
+    _add_liquid_motor(rocket, 10, [[[0, 20], [10, 1]], [[0, 20], [4, 10], [10, 1]]])
+    times = np.linspace(0, 10, 777)
+
+    assert rocket.com_to_cdm_function(times) == pytest.approx(
+        rocket.center_of_dry_mass_position - rocket.center_of_mass(times),
+        abs=5e-4,
+    )
+
+
+def test_com_to_cdm_function_flux_time_beyond_mass_table(calisto_motorless):
+    """Cover the whole tank flow when the mass table and the burn are shorter."""
+    rocket = calisto_motorless
+    _add_liquid_motor(rocket, 8, [[[1, 20], [9, 1]]], flux_time=(-1, 10))
+
+    assert rocket.com_to_cdm_function.x_array[[0, -1]] == pytest.approx([-1, 10])
 
 
 def test_get_inertia_tensor_at_time(calisto):
@@ -1232,6 +1357,90 @@ def test_power_drag_exposed_as_function_objects_and_inputs_preserved():
     # Raw user input is preserved for serialization / round-tripping.
     assert rocket._power_off_drag_input == off_input
     assert rocket._power_on_drag_input == on_input
+
+
+def _drag_test_rocket(**kwargs):
+    """Minimal motorless rocket with constant 0.5 drag for the #1240 tests."""
+    params = {
+        "radius": 0.0635,
+        "mass": 14.426,
+        "inertia": (6.321, 6.321, 0.034),
+        "power_off_drag": 0.5,
+        "power_on_drag": 0.5,
+        "center_of_mass_without_motor": 0,
+    }
+    params.update(kwargs)
+    return Rocket(**params)
+
+
+DRAG_QUERY = (0, 0, 0.3, 1e6, 0, 0, 0)
+
+
+def test_post_construction_drag_assignment_rebuilds_7d_function():
+    """Regression for #1240: drag assigned after construction must update ``*_7d``."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag = Function(lambda mach: 0.9)
+    rocket.power_on_drag = Function(lambda mach: 0.9)
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(0.9)
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.9)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.9)
+
+    reference = _drag_test_rocket(
+        power_off_drag=Function(lambda mach: 0.9),
+        power_on_drag=Function(lambda mach: 0.9),
+    )
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(
+        reference.power_off_drag_7d(*DRAG_QUERY)
+    )
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(
+        reference.power_on_drag_7d(*DRAG_QUERY)
+    )
+
+
+def test_drag_in_place_scaling_does_not_recurse():
+    """Scaling the current curve (``power_off_drag *= k``) must not recurse."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag *= 2
+    rocket.power_on_drag *= 2
+
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(1.0)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(1.0)
+    assert rocket.power_off_drag(0.3) == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "drag_input, expected",
+    [(0.4, 0.4), ([[0.0, 0.2], [1.0, 0.2]], 0.2)],
+    ids=["float", "list"],
+)
+def test_drag_assignment_accepts_any_drag_input(drag_input, expected):
+    """Float and list inputs assigned after construction rebuild Flight drag."""
+    rocket = _drag_test_rocket()
+    rocket.power_off_drag = drag_input
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(expected)
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(expected)
+
+
+def test_drag_by_mach_is_read_only():
+    """``*_by_mach`` are read-only; the drag is set through ``power_*_drag``."""
+    rocket = _drag_test_rocket()
+    with pytest.raises(AttributeError):
+        rocket.power_off_drag_by_mach = 0.7
+    with pytest.raises(AttributeError):
+        rocket.power_on_drag_by_mach = 0.7
+
+    assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.5)
+    assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.5)
+
+
+def test_drag_7d_rebinding_refreshes_mach_alias():
+    """Rebinding ``*_7d``, as StochasticRocket.create_object does, refreshes the alias."""
+    rocket = _drag_test_rocket(power_off_drag=0.7)
+    rocket.power_off_drag_7d *= 2
+
+    assert rocket.power_off_drag(0.3) == pytest.approx(1.4)
 
 
 def test_evaluate_reduced_mass_without_motor(calisto_motorless):

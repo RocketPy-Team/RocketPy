@@ -17,7 +17,7 @@ from ._encoders import RocketPyDecoder, RocketPyEncoder
 from .environment.environment import Environment
 from .mathutils.function import Function
 from .plots.plot_helpers import show_or_save_plot
-from .rocket.aero_surface import TrapezoidalFins
+from .rocket.aero_surface import TrapezoidalFin, TrapezoidalFins
 
 if TYPE_CHECKING:  # pragma: no cover
     from .simulation.flight import Flight
@@ -302,6 +302,7 @@ def fin_flutter_analysis(
     see_graphs=True,
     *,
     filename=None,
+    fins=None,
 ):
     """Calculate and plot the Fin Flutter velocity using the pressure profile
     provided by the selected atmospheric model. It uses the flutter boundary
@@ -312,8 +313,15 @@ def fin_flutter_analysis(
     method, so it is not conservative.
     These results are only estimates of a real problem and may not be useful for
     fins made from non-isotropic materials.
-    Currently, this function works if only a single set of fins is added,
-    otherwise it will use the last set of fins added to the rocket.
+    Both fin sets (``TrapezoidalFins``) and individual fins
+    (``TrapezoidalFin``) are considered. Currently, this function analyzes a
+    single fin geometry: if fins with different geometries are added, the
+    critical one (the geometry with the lowest flutter Mach number) is used
+    and a warning naming it is issued. That choice assumes that all fins share
+    the given ``fin_thickness`` and ``shear_modulus``. For fins of different
+    thicknesses or materials, such as thin canards and thicker main fins,
+    analyze each fin set on its own with ``fins`` and its own thickness and
+    shear modulus.
 
     Parameters
     ----------
@@ -332,6 +340,10 @@ def fin_flutter_analysis(
         plot will be shown instead of saved. Supported file endings are: eps,
         jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg, svgz, tif, tiff and webp
         (these are the formats supported by matplotlib).
+    fins : TrapezoidalFins | TrapezoidalFin | list, optional
+        The fin set(s) or individual fin(s) to analyze, which must be made of
+        the given thickness and material. By default None, in which case all
+        trapezoidal fins of the rocket are considered.
 
     Return
     ------
@@ -343,26 +355,37 @@ def fin_flutter_analysis(
         the flutter Mach Number divided by the freestream Mach Number. The times
         at which the freestream Mach Number is zero are left out.
     """
-    found_fin = False
-    surface_area = None
-    aspect_ratio = None
-    lambda_ = None
+    # Collect the distinct geometries of every trapezoidal fin set and
+    # individual fin
+    fin_surfaces = _flutter_fin_surfaces(flight, fins)
+    fin_geometries = []
+    for aero_surface in fin_surfaces:
+        geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
+        if not any(np.allclose(geometry, other) for other in fin_geometries):
+            fin_geometries.append(geometry)
 
-    # First, we need identify if there is at least one fin set in the rocket
-    for aero_surface in flight.rocket.fins:
-        if isinstance(aero_surface, TrapezoidalFins):
-            root_chord = aero_surface.root_chord
-            surface_area = (aero_surface.tip_chord + root_chord) * aero_surface.span / 2
-            aspect_ratio = aero_surface.span * aero_surface.span / surface_area
-            lambda_ = aero_surface.tip_chord / root_chord
-            if not found_fin:
-                found_fin = True
-            else:
-                warnings.warn("More than one fin set found. The last one will be used.")
-    if not found_fin:  # pragma: no cover
+    if not fin_geometries:  # pragma: no cover
         raise AttributeError(
-            "There is no TrapezoidalFins in the rocket, can't run Flutter Analysis."
+            "There is no TrapezoidalFins or TrapezoidalFin in the rocket, can't "
+            "run Flutter Analysis."
         )
+    # Pressure and Mach number do not depend on the fin, so the geometry with
+    # the lowest flutter Mach number is the critical one for the whole flight
+    root_chord, tip_chord, span = min(fin_geometries, key=_flutter_geometry_factor)
+    if len(fin_geometries) > 1:
+        warnings.warn(
+            "More than one fin geometry found. Only the critical one (root chord "
+            f"{root_chord} m, tip chord {tip_chord} m, span {span} m), which has "
+            "the lowest flutter Mach number for the given fin thickness and shear "
+            "modulus, is used in the flutter analysis. If the fins differ in "
+            "thickness or material, analyze each of them with the 'fins' "
+            "argument.",
+            stacklevel=2,
+        )
+
+    surface_area = (tip_chord + root_chord) * span / 2
+    aspect_ratio = span * span / surface_area
+    lambda_ = tip_chord / root_chord
 
     # Calculate variables
     flutter_mach = _flutter_mach_number(
@@ -390,6 +413,34 @@ def fin_flutter_analysis(
     # silently discarded (they were previously only returned when
     # ``see_graphs=False`` and otherwise only logged at INFO level).
     return flutter_mach, safety_factor
+
+
+def _flutter_fin_surfaces(flight, fins):
+    """Returns the fin sets and fins to analyze in ``fin_flutter_analysis``:
+    the given ``fins``, or all trapezoidal fins of the rocket if None."""
+    if fins is None:
+        return flight.rocket.aerodynamic_surfaces.get_by_type(
+            (TrapezoidalFins, TrapezoidalFin)
+        )
+    fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
+    if not fin_surfaces:
+        raise ValueError("fins must contain at least one fin set or fin.")
+    for fin in fin_surfaces:
+        if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
+            raise TypeError(
+                "fins must be TrapezoidalFins or TrapezoidalFin objects, "
+                f"got {type(fin).__name__}."
+            )
+    return fin_surfaces
+
+
+def _flutter_geometry_factor(geometry):
+    """Returns the part of the squared flutter Mach number that depends on the
+    fin geometry, for a fixed fin thickness. Lower values flutter first."""
+    root_chord, tip_chord, span = geometry
+    aspect_ratio = span * span / ((tip_chord + root_chord) * span / 2)
+    lambda_ = tip_chord / root_chord
+    return (aspect_ratio + 2) / (root_chord**3 * aspect_ratio**3 * (lambda_ + 1))
 
 
 def _flutter_mach_number(
@@ -568,13 +619,107 @@ def _flutter_prints(
     )
 
 
+def _set_mass_without_motor(rocket, mass):
+    """Set the mass of a rocket without motor and update all dependent values."""
+    rocket.mass = float(mass)
+    rocket.evaluate_dry_mass()
+    rocket.evaluate_structural_mass_ratio()
+    rocket.evaluate_total_mass()
+    rocket.evaluate_center_of_dry_mass()
+    rocket.evaluate_nozzle_to_cdm()
+    rocket.evaluate_center_of_mass()
+    rocket.evaluate_dry_inertias()
+    rocket.evaluate_inertias()
+    rocket.evaluate_reduced_mass()
+    rocket.evaluate_thrust_to_weight()
+    rocket.evaluate_center_of_pressure()
+    old_cp_to_cdm = dict(rocket.surfaces_cp_to_cdm)
+    rocket.evaluate_surfaces_cp_to_cdm()
+    # Re-evaluating applies cm_eccentricity again, so keep x and y as built
+    for surface, old in old_cp_to_cdm.items():
+        new = rocket.surfaces_cp_to_cdm[surface]
+        rocket.surfaces_cp_to_cdm[surface] = type(new)([old.x, old.y, new.z])
+    rocket.evaluate_stability_margin()
+    rocket.evaluate_static_margin()
+    rocket.evaluate_com_to_cdm_function()
+    rocket.evaluate_nozzle_gyration_tensor()
+
+
+def _simulate_by_mass(flight, masses, output, from_rail=False):
+    """Repeat a flight up to apogee with other masses of its rocket.
+
+    Parameters
+    ----------
+    flight : rocketpy.Flight
+        Flight to repeat, with its launch conditions and solver settings. Its
+        rocket gets its mass back afterwards.
+    masses : iterable
+        Masses of the rocket without motor, in kilograms (kg).
+    output : callable
+        Function that receives each simulated Flight and returns a number.
+    from_rail : bool, optional
+        Whether each simulation starts on the launch rail, also when the flight
+        has an ``initial_solution``. Default is False.
+
+    Returns
+    -------
+    numpy.ndarray
+        The output of each simulation, in the order of the masses.
+    """
+    # Imported lazily to avoid a circular import (Flight imports utilities).
+    from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
+
+    settings = {
+        name: getattr(flight, name)
+        for name in (
+            "rail_length",
+            "inclination",
+            "heading",
+            "max_time_step",
+            "min_time_step",
+            "rtol",
+            "atol",
+            "time_overshoot",
+            "equations_of_motion",
+            "ode_solver",
+            "simulation_mode",
+        )
+        # A flight loaded from a file lacks the last three: use the defaults.
+        if hasattr(flight, name)
+    }
+    # Another mass may reach apogee after a max_time that suits this flight, so
+    # never go below the default of Flight.
+    settings["max_time"] = max(flight.max_time, 600)
+    if not from_rail and getattr(flight, "_initial_solution_given", False):
+        settings["initial_solution"] = flight.initial_solution
+
+    # Simulate the flight's own rocket, not a copy: controllers and triggers may
+    # hold references to its parts.
+    rocket = flight.rocket
+    original_mass = rocket.mass
+    results = []
+    try:
+        for mass in masses:
+            _set_mass_without_motor(rocket, mass)
+            test_flight = Flight(
+                rocket=rocket,
+                environment=flight.env,
+                terminate_on_apogee=True,
+                **settings,
+            )
+            results.append(output(test_flight))
+    finally:
+        _set_mass_without_motor(rocket, original_mass)
+    return np.array(results)
+
+
 def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     """Returns a Function object that estimates the apogee of a rocket given
     its mass (no motor). The function will use the rocket's mass as the
     independent variable and the estimated apogee as the dependent variable.
-    The function will use the rocket's environment and inclination to estimate
-    the apogee. This is useful when you want to adjust the rocket's mass to
-    reach a specific apogee.
+    Each simulation repeats the given flight, with its environment, launch
+    conditions and solver settings, until apogee. This is useful when you want
+    to adjust the rocket's mass to reach a specific apogee.
 
     Parameters
     ----------
@@ -603,33 +748,8 @@ def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
         Function object containing the estimated apogee as a function of the
         rocket's mass (without motor nor propellant).
     """
-    # Imported lazily to avoid a circular import (Flight imports utilities).
-    from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
-
-    rocket = flight.rocket
-
-    def apogee(mass):
-        # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
-        # Then we can run the flight simulation
-        test_flight = Flight(
-            rocket=rocket,
-            environment=flight.env,
-            rail_length=flight.rail_length,
-            inclination=flight.inclination,
-            heading=flight.heading,
-            terminate_on_apogee=True,
-        )
-        return test_flight.apogee - flight.env.elevation
-
     x = np.linspace(min_mass, max_mass, points)
-    y = np.array([apogee(m) for m in x])
+    y = _simulate_by_mass(flight, x, lambda f: f.apogee - f.env.elevation)
     source = np.array(list(zip(x, y)), dtype=np.float64)
 
     retfunc = Function(
@@ -644,9 +764,11 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     """Returns a Function object that estimates the liftoff speed of a rocket
     given its mass (without motor). The function will use the rocket's mass as
     the independent variable and the estimated liftoff speed as the dependent
-    variable. The function will use the rocket's environment and inclination
-    to estimate the liftoff speed. This is useful when you want to adjust the
-    rocket's mass to reach a specific liftoff speed.
+    variable. Each simulation repeats the given flight, with its environment,
+    launch conditions and solver settings, until apogee. Each simulation starts
+    on the launch rail, also when the flight has an ``initial_solution``. This is
+    useful when you want to adjust the rocket's mass to reach a specific liftoff
+    speed.
 
     Parameters
     ----------
@@ -676,33 +798,8 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
         Function object containing the estimated liftoff speed as a function of
         the rocket's mass (without motor nor propellant).
     """
-    # Imported lazily to avoid a circular import (Flight imports utilities).
-    from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
-
-    rocket = flight.rocket
-
-    def liftoff_speed(mass):
-        # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
-        # Then we can run the flight simulation
-        test_flight = Flight(
-            rocket=rocket,
-            environment=flight.env,
-            rail_length=flight.rail_length,
-            inclination=flight.inclination,
-            heading=flight.heading,
-            terminate_on_apogee=True,
-        )
-        return test_flight.out_of_rail_velocity
-
     x = np.linspace(min_mass, max_mass, points)
-    y = np.array([liftoff_speed(m) for m in x])
+    y = _simulate_by_mass(flight, x, lambda f: f.out_of_rail_velocity, from_rail=True)
     source = np.array(list(zip(x, y)), dtype=np.float64)
 
     retfunc = Function(

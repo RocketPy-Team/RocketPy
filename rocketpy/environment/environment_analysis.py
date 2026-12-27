@@ -315,6 +315,13 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
 
         return index
 
+    def __longitude_near(self, file_longitude):
+        """Launch site longitude in the convention of the weather file, given
+        one of the file longitudes next to it. Example: -10 becomes 350 if the
+        file ranges from 0 to 360."""
+        turns = round((file_longitude - self.longitude) / 360)
+        return self.longitude + 360 * turns
+
     def __extract_surface_data_value(
         self, surface_data, variable, indices, lon_array, lat_array
     ):
@@ -346,14 +353,15 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         variable_data = surface_data[variable]
 
         # Get values for variable on the four nearest points
-        z11 = variable_data[time_index, lon_index - 1, lat_index - 1]
-        z12 = variable_data[time_index, lon_index - 1, lat_index]
-        z21 = variable_data[time_index, lon_index, lat_index - 1]
-        z22 = variable_data[time_index, lon_index, lat_index]
+        # The file stores latitude before longitude
+        z11 = variable_data[time_index, lat_index - 1, lon_index - 1]
+        z12 = variable_data[time_index, lat_index, lon_index - 1]
+        z21 = variable_data[time_index, lat_index - 1, lon_index]
+        z22 = variable_data[time_index, lat_index, lon_index]
 
         # Compute interpolated value on desired lat lon pair
         value = bilinear_interpolation(
-            x=self.longitude,
+            x=self.__longitude_near(lon_array[lon_index]),
             y=self.latitude,
             x1=lon_array[lon_index - 1],
             x2=lon_array[lon_index],
@@ -398,14 +406,15 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         variable_data = pressure_level_data[variable]
 
         # Get values for variable on the four nearest points
-        z11 = variable_data[time_index, :, lon_index - 1, lat_index - 1]
-        z12 = variable_data[time_index, :, lon_index - 1, lat_index]
-        z21 = variable_data[time_index, :, lon_index, lat_index - 1]
-        z22 = variable_data[time_index, :, lon_index, lat_index]
+        # The file stores latitude before longitude
+        z11 = variable_data[time_index, :, lat_index - 1, lon_index - 1]
+        z12 = variable_data[time_index, :, lat_index, lon_index - 1]
+        z21 = variable_data[time_index, :, lat_index - 1, lon_index]
+        z22 = variable_data[time_index, :, lat_index, lon_index]
 
         # Compute interpolated value on desired lat lon pair
         value_list_as_a_function_of_pressure_level = bilinear_interpolation(
-            x=self.longitude,
+            x=self.__longitude_near(lon_array[lon_index]),
             y=self.latitude,
             x1=lon_array[lon_index - 1],
             x2=lon_array[lon_index],
@@ -434,6 +443,78 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                 f"is defined by {(lat_array[0], lon_array[0])} and "
                 f"{(lat_array[-1], lon_array[-1])}."
             )
+
+    def __get_time_entries(self, time_num_array, data_file):
+        """Select the times of a weather file within the analysis range.
+
+        Parameters
+        ----------
+        time_num_array : netCDF4.Variable
+            The time variable of the weather file.
+        data_file : str
+            Path of the weather file, named in the error messages.
+
+        Returns
+        -------
+        list[tuple[int, str, str]]
+            The index, date string and hour string of each time of the file
+            that falls within the requested date and hour ranges.
+
+        Raises
+        ------
+        ValueError
+            If the file has no time steps, or if no time of the file falls
+            within the requested ranges.
+        """
+        if len(time_num_array) == 0:
+            raise ValueError(f"The weather file {data_file} has no time steps.")
+
+        time_entries = []
+        for time_index, time_num in enumerate(time_num_array):
+            date_string, hour_string, date_time = time_num_to_date_string(
+                time_num,
+                time_num_array.units,
+                self.preferred_timezone,
+                calendar="gregorian",
+            )
+
+            # Check if date and hour are within analysis range
+            if not self.start_date <= date_time < self.end_date:
+                continue
+            if not self.start_hour <= date_time.hour < self.end_hour:
+                continue
+            time_entries.append((time_index, date_string, hour_string))
+
+        if not time_entries:
+            # The times in the file need not be sorted, so report the earliest
+            # and latest values rather than the first and last entries.
+            _, _, first_date_time = time_num_to_date_string(
+                time_num_array[:].min(),
+                time_num_array.units,
+                self.preferred_timezone,
+                calendar="gregorian",
+            )
+            _, _, last_date_time = time_num_to_date_string(
+                time_num_array[:].max(),
+                time_num_array.units,
+                self.preferred_timezone,
+                calendar="gregorian",
+            )
+            empty_hour_note = ""
+            if self.start_hour >= self.end_hour:
+                empty_hour_note = (
+                    f" The hour range [{self.start_hour}, {self.end_hour}) is empty."
+                )
+            raise ValueError(
+                "The requested date range "
+                f"[{self.start_date}, {self.end_date}) and hour range "
+                f"[{self.start_hour}, {self.end_hour}) have no data in {data_file}."
+                f"{empty_hour_note} A time matches only when both its date and its "
+                "hour are in range, and the file's time steps may have gaps. Its "
+                f"first and last times are {first_date_time} and {last_date_time}."
+            )
+
+        return time_entries
 
     def __localize_input_dates(self):
         if self.start_date.tzinfo is None:
@@ -633,19 +714,10 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         self.__check_coordinates_inside_grid(lon_index, lat_index, lon_array, lat_array)
 
         # Loop through time and save all values
-        for time_index, time_num in enumerate(time_num_array):
-            date_string, hour_string, date_time = time_num_to_date_string(
-                time_num,
-                time_num_array.units,
-                self.preferred_timezone,
-                calendar="gregorian",
-            )
-
-            # Check if date is within analysis range
-            if not self.start_date <= date_time < self.end_date:
-                continue
-            if not self.start_hour <= date_time.hour < self.end_hour:
-                continue
+        time_entries = self.__get_time_entries(
+            time_num_array, self.pressure_level_data_file
+        )
+        for time_index, date_string, hour_string in time_entries:
             # Make sure keys exist
             if date_string not in dictionary:
                 dictionary[date_string] = {}
@@ -781,7 +853,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         return self.__parse_pressure_level_data[4]
 
     @cached_property
-    def __parse_surface_data(self):  # pylint: disable=too-many-statements
+    def __parse_surface_data(self):
         """
         Parse surface data from a weather file.
         Currently only supports files from ECMWF.
@@ -841,20 +913,8 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         self.__check_coordinates_inside_grid(lon_index, lat_index, lon_array, lat_array)
 
         # Loop through time and save all values
-        for time_index, time_num in enumerate(time_num_array):
-            date_string, hour_string, date_time = time_num_to_date_string(
-                time_num,
-                time_num_array.units,
-                self.preferred_timezone,
-                calendar="gregorian",
-            )
-
-            # Check if date is within analysis range
-            if not self.start_date <= date_time < self.end_date:
-                continue
-            if not self.start_hour <= date_time.hour < self.end_hour:
-                continue
-
+        time_entries = self.__get_time_entries(time_num_array, self.surface_data_file)
+        for time_index, date_string, hour_string in time_entries:
             # Make sure keys exist
             if date_string not in dictionary:
                 dictionary[date_string] = {}
@@ -871,6 +931,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                 )
 
         # Get elevation, time index does not matter, use last one
+        indices = (time_entries[-1][0], lon_index, lat_index)
         surface_geopotential = self.__extract_surface_data_value(
             surface_data, "z", indices, lon_array, lat_array
         )
@@ -1723,7 +1784,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         for date, val in self.converted_surface_data.items():
             for hour, sub_val in val.items():
                 history[hour][date] = sub_val["surface_temperature"]
-        return history
+        return dict(sorted(history.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_temperature_by_hour(self):
@@ -1819,7 +1880,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     sub_val["surface10m_wind_velocity_x"] ** 2
                     + sub_val["surface10m_wind_velocity_y"] ** 2
                 ) ** 0.5
-        return dictionary
+        return dict(sorted(dictionary.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_surface_10m_wind_speed_by_hour(self):
@@ -1915,7 +1976,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     sub_val["surface100m_wind_velocity_x"] ** 2
                     + sub_val["surface100m_wind_velocity_y"] ** 2
                 ) ** 0.5
-        return dictionary
+        return dict(sorted(dictionary.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_surface_100m_wind_speed_by_hour(self):

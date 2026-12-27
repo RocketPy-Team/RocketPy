@@ -1,12 +1,25 @@
+import json
 import logging
 import os
+import threading
+import warnings
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from rocketpy import Function, TrapezoidalFins, utilities
+from rocketpy import (
+    Barometer,
+    Flight,
+    Function,
+    Rocket,
+    TrapezoidalFin,
+    TrapezoidalFins,
+    utilities,
+)
+from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
+from rocketpy.rocket.components import Components
 
 
 @pytest.mark.parametrize(
@@ -95,6 +108,306 @@ def test_liftoff_by_mass(mock_show, flight):  # pylint: disable=unused-argument
     assert f.plot() is None
 
 
+@pytest.mark.parametrize(
+    "by_mass, flight_value",
+    [
+        (utilities.apogee_by_mass, lambda f: f.apogee - f.env.elevation),
+        (utilities.liftoff_speed_by_mass, lambda f: f.out_of_rail_velocity),
+    ],
+)
+def test_by_mass_keeps_the_rocket_of_the_flight(
+    by_mass, flight_value, cesaroni_m1670, example_plain_env
+):
+    """The caller's rocket keeps its mass, and each result equals the flight of
+    a rocket built with that mass.
+
+    Parameters
+    ----------
+    by_mass : function
+        The utility under test.
+    flight_value : function
+        Returns the value of a Flight that the utility estimates.
+    cesaroni_m1670 : rocketpy.SolidMotor
+        Motor of the rocket. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+
+    def fly(mass):
+        rocket = Rocket(
+            radius=0.0635,
+            mass=mass,
+            inertia=(6.321, 6.321, 0.034),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0,
+            coordinate_system_orientation="tail_to_nose",
+        )
+        rocket.add_motor(cesaroni_m1670, position=-1.373)
+        rocket.set_rail_buttons(0.082, -0.618)
+        rocket.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+        rocket.add_trapezoidal_fins(
+            n=4, root_chord=0.12, tip_chord=0.06, span=0.11, position=-1.04956
+        )
+        rocket.add_parachute("main", cd_s=10, trigger="apogee")
+        return Flight(
+            rocket=rocket,
+            environment=example_plain_env,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+            terminate_on_apogee=True,
+        )
+
+    flight = fly(14.426)
+    rocket = flight.rocket
+    before = (rocket.mass, rocket.total_mass(0), rocket.dry_mass)
+
+    result = by_mass(flight, min_mass=10, max_mass=30, points=2, plot=False)
+
+    assert (rocket.mass, rocket.total_mass(0), rocket.dry_mass) == before
+    assert result(30) == pytest.approx(flight_value(fly(30)), rel=1e-6)
+
+
+def _fly_to_apogee(rocket, environment, **settings):
+    """Fly a rocket with the launch conditions that the by-mass tests share."""
+    return Flight(
+        rocket=rocket,
+        environment=environment,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+        **settings,
+    )
+
+
+def _apogee_at_own_mass(flight):
+    """Return the apogee_by_mass result for the mass of the flight's rocket."""
+    mass = flight.rocket.mass
+    result = utilities.apogee_by_mass(
+        flight, min_mass=mass, max_mass=mass + 1, points=2, plot=False
+    )
+    return result(mass)
+
+
+@pytest.mark.parametrize("eccentricity_first", [True, False])
+def test_apogee_by_mass_with_cm_eccentricity(
+    eccentricity_first, calisto, example_plain_env
+):
+    """The center of mass eccentricity counts once, whether it was added before
+    or after the aerodynamic surfaces.
+
+    Parameters
+    ----------
+    eccentricity_first : bool
+        Whether the eccentricity is added before the surfaces.
+    calisto : rocketpy.Rocket
+        Rocket without aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    if eccentricity_first:
+        calisto.add_cm_eccentricity(0.02, 0.02)
+    calisto.set_rail_buttons(0.082, -0.618)
+    calisto.add_nose(length=0.55829, kind="vonKarman", position=1.278)
+    calisto.add_trapezoidal_fins(
+        n=4, root_chord=0.12, tip_chord=0.06, span=0.11, position=-1.04956
+    )
+    if not eccentricity_first:
+        calisto.add_cm_eccentricity(0.02, 0.02)
+    flight = _fly_to_apogee(calisto, example_plain_env)
+    before = dict(calisto.surfaces_cp_to_cdm)
+
+    apogee = _apogee_at_own_mass(flight)
+
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-6)
+    for surface, position in before.items():
+        assert list(calisto.surfaces_cp_to_cdm[surface]) == list(position)
+
+
+def test_apogee_by_mass_with_controller_holding_rocket_parts(
+    calisto_robust, example_plain_env
+):
+    """A controller that reaches a sensor and the air brakes through a closure
+    reads and moves those of the simulated rocket.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+
+    def controller(time, sampling_rate, state, history, observed, brakes):
+        # pylint: disable=unused-argument
+        above_1500_m = time > 4 and barometer.measurement < pressure_at_1500_m
+        air_brakes.deployment_level = 1 if above_1500_m else 0
+
+    pressure_at_1500_m = example_plain_env.pressure(1500)
+    barometer = Barometer(sampling_rate=50)
+    calisto_robust.add_sensor(barometer, position=0)
+    air_brakes = calisto_robust.add_air_brakes(
+        drag_coefficient_curve=lambda deployment, mach: 1.5 * deployment,
+        controller_function=controller,
+        sampling_rate=10,
+    )
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+
+    apogee = _apogee_at_own_mass(flight)
+
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-6)
+
+
+@pytest.mark.parametrize(
+    "by_mass", [utilities.apogee_by_mass, utilities.liftoff_speed_by_mass]
+)
+def test_by_mass_with_trigger_of_unpicklable_object(
+    by_mass, calisto_robust, example_plain_env
+):
+    """A parachute trigger may belong to an object that cannot be copied, such
+    as one that holds a lock.
+
+    Parameters
+    ----------
+    by_mass : function
+        The utility under test.
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+
+    class Computer:
+        """Stands for a flight computer that keeps a connection open."""
+
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def trigger(self, pressure, height, state):  # pylint: disable=unused-argument
+            with self.lock:
+                return state[5] < 0
+
+    calisto_robust.add_parachute("main", cd_s=10, trigger=Computer().trigger)
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+    mass = flight.rocket.mass
+
+    result = by_mass(flight, min_mass=mass, max_mass=mass + 1, points=2, plot=False)
+
+    assert result(mass) > 0
+
+
+def test_by_mass_restores_the_mass_after_a_failed_simulation(
+    calisto_robust, example_plain_env
+):
+    """The rocket gets its mass back when a simulation of the sweep raises.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+    rocket = flight.rocket
+    before = (rocket.mass, rocket.total_mass(0), rocket.dry_mass)
+
+    with patch("rocketpy.simulation.flight.Flight", side_effect=RuntimeError):
+        with pytest.raises(RuntimeError):
+            utilities.apogee_by_mass(flight, 10, 30, points=2, plot=False)
+
+    assert (rocket.mass, rocket.total_mass(0), rocket.dry_mass) == before
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"time_overshoot": False},
+        {"ode_solver": "RK45", "rtol": 1e-5, "atol": 1e-2, "max_time_step": 0.1},
+        {"equations_of_motion": "solid_propulsion"},
+        {"simulation_mode": "3 DOF"},
+        {"initial_solution": [4, 0, 0, 500, 0, 0, 150, 1, 0, 0, 0, 0, 0, 0]},
+    ],
+    ids=", ".join,
+)
+def test_by_mass_keeps_the_settings_of_the_flight(
+    settings, calisto_air_brakes_clamp_on, example_plain_env
+):
+    """At the mass of the flight's rocket, both utilities return the values of
+    the flight, also when it does not use the default settings. The liftoff
+    speed is the one of a start on the rail, also for a flight with an initial
+    solution.
+
+    Parameters
+    ----------
+    settings : dict
+        Arguments of the Flight that differ from the default.
+    calisto_air_brakes_clamp_on : rocketpy.Rocket
+        Rocket with controlled air brakes. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    flight = _fly_to_apogee(calisto_air_brakes_clamp_on, example_plain_env, **settings)
+    launch = flight
+    if "initial_solution" in settings:
+        launch = _fly_to_apogee(calisto_air_brakes_clamp_on, example_plain_env)
+    mass = flight.rocket.mass
+
+    speed = utilities.liftoff_speed_by_mass(
+        flight, min_mass=mass, max_mass=mass + 1, points=2, plot=False
+    )
+    apogee = _apogee_at_own_mass(flight)
+
+    assert speed(mass) == pytest.approx(launch.out_of_rail_velocity, rel=1e-6)
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-6)
+
+
+def test_apogee_by_mass_after_the_max_time_of_the_flight(
+    calisto_robust, example_plain_env
+):
+    """A mass that reaches apogee after the max_time of the flight still gets
+    its apogee.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    # Apogee is at 25.2 s for this rocket and at 25.6 s for one of 10 kg
+    flight = _fly_to_apogee(
+        calisto_robust, example_plain_env, max_time=25.3, max_time_step=0.1
+    )
+    mass = flight.rocket.mass
+
+    result = utilities.apogee_by_mass(flight, 10, mass, points=2, plot=False)
+
+    assert result(10) > result(mass) > 3000
+
+
+def test_apogee_by_mass_of_a_loaded_flight(calisto_robust, example_plain_env):
+    """A flight loaded without simulating it again lacks some settings, so the
+    defaults apply.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with motor and aerodynamic surfaces. This is a pytest fixture.
+    example_plain_env : rocketpy.Environment
+        Environment of the flights. This is a pytest fixture.
+    """
+    flight = _fly_to_apogee(calisto_robust, example_plain_env)
+    data = json.dumps(flight, cls=RocketPyEncoder)
+    loaded_flight = json.loads(data, cls=RocketPyDecoder, resimulate=False)
+
+    apogee = _apogee_at_own_mass(loaded_flight)
+
+    assert apogee == pytest.approx(flight.apogee - flight.env.elevation, rel=1e-5)
+
+
 def test_fin_flutter_analysis(flight_calisto_custom_wind):
     """Tests the fin_flutter_analysis function. It tests the both options of
     the see_graphs parameter.
@@ -155,11 +468,7 @@ def test_fin_flutter_analysis_matches_martin(
         rocket_radius=0.05,
         sweep_length=sweep * inch,
     )
-    flight = SimpleNamespace(
-        rocket=SimpleNamespace(fins=[fins]),
-        pressure=Function([(0, pressure * psi), (1, pressure * psi)]),
-        mach_number=Function([(0, 0.8), (1, 0.8)]),
-    )
+    flight = _constant_flight([fins], pressure * psi, 0.8)
 
     flutter_mach, safety_factor = utilities.fin_flutter_analysis(
         fin_thickness=thickness * inch,
@@ -251,6 +560,122 @@ def test_flutter_safety_factor_needs_two_positive_mach_samples(last_mach):
 
     with pytest.raises(ValueError, match="at least two time samples"):
         utilities._flutter_safety_factor(flight, flutter_mach)
+
+
+def _constant_flight(fins, pressure, mach_number):
+    """Minimal stand-in for a Flight with constant pressure and Mach number,
+    whose rocket has the given fins added in order."""
+    surfaces = Components()
+    for fin in fins:
+        surfaces.add(fin, 0)
+    return SimpleNamespace(
+        rocket=SimpleNamespace(aerodynamic_surfaces=surfaces),
+        pressure=Function([(0, pressure), (1, pressure)]),
+        mach_number=Function([(0, mach_number), (1, mach_number)]),
+    )
+
+
+def _individual_fins(root_chord, tip_chord, span):
+    return [
+        TrapezoidalFin(
+            angular_position=angle,
+            root_chord=root_chord,
+            tip_chord=tip_chord,
+            span=span,
+            rocket_radius=0.05,
+        )
+        for angle in (0, 90, 180, 270)
+    ]
+
+
+def test_fin_flutter_analysis_with_individual_fins():
+    """A rocket with only individual TrapezoidalFin objects must be analyzed,
+    giving the same result as a fin set with the same geometry."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.1, rocket_radius=0.05
+    )
+    results = []
+    for fins in ([fin_set], _individual_fins(0.15, 0.06, 0.1)):
+        flutter_mach, _ = utilities.fin_flutter_analysis(
+            fin_thickness=0.003,
+            shear_modulus=2.6e9,
+            flight=_constant_flight(fins, 50000, 0.8),
+            see_prints=False,
+            see_graphs=False,
+        )
+        results.append(flutter_mach(0))
+
+    assert results[1] == pytest.approx(results[0], rel=1e-12)
+
+
+def _flutter_mach_at_liftoff(fins, **kwargs):
+    flutter_mach, _ = utilities.fin_flutter_analysis(
+        fin_thickness=0.003,
+        shear_modulus=2.6e9,
+        flight=_constant_flight(fins, 50000, 0.8),
+        see_prints=False,
+        see_graphs=False,
+        **kwargs,
+    )
+    return flutter_mach(0)
+
+
+@pytest.mark.parametrize("small_fin_first", [False, True])
+def test_fin_flutter_analysis_uses_critical_fin_geometry(small_fin_first):
+    """With fins of different geometries, the one with the lowest flutter Mach
+    number must be analyzed and named in a warning, whatever the order in which
+    the fins were added."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.1, rocket_radius=0.05
+    )
+    small_fin = TrapezoidalFin(
+        angular_position=45,
+        root_chord=0.05,
+        tip_chord=0.03,
+        span=0.03,
+        rocket_radius=0.05,
+    )
+    fins = [small_fin, fin_set] if small_fin_first else [fin_set, small_fin]
+
+    with pytest.warns(UserWarning, match=r"root chord 0\.15 m, tip chord 0\.06 m"):
+        flutter_mach = _flutter_mach_at_liftoff(fins)
+
+    critical = _flutter_mach_at_liftoff([fin_set])
+    assert flutter_mach == pytest.approx(critical, rel=1e-12)
+    assert critical < _flutter_mach_at_liftoff([small_fin])
+
+
+def test_fin_flutter_analysis_critical_geometry_ignores_order():
+    """A geometry that appears again later must not change the result."""
+    fin_a = _individual_fins(0.15, 0.06, 0.1)
+    fin_b = _individual_fins(0.1, 0.05, 0.08)
+
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        aba = _flutter_mach_at_liftoff([*fin_a[:2], *fin_b, *fin_a[2:]])
+    with pytest.warns(UserWarning, match="More than one fin geometry"):
+        ba = _flutter_mach_at_liftoff([*fin_b, *fin_a])
+
+    expected = min(_flutter_mach_at_liftoff(fin_a), _flutter_mach_at_liftoff(fin_b))
+    assert aba == pytest.approx(expected, rel=1e-12)
+    assert ba == pytest.approx(expected, rel=1e-12)
+
+
+def test_fin_flutter_analysis_does_not_warn_for_rounding_differences():
+    """Fins whose dimensions differ only by rounding error are one geometry."""
+    fin_set = TrapezoidalFins(
+        n=4, root_chord=0.15, tip_chord=0.06, span=0.3, rocket_radius=0.05
+    )
+    fin = TrapezoidalFin(
+        angular_position=45,
+        root_chord=0.15,
+        tip_chord=0.06,
+        span=0.1 * 3,
+        rocket_radius=0.05,
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _flutter_mach_at_liftoff([fin_set, fin])
 
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):
@@ -592,3 +1017,63 @@ def test_enable_logging_messages_are_captured(caplog):
         logger.info("test message from flight")
 
     assert "test message from flight" in caplog.text
+
+
+def _main_fins_and_canards():
+    main_fins = TrapezoidalFins(
+        n=4, root_chord=0.12, tip_chord=0.06, span=0.11, rocket_radius=0.05
+    )
+    canards = TrapezoidalFins(
+        n=4, root_chord=0.05, tip_chord=0.03, span=0.05, rocket_radius=0.05
+    )
+    return main_fins, canards
+
+
+def _flutter_mach(rocket_fins, fin_thickness, **kwargs):
+    flutter_mach, _ = utilities.fin_flutter_analysis(
+        fin_thickness=fin_thickness,
+        shear_modulus=2.6e9,
+        flight=_constant_flight(rocket_fins, 80000, 0.8),
+        see_prints=False,
+        see_graphs=False,
+        **kwargs,
+    )
+    return flutter_mach(0)
+
+
+def test_fin_flutter_analysis_fins_argument_selects_fin_set():
+    """Fins of different thicknesses are analyzed one set at a time: thin
+    canards flutter well before thicker main fins that look more critical
+    for a shared thickness."""
+    main_fins, canards = _main_fins_and_canards()
+    rocket_fins = [main_fins, canards]
+
+    with pytest.warns(UserWarning, match="analyze each of them with the 'fins'"):
+        _flutter_mach(rocket_fins, 0.005)
+    main_mach = _flutter_mach(rocket_fins, 0.005, fins=main_fins)
+    canard_mach = _flutter_mach(rocket_fins, 0.001, fins=canards)
+
+    assert main_mach == pytest.approx(1.44, abs=0.01)
+    assert canard_mach == pytest.approx(0.45, abs=0.01)
+    assert canard_mach == pytest.approx(_flutter_mach([canards], 0.001), rel=1e-12)
+
+
+def test_fin_flutter_analysis_fins_argument_accepts_individual_fins():
+    """A list of individual fins is one geometry, so no warning is issued."""
+    fins = _individual_fins(0.15, 0.06, 0.1)
+    other = _individual_fins(0.1, 0.05, 0.08)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        flutter_mach = _flutter_mach([*fins, *other], 0.003, fins=fins)
+
+    assert flutter_mach == pytest.approx(_flutter_mach(fins, 0.003), rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "fins, error", [([], ValueError), ("fins", TypeError), ([object()], TypeError)]
+)
+def test_fin_flutter_analysis_fins_argument_validation(fins, error):
+    main_fins, canards = _main_fins_and_canards()
+    with pytest.raises(error):
+        _flutter_mach([main_fins, canards], 0.005, fins=fins)

@@ -1,11 +1,12 @@
 import copy
+import inspect
 from numbers import Real
 
 import numpy as np
 import pytest
 
-from rocketpy.exceptions import StochasticValueError
-from rocketpy.rocket.aero_surface import FreeFormFins
+from rocketpy.exceptions import StochasticTypeError, StochasticValueError
+from rocketpy.rocket.aero_surface import FreeFormFins, RailButtons
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic import (
@@ -360,6 +361,94 @@ def test_clearing_air_brakes_does_not_reuse_the_old_controller(
 
     assert len(rocket.air_brakes) == 1
     assert [c.sampling_rate for c in rocket._controllers] == [100]
+    
+    
+def test_create_object_keeps_the_input_rockets_eccentricities(calisto):
+    """Eccentricities set on the nominal rocket are part of that rocket.
+
+    ``create_object`` only applied them when they had been declared on
+    the stochastic rocket, so wrapping a rocket that already carried
+    offsets sampled a rocket without them, with no warning.
+    """
+    calisto.add_cp_eccentricity(0.25, -0.1)
+    calisto.add_thrust_eccentricity(0.05, 0.02)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    stochastic._set_stochastic(42)
+
+    rocket = stochastic.create_object()
+
+    assert rocket.cp_eccentricity_x == 0.25
+    assert rocket.cp_eccentricity_y == -0.1
+    assert rocket.thrust_eccentricity_x == 0.05
+    assert rocket.thrust_eccentricity_y == 0.02
+
+
+def test_create_object_keeps_the_input_rockets_cm_eccentricity(calisto):
+    """The CM eccentricity has no stochastic counterpart to declare.
+
+    It also implies CP and thrust eccentricities of ``-x, -y`` on the
+    nominal rocket, and all three have to reach the sampled rocket.
+    """
+    calisto.add_cm_eccentricity(0.1, -0.2)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    stochastic._set_stochastic(42)
+
+    rocket = stochastic.create_object()
+
+    assert rocket.cm_eccentricity_x == 0.1
+    assert rocket.cm_eccentricity_y == -0.2
+    assert rocket.cp_eccentricity_x == -0.1
+    assert rocket.cp_eccentricity_y == 0.2
+    assert rocket.thrust_eccentricity_x == -0.1
+    assert rocket.thrust_eccentricity_y == 0.2
+
+
+def test_declaring_one_eccentricity_keeps_the_other_nominal(calisto):
+    """Sampling the CP eccentricity must not drop the thrust one."""
+    calisto.add_thrust_eccentricity(0.05, 0.02)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    stochastic.add_cp_eccentricity(x=[0.5], y=[0.25])
+    stochastic._set_stochastic(42)
+
+    rocket = stochastic.create_object()
+
+    assert rocket.cp_eccentricity_x == 0.5
+    assert rocket.cp_eccentricity_y == 0.25
+    assert rocket.thrust_eccentricity_x == 0.05
+    assert rocket.thrust_eccentricity_y == 0.02
+
+
+def test_undeclared_eccentricities_are_recorded(calisto):
+    """The Monte Carlo inputs log is written from ``last_rnd_dict``."""
+    calisto.add_cm_eccentricity(0.1, -0.2)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    stochastic.add_cp_eccentricity(x=[0.5], y=[0.25])
+
+    stochastic.create_object()
+
+    recorded = {k: v for k, v in stochastic.last_rnd_dict.items() if "eccentric" in k}
+    assert recorded == {
+        "cp_eccentricity_x": 0.5,
+        "cp_eccentricity_y": 0.25,
+        "thrust_eccentricity_x": -0.1,
+        "thrust_eccentricity_y": 0.2,
+        "cm_eccentricity_x": 0.1,
+        "cm_eccentricity_y": -0.2,
+    }
+
+
+def test_undeclared_eccentricities_are_read_when_the_model_is_built(calisto):
+    """Changing the input rocket afterwards does not move them, like its mass."""
+    calisto.add_cm_eccentricity(0.1, -0.2)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    calisto.add_cm_eccentricity(0.7, 0.8)
+    stochastic._set_stochastic(42)
+
+    rocket = stochastic.create_object()
+
+    assert (rocket.cm_eccentricity_x, rocket.cm_eccentricity_y) == (0.1, -0.2)
+    assert (rocket.cp_eccentricity_x, rocket.cp_eccentricity_y) == (-0.1, 0.2)
+    assert (rocket.thrust_eccentricity_x, rocket.thrust_eccentricity_y) == (-0.1, 0.2)
 
 
 def test_the_same_parachute_wrapper_cannot_be_added_twice(
@@ -464,3 +553,317 @@ def test_rejected_air_brakes_add_keeps_the_controller(
         rocket._controllers[0].base_controller_function
         is controller.base_controller_function
     )
+    
+
+@pytest.mark.parametrize("declared, expected", [(None, 0.02), ([0.03], 0.03)])
+def test_rail_button_height_reaches_the_created_rocket(calisto, declared, expected):
+    """The height used to be dropped, so sampled flights reported zero rail
+    button bending moments.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5, button_height=0.02)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(rail_buttons=buttons, button_height=declared),
+        lower_button_position=0.001,
+    )
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.button_height == expected
+    assert stochastic.last_rnd_dict["rail_buttons"][0]["button_height"] == expected
+
+
+@pytest.mark.parametrize("declared", [0.002, (0.002, "normal")])
+def test_rail_button_height_deviation_needs_a_nominal(calisto, declared):
+    """Without a nominal height the deviation was accepted, and the first
+    ``create_object`` failed with a ``TypeError``.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+
+    with pytest.raises(StochasticValueError, match="button_height"):
+        StochasticRailButtons(rail_buttons=buttons, button_height=declared)
+
+
+def test_rail_button_height_can_be_given_with_its_own_nominal(calisto):
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+
+    stochastic = StochasticRailButtons(
+        rail_buttons=buttons, button_height=(0.02, 0.0001)
+    )
+
+    assert stochastic.create_object().button_height == pytest.approx(0.02, abs=0.002)
+
+
+@pytest.mark.parametrize(
+    "orientation, upper, lower",
+    [("tail_to_nose", 0.2, -0.5), ("nose_to_tail", -0.2, 0.5)],
+)
+def test_logged_upper_button_position_follows_the_orientation(
+    orientation, upper, lower
+):
+    """The distance used to be added for ``nose_to_tail`` rockets too, which
+    logged an upper button below the lower one.
+    """
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+        coordinate_system_orientation=orientation,
+    )
+    buttons = rocket.set_rail_buttons(upper, lower)
+    stochastic = StochasticRocket(rocket=rocket)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[lower])
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["upper_button_position"] == pytest.approx(upper)
+    assert sampled.rail_buttons[0].component.buttons_distance == pytest.approx(0.7)
+
+
+def test_negative_buttons_distance_logs_the_upper_button_on_the_right_side(calisto):
+    """The rocket only uses the size of the distance, so the log has to as well."""
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(rail_buttons=buttons, buttons_distance=[-0.7]),
+        lower_button_position=[-0.5],
+    )
+
+    stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["upper_button_position"] == pytest.approx(0.2)
+
+
+ECCENTRICITY_AXES = pytest.mark.parametrize(
+    "add_them, axis, other",
+    [
+        ("add_cp_eccentricity", "x", "y"),
+        ("add_cp_eccentricity", "y", "x"),
+        ("add_thrust_eccentricity", "x", "y"),
+        ("add_thrust_eccentricity", "y", "x"),
+    ],
+)
+
+
+def _axis_name(add_them, axis):
+    """The attribute one axis of an ``add_*_eccentricity`` method configures."""
+    return f"{add_them.removeprefix('add_')}_{axis}"
+
+
+@ECCENTRICITY_AXES
+def test_none_takes_away_a_declared_eccentricity(calisto, add_them, axis, other):
+    """An explicit ``None`` removes one axis, and a reseed must not restore it."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+
+    getattr(stochastic, add_them)(**{axis: None})
+    before_reseed = next(stochastic.dict_generator())
+    stochastic._set_stochastic(7)
+    after_reseed = next(stochastic.dict_generator())
+
+    for generated in (before_reseed, after_reseed):
+        assert generated[_axis_name(add_them, axis)] == 0
+        assert generated[_axis_name(add_them, other)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_stays_cleared_when_left_out(
+    calisto, add_them, axis, other
+):
+    """Configuring the other axis afterwards must not bring the first one back."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    getattr(stochastic, add_them)(**{axis: None})
+
+    getattr(stochastic, add_them)(**{other: 0.002})
+    stochastic._set_stochastic(7)
+    generated = next(stochastic.dict_generator())
+
+    assert generated[_axis_name(add_them, axis)] == 0
+    assert generated[_axis_name(add_them, other)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_leaving_out_an_eccentricity_axis_changes_nothing(
+    calisto, add_them, axis, other
+):
+    """An omitted axis is not declared at first and keeps its value later on."""
+    axis_name = _axis_name(add_them, axis)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+
+    getattr(stochastic, add_them)(**{other: 0.002})
+    assert axis_name not in next(stochastic.dict_generator())
+
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    getattr(stochastic, add_them)(**{other: 0.005})
+    stochastic._set_stochastic(7)
+
+    assert axis_name in next(stochastic.dict_generator())
+    assert getattr(stochastic, axis_name)[1] == 0.001
+    assert getattr(stochastic, _axis_name(add_them, other))[1] == 0.005
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_can_be_configured_again(calisto, add_them, axis, other):
+    """Clearing is not final, and the next distribution is the one drawn."""
+    axis_name = _axis_name(add_them, axis)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+    getattr(stochastic, add_them)(**{axis: None})
+    stochastic._set_stochastic(7)
+    assert next(stochastic.dict_generator())[axis_name] == 0
+
+    getattr(stochastic, add_them)(**{axis: (0.5, 0.003)})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator())[axis_name] != 0
+    assert getattr(stochastic, axis_name)[:2] == (0.5, 0.003)
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_is_built_and_reported_as_a_constant(
+    calisto, add_them, axis, other
+):
+    """The rocket's own value is what remains once the distribution is gone."""
+    axis_name = _axis_name(add_them, axis)
+    setattr(calisto, axis_name, 0.25)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+
+    getattr(stochastic, add_them)(**{axis: None})
+    stochastic._set_stochastic(7)
+    rocket = stochastic.create_object()
+    constants, _, _ = stochastic.visualize_attributes().partition(
+        "Stochastic Attributes:"
+    )
+
+    assert getattr(rocket, axis_name) == 0.25
+    assert stochastic.last_rnd_dict[axis_name] == 0.25
+    assert axis_name in constants
+
+
+@ECCENTRICITY_AXES
+def test_a_refused_call_does_not_clear_an_eccentricity(calisto, add_them, axis, other):
+    """Both axes change or neither does, and that includes a removal."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001})
+
+    with pytest.raises(StochasticTypeError):
+        getattr(stochastic, add_them)(**{axis: None, other: object()})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator())[_axis_name(add_them, axis)] != 0
+
+
+@ECCENTRICITY_AXES
+def test_a_cleared_eccentricity_keeps_its_constant_when_left_out(
+    calisto, add_them, axis, other
+):
+    """Leaving out a cleared axis must not read the rocket's value again."""
+    axis_name = _axis_name(add_them, axis)
+    setattr(calisto, axis_name, 0.25)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: None})
+
+    setattr(calisto, axis_name, 0.9)
+    getattr(stochastic, add_them)(**{other: 0.002})
+
+    assert getattr(stochastic, axis_name) == [0.25]
+
+
+@ECCENTRICITY_AXES
+def test_declaring_a_cleared_eccentricity_again_draws_the_same_samples(
+    calisto, add_them, axis, other
+):
+    """The same declarations and seed give the same samples after a removal."""
+    stochastic = StochasticRocket(rocket=calisto, radius=0.0127 / 2)
+    getattr(stochastic, add_them)(**{axis: 0.001, other: 0.002})
+    stochastic._set_stochastic(7)
+    expected = next(stochastic.dict_generator())
+
+    getattr(stochastic, add_them)(**{axis: None})
+    getattr(stochastic, add_them)(**{axis: 0.001})
+    stochastic._set_stochastic(7)
+
+    assert next(stochastic.dict_generator()) == expected
+
+
+@pytest.mark.parametrize("add_them", ["add_cp_eccentricity", "add_thrust_eccentricity"])
+def test_an_omitted_eccentricity_is_readable_in_the_signature(add_them):
+    """The documentation shows the defaults through their ``repr``."""
+    signature = str(inspect.signature(getattr(StochasticRocket, add_them)))
+
+    assert signature == "(self, x=<omitted>, y=<omitted>)"
+
+
+def test_rail_buttons_keep_their_position_when_none_is_given(calisto):
+    """The default is the position of the input buttons, a ``Vector``, which
+    used to raise a ``TypeError`` when the distance was added to it.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(buttons)
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["rail_buttons"][0]
+    assert logged["lower_button_position"] == pytest.approx(-0.5)
+    assert logged["upper_button_position"] == pytest.approx(0.2)
+    assert sampled.rail_buttons[0].position.z == pytest.approx(-0.5)
+
+
+def test_custom_rail_button_radius_and_name_reach_the_created_rocket(calisto):
+    """Both used to be dropped: the radius fell back to the body radius and
+    the name to the default one.
+    """
+    buttons = RailButtons(buttons_distance=0.7, rocket_radius=0.05, name="My buttons")
+    calisto.add_surfaces(buttons, -0.5)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.001)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+
+    component, position = stochastic.create_object().rail_buttons[0]
+
+    assert component.rocket_radius == 0.05
+    assert component.name == "My buttons"
+    assert np.hypot(position.x, position.y) == pytest.approx(0.05)
+
+
+def test_rail_buttons_on_the_body_follow_the_sampled_radius(calisto):
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto, radius=[2 * calisto.radius])
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius
+    assert rocket.radius == 2 * calisto.radius
+
+
+def test_rail_button_radius_equal_up_to_rounding_follows_the_sampled_radius(calisto):
+    calisto.radius = 6 * 0.0254 / 2  # 0.07619999999999999
+    buttons = calisto.set_rail_buttons(0.2, -0.5, radius=0.0762)
+    stochastic = StochasticRocket(rocket=calisto, radius=[0.09])
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.rocket_radius == 0.09
+
+
+def test_rail_buttons_follow_the_radius_kept_when_configured(calisto):
+    """The body is sampled around the radius the rocket had when the stochastic
+    rocket was made, so the buttons are compared with that one too.
+    """
+    buttons = calisto.set_rail_buttons(0.2, -0.5)
+    stochastic = StochasticRocket(rocket=calisto, radius=0.001)
+    stochastic.set_rail_buttons(buttons, lower_button_position=[-0.5])
+    calisto.radius = 0.08
+
+    rocket = stochastic.create_object()
+
+    assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius

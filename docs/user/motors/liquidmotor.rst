@@ -40,7 +40,7 @@ Then we must first define the tanks:
   fuel_gas = Fluid(name="ethanol_g", density=1.59)
 
   # Define tanks geometry
-  tanks_shape = CylindricalTank(radius = 0.1, height = 1.2, spherical_caps = True)
+  tanks_shape = CylindricalTank(radius_function=0.1, height=1.2, spherical_caps=True)
 
   # Define tanks
   oxidizer_tank = MassFlowRateBasedTank(

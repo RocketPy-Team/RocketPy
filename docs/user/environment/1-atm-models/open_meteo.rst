@@ -28,10 +28,16 @@ It is often the most convenient weather source in RocketPy, because:
 Forecasts
 ---------
 
+.. note::
+
+    The examples on this page are shown as static code (they are not executed
+    during the documentation build) because they download live data. Run them
+    locally to see the resulting atmospheric plots.
+
 Set the atmospheric model to ``open_meteo``. The launch date must be set,
 because the vertical profile is taken at the hour closest to it.
 
-.. jupyter-execute::
+.. code-block:: python
 
     from datetime import datetime, timedelta
     from rocketpy import Environment
@@ -60,7 +66,7 @@ By default RocketPy asks for ``"best_match"``, which lets Open-Meteo pick the
 highest-resolution model available for the requested location. A specific model
 can be requested through the ``file`` argument:
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_ecmwf = Environment(
         date=tomorrow,
@@ -115,7 +121,7 @@ When the launch date is in the past, ``open_meteo`` transparently queries
 Open-Meteo's historical-forecast archive instead of the live forecast. No extra
 argument is needed:
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_past = Environment(
         date=datetime(2024, 1, 10, 12),
@@ -150,7 +156,7 @@ Open-Meteo also exposes ensemble forecasts, where each member represents a
 slightly different evolution of the atmosphere. They are used exactly like the
 other :ref:`ensemble_atmosphere` models:
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_ensemble = Environment(
         date=tomorrow,
@@ -166,7 +172,7 @@ other :ref:`ensemble_atmosphere` models:
 Individual members are activated with
 :meth:`rocketpy.Environment.select_ensemble_member`:
 
-.. jupyter-execute::
+.. code-block:: python
 
     env_ensemble.select_ensemble_member(10)
     print(f"Wind speed at 1 km: {env_ensemble.wind_speed(1000):.2f} m/s")

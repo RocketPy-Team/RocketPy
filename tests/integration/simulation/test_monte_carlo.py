@@ -9,6 +9,7 @@ import pytest
 
 from rocketpy.rocket.components import Components
 from rocketpy.simulation import MonteCarlo
+from rocketpy.stochastic import StochasticEnvironment
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -151,6 +152,75 @@ def test_monte_carlo_export_ellipses_to_kml(monte_carlo_calisto_pre_loaded, tmp_
         is None
     )
     assert (tmp_path / "monte_carlo_class_example.kml").exists()
+
+
+def test_monte_carlo_export_ellipses_to_kml_default_origin(
+    monte_carlo_calisto_pre_loaded, tmp_path
+):
+    """Tests export_ellipses_to_kml defaulting to the nominal environment origin."""
+    filename = tmp_path / "monte_carlo_default_origin.kml"
+    assert (
+        monte_carlo_calisto_pre_loaded.export_ellipses_to_kml(
+            filename=str(filename),
+            type="all",
+        )
+        is None
+    )
+    env = monte_carlo_calisto_pre_loaded.environment.obj
+    content = filename.read_text(encoding="utf-8")
+    assert f"{env.longitude},{env.latitude}" in content
+
+
+def test_monte_carlo_export_ellipses_to_kml_default_origin_uses_nominal_values(
+    monte_carlo_calisto_pre_loaded, tmp_path
+):
+    """Tests default origin ignores stochastic draws mutated onto environment.obj."""
+    base_env = monte_carlo_calisto_pre_loaded.environment.obj
+    nominal_lat = base_env.latitude
+    nominal_lon = base_env.longitude
+    stoch_env = StochasticEnvironment(
+        base_env,
+        latitude=(nominal_lat, 1.0),
+        longitude=(nominal_lon, 1.0),
+    )
+    stoch_env._set_stochastic(0)
+    stoch_env.create_object()
+    assert stoch_env.obj.latitude != nominal_lat
+    assert stoch_env.obj.longitude != nominal_lon
+
+    monte_carlo_calisto_pre_loaded.environment = stoch_env
+    filename = tmp_path / "monte_carlo_stochastic_origin.kml"
+    assert (
+        monte_carlo_calisto_pre_loaded.export_ellipses_to_kml(
+            filename=str(filename),
+            type="all",
+        )
+        is None
+    )
+    content = filename.read_text(encoding="utf-8")
+    assert f"{nominal_lon},{nominal_lat}" in content
+    assert f"{stoch_env.obj.longitude},{stoch_env.obj.latitude}" not in content
+
+
+@pytest.mark.parametrize(
+    ("origin_lat", "origin_lon"),
+    [
+        (32.990254, None),
+        (None, -106.974998),
+    ],
+)
+def test_monte_carlo_export_ellipses_to_kml_partial_origin_raises(
+    monte_carlo_calisto_pre_loaded, tmp_path, origin_lat, origin_lon
+):
+    """Tests that passing only one of origin_lat/origin_lon raises ValueError."""
+    filename = tmp_path / "should_not_exist.kml"
+    with pytest.raises(ValueError, match="origin_lat and origin_lon"):
+        monte_carlo_calisto_pre_loaded.export_ellipses_to_kml(
+            filename=str(filename),
+            origin_lat=origin_lat,
+            origin_lon=origin_lon,
+        )
+    assert not filename.exists()
 
 
 @pytest.mark.slow

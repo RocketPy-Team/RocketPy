@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from rocketpy.exceptions import StochasticValueError
 from rocketpy.rocket.aero_surface import (
     FreeFormFins,
     NoseCone,
@@ -8,7 +9,12 @@ from rocketpy.rocket.aero_surface import (
     Tail,
     TrapezoidalFins,
 )
-from rocketpy.stochastic import StochasticFreeFormFins
+from rocketpy.stochastic import (
+    StochasticEllipticalFins,
+    StochasticFreeFormFins,
+    StochasticNoseCone,
+    StochasticTrapezoidalFins,
+)
 
 ## NOSE CONE
 
@@ -31,6 +37,54 @@ def test_stochastic_nose_cone_create_object(stochastic_nose_cone):
     """
     obj = stochastic_nose_cone.create_object()
     assert isinstance(obj, NoseCone)
+
+
+def test_nose_cone_kind_cannot_be_varied(calisto_nose_cone):
+    """The kind is a design choice, not an uncertainty, so more than one
+    candidate value has to be rejected instead of sampled."""
+    with pytest.raises(StochasticValueError, match="cannot be varied"):
+        StochasticNoseCone(
+            nosecone=calisto_nose_cone, kind=["vonKarman", "ogive", "conical"]
+        )
+
+
+def test_nose_cone_single_kind_is_kept(calisto_nose_cone):
+    """A single kind keeps working and the generated nose cone uses it."""
+    stochastic = StochasticNoseCone(nosecone=calisto_nose_cone, kind=["ogive"])
+
+    assert stochastic.create_object().kind == "ogive"
+
+
+## NUMBER OF FINS
+
+FIN_SETS = pytest.mark.parametrize(
+    "stochastic_class, fixture_name",
+    [
+        (StochasticTrapezoidalFins, "calisto_trapezoidal_fins"),
+        (StochasticEllipticalFins, "elliptical_fin_set"),
+        (StochasticFreeFormFins, "calisto_free_form_fins"),
+    ],
+    ids=["trapezoidal", "elliptical", "free_form"],
+)
+
+
+@FIN_SETS
+def test_number_of_fins_cannot_be_varied(stochastic_class, fixture_name, request):
+    """The number of fins is a design choice, not an uncertainty, so more than
+    one candidate value has to be rejected instead of sampled."""
+    fins = request.getfixturevalue(fixture_name)
+
+    with pytest.raises(StochasticValueError, match="cannot be varied"):
+        stochastic_class(fins, n=[3, 4, 5])
+
+
+@FIN_SETS
+def test_single_number_of_fins_is_kept(stochastic_class, fixture_name, request):
+    """A single value keeps working and overrides the nominal number of fins."""
+    fins = request.getfixturevalue(fixture_name)
+    assert fins.n != 3
+
+    assert stochastic_class(fins, n=[3]).create_object().n == 3
 
 
 ## TRAPEZOIDAL FINS

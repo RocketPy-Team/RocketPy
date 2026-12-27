@@ -755,3 +755,65 @@ def test_mass_flow_rate_tank_without_discretization_callable():
     )
 
     assert tank.liquid_mass(3) == pytest.approx(20 - 5 * (1 - np.exp(-3)), abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    "attribute, gas_flow_out",
+    [
+        ("liquid_center_of_mass", 0),
+        ("gas_center_of_mass", 1e-4),
+        # Leaves 5e-6 kg of gas: the total mass is clamped, the gas volume is not
+        ("center_of_mass", 0.995e-4),
+    ],
+)
+def test_tank_center_of_mass_source_matches_clamped_values(attribute, gas_flow_out):
+    """The clamped centers of mass of a drained tank must be stored in the
+    Function source, not only in its evaluation, so that serialization and
+    Functions rebuilt from the source give the same values."""
+    tank = MassFlowRateBasedTank(
+        name="draining tank",
+        geometry=CylindricalTank(0.1, 1 / np.pi),
+        flux_time=(0, 10),
+        initial_liquid_mass=9,
+        initial_gas_mass=0.001,
+        liquid=Fluid("water", 1000),
+        gas=Fluid("air", 1),
+        liquid_mass_flow_rate_in=0,
+        liquid_mass_flow_rate_out=0.9,
+        gas_mass_flow_rate_in=0,
+        gas_mass_flow_rate_out=gas_flow_out,
+    )
+    center_of_mass = getattr(tank, attribute)
+
+    assert center_of_mass.source[-1, 1] == pytest.approx(center_of_mass(10))
+    npt.assert_allclose(
+        center_of_mass.source[:, 1], center_of_mass(center_of_mass.source[:, 0])
+    )
+
+
+@pytest.mark.parametrize(
+    "attribute", ["liquid_center_of_mass", "gas_center_of_mass", "center_of_mass"]
+)
+def test_tank_center_of_mass_without_discretization_stays_in_tank(attribute):
+    """With discretize=None the centers of mass use the few, uneven time steps
+    of the flow data, so they are interpolated linearly: a spline would go
+    far below the tank bottom between them."""
+    tank = MassFlowRateBasedTank(
+        name="sparse tank",
+        geometry=CylindricalTank(0.1, 1 / np.pi),
+        flux_time=(0, 10),
+        initial_liquid_mass=9,
+        initial_gas_mass=0.001,
+        liquid=Fluid("water", 1000),
+        gas=Fluid("air", 1),
+        liquid_mass_flow_rate_in=0,
+        liquid_mass_flow_rate_out=[(0, 0), (0.1, 1), (9, 1), (9.1, 0), (10, 0)],
+        gas_mass_flow_rate_in=0,
+        gas_mass_flow_rate_out=0,
+        discretize=None,
+    )
+    center_of_mass = getattr(tank, attribute)
+    values = center_of_mass(np.linspace(0, 10, 10001))
+
+    assert min(values) >= tank.geometry.bottom - 1e-12
+    assert max(values) <= tank.geometry.top + 1e-12
