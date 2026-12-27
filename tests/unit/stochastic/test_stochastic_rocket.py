@@ -14,6 +14,7 @@ from rocketpy.stochastic import (
     StochasticParachute,
     StochasticRailButtons,
     StochasticRocket,
+    StochasticSolidMotor,
     StochasticTrapezoidalFins,
 )
 
@@ -782,3 +783,81 @@ def test_rail_buttons_follow_the_radius_kept_when_configured(calisto):
     rocket = stochastic.create_object()
 
     assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius
+
+
+@pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
+def test_an_unsupported_motor_type_raises_a_typed_error(
+    request, calisto_robust, motor_fixture
+):
+    """The error names the rejected class and the supported motor types."""
+    motor = request.getfixturevalue(motor_fixture)
+    stochastic = StochasticRocket(rocket=calisto_robust)
+
+    with pytest.raises(StochasticTypeError) as excinfo:
+        stochastic.add_motor(motor, position=-1.0)
+
+    message = str(excinfo.value)
+    assert type(motor).__name__ in message
+    assert "SolidMotor" in message
+    assert "GenericMotor" in message
+
+
+@pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
+def test_a_rejected_motor_keeps_the_existing_one(request, calisto, motor_fixture):
+    """A rejected motor type or position leaves the stored motor in place."""
+    motor = request.getfixturevalue(motor_fixture)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.add_motor(calisto.motor, position=-1.0)
+    (original,) = stochastic.motors
+
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(motor, position=-1.0)
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(calisto.motor, position="aft")
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(original.component, position="aft")
+
+    (kept,) = stochastic.motors
+    assert kept.component is original.component
+
+
+def test_adding_the_same_motor_wrapper_twice_replaces_the_motor(calisto):
+    """``add_motor`` is documented to replace the existing motor, so the same
+    wrapper must be accepted a second time and stored only once.
+    """
+    stochastic = StochasticRocket(rocket=calisto)
+    wrapper = StochasticSolidMotor(solid_motor=calisto.motor)
+
+    with pytest.warns(
+        UserWarning,
+        match="Only one motor can be added to the stochastic rocket",
+    ):
+        stochastic.add_motor(wrapper, position=-1.0)
+        stochastic.add_motor(wrapper, position=-1.0)
+
+    (stored,) = stochastic.motors
+    assert stored.component is wrapper
+
+
+@pytest.mark.parametrize("position", [(-1.25, 0.001), [-1.25]])
+def test_a_nominal_motor_position_does_not_need_a_motor_on_the_rocket(
+    calisto_motorless, cesaroni_m1670, position
+):
+    """The input rocket's motor is only read when the nominal position is missing."""
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+
+    stochastic.add_motor(cesaroni_m1670, position=position)
+
+    (stored,) = stochastic.motors
+    assert stored.position[0] == -1.25
+
+
+@pytest.mark.parametrize("position", [None, 0.001])
+def test_a_missing_nominal_motor_position_needs_a_motor_on_the_rocket(
+    calisto_motorless, cesaroni_m1670, position
+):
+    """Without a nominal position there is no motor to take it from."""
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+
+    with pytest.raises(StochasticValueError):
+        stochastic.add_motor(cesaroni_m1670, position=position)
