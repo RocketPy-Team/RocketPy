@@ -12,6 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib import MatplotlibDeprecationWarning
+from matplotlib.patches import Ellipse
 
 from rocketpy.plots.monte_carlo_plots import _MonteCarloPlots
 from rocketpy.simulation import MonteCarlo
@@ -127,6 +128,28 @@ def test_ellipses_comparison_draws_over_an_image(mock_show, square_image):  # py
     other = MockMonteCarlo({**APOGEE, **IMPACT}, filename="other")
 
     assert monte_carlo.plots.ellipses_comparison(other, image=square_image) is None
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        {"apogee_x": [0, 100, 200, 100], "apogee_y": [0, 100, 0, -100]},
+        {"x_impact": [0, 100, 200, 100], "y_impact": [0, 100, 0, -100]},
+    ],
+    ids=["apogee", "impact"],
+)
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@patch("matplotlib.pyplot.show")
+def test_ellipses_are_drawn_only_for_the_available_set(mock_show, results):  # pylint: disable=unused-argument
+    """A missing set adds no ``nan`` ellipses to the axes."""
+    monte_carlo = MockMonteCarlo(results)
+    other = MockMonteCarlo(results, filename="other")
+
+    monte_carlo.plots.ellipses()
+    assert len(plt.gca().findobj(Ellipse)) == 3
+
+    monte_carlo.plots.ellipses_comparison(other)
+    assert len(plt.gca().findobj(Ellipse)) == 6
 
 
 def _box_plot_x_range(axes):
