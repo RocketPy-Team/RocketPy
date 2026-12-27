@@ -1,5 +1,6 @@
 import base64
 import codecs
+import numbers
 import re
 import tempfile
 import warnings
@@ -288,6 +289,10 @@ class Motor(ABC):
 
         # Inertia tensor setup
         inertia = (*dry_inertia, 0, 0, 0) if len(dry_inertia) == 3 else dry_inertia
+        if not all(np.isfinite(value) for value in inertia):
+            raise ValueError(
+                f"Dry inertia components must be finite numbers, got {dry_inertia!r}."
+            )
         self.dry_I_11 = inertia[0]
         self.dry_I_22 = inertia[1]
         self.dry_I_33 = inertia[2]
@@ -402,7 +407,7 @@ class Motor(ABC):
             Motor dry mass in kg.
         """
         if dry_mass is not None:
-            if isinstance(dry_mass, (int, float)):
+            if isinstance(dry_mass, numbers.Real):
                 self._dry_mass = dry_mass
             else:
                 raise ValueError("Dry mass must be a number.")
@@ -416,6 +421,9 @@ class Motor(ABC):
             ) - float(self.rse_motor_data["description"]["propellant_mass"])
         else:
             raise ValueError("Dry mass must be specified.")
+
+        if not np.isfinite(self._dry_mass):
+            raise ValueError("Dry mass must be a finite number.")
 
     @cached_property
     def total_impulse(self):

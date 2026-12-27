@@ -581,7 +581,7 @@ class Function:  # pylint: disable=too-many-public-methods
                 "of 1-D arrays representing the grid axes."
             )
 
-        axes = [np.asarray(ax) for ax in raw_axes]
+        axes = [np.asarray(ax, dtype=np.float64) for ax in raw_axes]
         grid_data = np.asarray(raw_data, dtype=np.float64)
 
         if len(axes) != grid_data.ndim:
@@ -595,12 +595,17 @@ class Function:  # pylint: disable=too-many-public-methods
                     f"Axis {i} has {len(ax)} points but grid dimension {i} has "
                     f"{grid_data.shape[i]} points."
                 )
+            if not np.all(np.isfinite(ax)):
+                raise ValueError(f"Axis {i} must contain only finite values.")
             if not np.all(np.diff(ax) > 0):
                 warnings.warn(
                     f"Axis {i} is not strictly sorted in ascending order. "
                     "RegularGridInterpolator requires sorted axes.",
                     UserWarning,
                 )
+
+        if not np.all(np.isfinite(grid_data)):
+            raise ValueError("Grid data must contain only finite values.")
 
         mesh = np.meshgrid(*axes, indexing="ij")
         domain_points = np.column_stack([m.ravel() for m in mesh])
@@ -3784,11 +3789,21 @@ class Function:  # pylint: disable=too-many-public-methods
                         "must be greater than or equal to the number of columns."
                     )
 
+            finite_rows = np.isfinite(source).all(axis=1)
+            if not finite_rows.all():
+                row = int(np.argmin(finite_rows))
+                raise ValueError(
+                    "Source must contain only finite values, "
+                    f"got {source[row].tolist()} at row index {row}."
+                )
+
             return source, inputs, outputs, None, None
 
         if isinstance(source, NUMERICAL_TYPES):
             # Return scalar directly — set_source will handle it as SCALAR
             scalar = complex(source) if np.iscomplexobj(source) else float(source)
+            if not np.isfinite(scalar):
+                raise ValueError("Source must be a finite number.")
             return scalar, inputs, outputs, None, None
 
         # If source is a callable function

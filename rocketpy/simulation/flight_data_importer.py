@@ -289,6 +289,20 @@ class FlightDataImporter:
         logger.debug("Attribute '%s' converted from %s to SI", name, unit)
         return converted
 
+    def __extract_finite_column(self, filepath, col, name, times, units):
+        """Extract one column as finite (time, value) pairs, or None to skip."""
+        try:
+            col_idx = self._original_columns[filepath].index(col)
+        except ValueError:
+            return None
+        values = self._data[filepath][:, col_idx]
+        if units and col in units:
+            values = self.__convert_to_si(values, name, units[col])
+        keep = np.isfinite(times) & np.isfinite(values)
+        if not keep.any():
+            return None
+        return np.column_stack((times[keep], values[keep]))
+
     def __create_attributes(self, filepath, interpolation, extrapolation):
         """Creates the attributes to emulate a Flight object.
 
@@ -333,26 +347,16 @@ class FlightDataImporter:
                 created.append(name)
                 continue
 
-            # Find the index of the current column in the filtered data
-            try:
-                col_idx = self._original_columns[filepath].index(col)
-            except ValueError:
-                # Unable to find the column in the header of the file
+            samples = self.__extract_finite_column(filepath, col, name, times, units)
+            if samples is None:
                 continue
-
-            # Extract values for the current column
-            values = self._data[filepath][:, col_idx]
-
-            # Convert units if necessary
-            if units and col in units:
-                values = self.__convert_to_si(values, name, units[col])
 
             # Create Function object and set as attribute
             setattr(
                 self,
                 name,
                 Function(
-                    np.column_stack((times, values)),
+                    samples,
                     "Time (s)",
                     FLIGHT_LABEL_MAP.get(name, name),
                     interpolation,

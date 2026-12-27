@@ -1,5 +1,6 @@
 import copy
 import warnings
+from fractions import Fraction
 from itertools import product
 from unittest.mock import patch
 
@@ -1522,3 +1523,47 @@ def test_static_margin_follows_surface_radius_changed_after_adding(
     changed.evaluate_static_margin()
 
     assert changed.static_margin(0) == pytest.approx(fresh.static_margin(0))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"radius": np.nan},
+        {"radius": np.inf},
+        {"mass": np.nan},
+        {"mass": np.inf},
+        {"inertia": (np.nan, 6.321, 0.034)},
+        {"inertia": (6.321, 6.321, 0.034, np.inf, 0, 0)},
+        {"power_off_drag": float("nan")},
+        {"power_on_drag": float("inf")},
+        {"power_off_drag": [[0, 0.5], [1, float("nan")]]},
+        {"power_off_drag": np.float32("nan")},
+    ],
+)
+def test_rocket_rejects_non_finite_inputs(kwargs):
+    """Rocket rejects non-finite radius, mass, inertia, and drag inputs."""
+    params = {
+        "radius": 0.0635,
+        "mass": 14.426,
+        "inertia": (6.321, 6.321, 0.034),
+        "power_off_drag": 0.5,
+        "power_on_drag": 0.5,
+        "center_of_mass_without_motor": 0,
+    }
+    params.update(kwargs)
+    with pytest.raises(ValueError, match="finite"):
+        Rocket(**params)
+
+
+def test_rocket_accepts_numpy_real_drag_zero_d_inertia_and_fraction():
+    """Rocket accepts NumPy real drag scalars, 0-d array inertia, and Fraction radius."""
+    rocket = Rocket(
+        radius=Fraction(127, 2000),
+        mass=14.426,
+        inertia=(np.array(6.321), np.array(6.321), np.array(0.034)),
+        power_off_drag=np.float32(0.5),
+        power_on_drag=np.int64(1),
+        center_of_mass_without_motor=0,
+    )
+    assert rocket.power_off_drag_7d(0, 0, 0, 1e6, 0, 0, 0) == pytest.approx(0.5)
+    assert rocket.power_on_drag_7d(0, 0, 0, 1e6, 0, 0, 0) == pytest.approx(1.0)
