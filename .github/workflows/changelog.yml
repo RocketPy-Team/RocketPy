@@ -15,35 +15,53 @@ permissions:
   contents: read
   pull-requests: read
 
+# Two runs at once would edit the same lines of CHANGELOG.md and the second
+# rebase would conflict. `max` keeps every pending run instead of only one.
+concurrency:
+  group: changelog
+  queue: max
+
 jobs:
   Changelog:
     if: github.repository == 'RocketPy-Team/RocketPy'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Find the merged pull request
-        id: pr
+      - name: Find the merged pull requests
+        id: prs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
-          # GitHub may take a few seconds to link the commit to its PR.
+          prs="${RUNNER_TEMP}/prs.json"
+          # GitHub may take a few seconds to link the commits to their PRs.
           for attempt in 1 2 3 4; do
-            gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" |
-              jq '[.[] | select(.base.ref == "develop" and .merged_at != null
-                    and .merge_commit_sha == env.GITHUB_SHA)][0] // empty' \
-              > "${RUNNER_TEMP}/pr.json"
-            [ -s "${RUNNER_TEMP}/pr.json" ] && break
+            status=0
+            jq -r '.commits[].id' "${GITHUB_EVENT_PATH}" |
+              while read -r sha; do
+                gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/pulls" || exit 1
+              done |
+              jq -s --slurpfile event "${GITHUB_EVENT_PATH}" '
+                [$event[0].commits[].id] as $pushed
+                | [add[]? | select(.base.ref == "develop" and .merged_at != null
+                    and (.merge_commit_sha | IN($pushed[])))]
+                | unique_by(.number) | sort_by(.merged_at)' \
+              > "${prs}" || status=$?
+            if [ "${status}" -eq 0 ] && [ "$(jq length "${prs}")" -gt 0 ]; then
+              break
+            fi
             sleep 10
           done
-          if [ ! -s "${RUNNER_TEMP}/pr.json" ]; then
-            echo "::notice::No pull request was merged by ${GITHUB_SHA}."
+          # A failed lookup fails the job, rather than reading as "no PR".
+          [ "${status}" -eq 0 ] || exit "${status}"
+          if [ "$(jq length "${prs}")" -eq 0 ]; then
+            echo "::notice::No pull request was merged by this push."
             exit 0
           fi
-          echo "number=$(jq .number "${RUNNER_TEMP}/pr.json")" >> "${GITHUB_OUTPUT}"
+          echo "numbers=$(jq -r 'map(.number) | join(" ")' "${prs}")" >> "${GITHUB_OUTPUT}"
 
       - name: Clone RocketPy
-        if: steps.pr.outputs.number
+        if: steps.prs.outputs.numbers
         uses: actions/checkout@v4
         with:
           repository: RocketPy-Team/RocketPy
@@ -54,34 +72,40 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Python
-        if: steps.pr.outputs.number
+        if: steps.prs.outputs.numbers
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install dependencies
-        if: steps.pr.outputs.number
+        if: steps.prs.outputs.numbers
         run: python -m pip install --upgrade pip "google-genai>=1.0.0"
 
       - name: Update Changelog
-        if: steps.pr.outputs.number
+        if: steps.prs.outputs.numbers
         env:
           # PR title/body are untrusted input, so they are passed via the
           # environment and consumed inside Python (never interpolated into the
           # shell). The script asks Gemini to format and place the entry, then
           # validates the result; if the key is missing or the model output is
           # rejected, it falls back to a safe deterministic insert.
-          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          PR_NUMBERS: ${{ steps.prs.outputs.numbers }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          PR_TITLE="$(jq -r .title "${RUNNER_TEMP}/pr.json")"
-          PR_LABELS="$(jq -r '[.labels[].name] | join(",")' "${RUNNER_TEMP}/pr.json")"
-          PR_BODY="$(jq -r '.body // ""' "${RUNNER_TEMP}/pr.json")"
-          export PR_TITLE PR_LABELS PR_BODY
-          python .github/scripts/update_changelog.py
+          export PR_NUMBER PR_TITLE PR_LABELS PR_BODY
+          for PR_NUMBER in ${PR_NUMBERS}; do
+            pr="$(jq --argjson n "${PR_NUMBER}" '.[] | select(.number == $n)' \
+              "${RUNNER_TEMP}/prs.json")"
+            PR_TITLE="$(jq -r .title <<< "${pr}")"
+            PR_LABELS="$(jq -r '[.labels[].name] | join(",")' <<< "${pr}")"
+            PR_BODY="$(jq -r '.body // ""' <<< "${pr}")"
+            python .github/scripts/update_changelog.py
+          done
 
       - name: Push Changes
-        if: steps.pr.outputs.number
+        if: steps.prs.outputs.numbers
+        env:
+          PR_NUMBERS: ${{ steps.prs.outputs.numbers }}
         run: |
           if git diff --quiet -- CHANGELOG.md; then
             echo "CHANGELOG.md unchanged (duplicate or no-op) — nothing to commit."
@@ -91,7 +115,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add CHANGELOG.md
-          git commit -m "DOC: update changelog for PR #${{ steps.pr.outputs.number }}"
+          git commit -m "DOC: update changelog for PR #${PR_NUMBERS// /, #}"
 
           # Survive races: if another PR merged into develop after our checkout,
           # the first push is rejected (non-fast-forward). Rebase and retry.
