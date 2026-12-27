@@ -195,13 +195,16 @@ are either:
 - A RocketPy :class:`rocketpy.Function` object, or
 - A tuple of ``(time_array, data_array)``
 
+As in the :class:`rocketpy.Flight` class, ``"z"`` is the height above sea level and
+``"altitude"`` is the height above ground level.
+
 Let's create some synthetic external data to demonstrate the comparison process:
 
 .. jupyter-execute::
 
     # Generate synthetic external data with realistic noise
     time_external = np.linspace(0, flight.t_final, 80)  # Different time steps
-    external_altitude = flight.z(time_external) + np.random.normal(0, 3, 80)  # Add 3 m noise
+    external_altitude = flight.altitude(time_external) + np.random.normal(0, 3, 80)  # Add 3 m noise
     external_velocity = flight.vz(time_external) + np.random.normal(0, 0.5, 80)  # Add 0.5 m/s noise
 
     # Add external data to comparator
