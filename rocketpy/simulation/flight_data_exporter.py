@@ -89,7 +89,8 @@ class FlightDataExporter:
             Names of the data variables which shall be exported. Must be Flight
             class attributes which are instances of the Function class. Usage
             example: test_flight.export_data('test.csv', 'z', 'angle_of_attack',
-            'mach_number').
+            'mach_number'). If none is given, the state variables are exported:
+            position, velocity, quaternions and angular velocity.
         time_step : float, optional
             Time step desired for the data. If None, all integration time steps
             will be exported. Otherwise, linear interpolation is carried out to
@@ -109,6 +110,9 @@ class FlightDataExporter:
                 "X (m),"
                 "Y (m),"
                 "Z (m),"
+                "Vx (m/s),"
+                "Vy (m/s),"
+                "Vz (m/s),"
                 "E0,"
                 "E1,"
                 "E2,"
@@ -120,7 +124,7 @@ class FlightDataExporter:
             return
 
         # Not so fast evaluation for general case
-        if variables is None:
+        if not variables:
             variables = [
                 "x",
                 "y",
