@@ -1011,6 +1011,11 @@ class MassFlowRateBasedTank(Tank):
                 + f"the tank top at {diff_up.x_array[np.argmax(diff_up.y_array)]:.3f} s."
             )
 
+        # Without discretization the time steps are those of the input data,
+        # which can be few and uneven, so a spline could overshoot them
+        if not self.discretize:
+            liquid_height.set_interpolation("linear")
+
         return liquid_height
 
     @funcify_method("Time (s)", "Gas Height (m)")

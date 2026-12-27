@@ -817,3 +817,27 @@ def test_tank_center_of_mass_without_discretization_stays_in_tank(attribute):
 
     assert min(values) >= tank.geometry.bottom - 1e-12
     assert max(values) <= tank.geometry.top + 1e-12
+
+
+def test_tank_liquid_height_without_discretization_stays_in_tank():
+    """With discretize=None, liquid_height uses the few, uneven time steps of
+    the flow data, so it must be interpolated linearly instead of overshooting
+    below the tank bottom or above the tank top between data points."""
+    tank = MassFlowRateBasedTank(
+        name="t",
+        geometry=CylindricalTank(0.1, 1 / np.pi),
+        flux_time=(0, 10),
+        initial_liquid_mass=9,
+        initial_gas_mass=0.001,
+        liquid=Fluid("W", 1000),
+        gas=Fluid("A", 1),
+        liquid_mass_flow_rate_in=0,
+        gas_mass_flow_rate_in=0,
+        gas_mass_flow_rate_out=0,
+        liquid_mass_flow_rate_out=[(0, 0), (0.1, 1), (9, 1), (9.1, 0), (10, 0)],
+        discretize=None,
+    )
+    values = tank.liquid_height(np.linspace(0, 10, 10001))
+
+    assert min(values) >= tank.geometry.bottom - 1e-12
+    assert max(values) <= tank.geometry.top + 1e-12
