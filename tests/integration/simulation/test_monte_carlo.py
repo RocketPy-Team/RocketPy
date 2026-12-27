@@ -8,8 +8,13 @@ import numpy as np
 import pytest
 
 from rocketpy.rocket.components import Components
-from rocketpy.simulation import MonteCarlo
-from rocketpy.stochastic import StochasticEnvironment
+from rocketpy.simulation import Flight, MonteCarlo
+from rocketpy.stochastic import (
+    StochasticEnvironment,
+    StochasticFlight,
+    StochasticHybridMotor,
+    StochasticRocket,
+)
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -44,6 +49,49 @@ def test_monte_carlo_simulate(monte_carlo_calisto, parallel):
         -5.234,
         rtol=0.2,
     )
+
+
+def test_monte_carlo_simulate_hybrid_motor(
+    example_plain_env,
+    calisto_hybrid_modded,
+    hybrid_motor,
+    calisto_nose_cone,
+    calisto_trapezoidal_fins,
+    tmp_path,
+):
+    """Flies a rocket with a stochastic hybrid motor, and checks that each
+    simulation logs the tank position it drew and flies its own motor."""
+    calisto_hybrid_modded.add_surfaces(
+        [calisto_nose_cone, calisto_trapezoidal_fins], [1.160, -1.168]
+    )
+    rocket = StochasticRocket(calisto_hybrid_modded)
+    rocket.add_motor(
+        StochasticHybridMotor(hybrid_motor, dry_mass=0.2, tank_position=0.01),
+        position=0.001,
+    )
+    rocket.add_nose(calisto_nose_cone)
+    rocket.add_trapezoidal_fins(calisto_trapezoidal_fins)
+    flight = Flight(
+        rocket=calisto_hybrid_modded,
+        environment=example_plain_env,
+        rail_length=5.2,
+        terminate_on_apogee=True,
+    )
+    monte_carlo = MonteCarlo(
+        filename=str(tmp_path / "hybrid"),
+        environment=StochasticEnvironment(example_plain_env),
+        rocket=rocket,
+        flight=StochasticFlight(flight),
+    )
+
+    monte_carlo.simulate(number_of_simulations=3, random_seed=42)
+
+    positions = [log["motors"][0]["tank_0_position"] for log in monte_carlo.inputs_log]
+    assert monte_carlo.num_of_loaded_sims == 3
+    assert not monte_carlo.errors_log
+    assert len(set(positions)) == 3
+    assert positions == pytest.approx([0.3] * 3, abs=0.06)
+    assert len(set(monte_carlo.results["apogee"])) == 3
 
 
 def test_monte_carlo_set_inputs_log(monte_carlo_calisto):
