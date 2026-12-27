@@ -1,6 +1,7 @@
 """Defines the StochasticRocket class."""
 
 import warnings
+from math import isclose
 
 from rocketpy.control import _Controller
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
@@ -33,7 +34,7 @@ from .stochastic_aero_surfaces import (
     StochasticTail,
     StochasticTrapezoidalFins,
 )
-from .stochastic_model import StochasticModel
+from .stochastic_model import _OMITTED, StochasticModel
 from .stochastic_parachute import StochasticParachute
 from .stochastic_solid_motor import StochasticSolidMotor
 
@@ -573,27 +574,27 @@ class StochasticRocket(StochasticModel):
         self.air_brakes.append(air_brakes)
         self.air_brake_controller = controller
 
-    def add_cp_eccentricity(self, x=None, y=None):
+    def add_cp_eccentricity(self, x=_OMITTED, y=_OMITTED):
         """Moves line of action of aerodynamic forces to simulate an
         eccentricity in the position of the center of pressure relative
         to the center of dry mass of the rocket.
 
         Parameters
         ----------
-        x : tuple, list, int, float, optional
+        x : tuple, list, int, float, None, optional
             Distance in meters by which the CP is to be translated in
             the x direction relative to the center of dry mass axial line.
             The x axis is defined according to the body axes coordinate system.
-        y : tuple, list, int, float, optional
+        y : tuple, list, int, float, None, optional
             Distance in meters by which the CP is to be translated in
             the y direction relative to the center of dry mass axial line.
             The y axis is defined according to the body axes coordinate system.
 
 
         Calling this again replaces what was configured before. An axis left
-        out keeps the setting it already had, since ``None`` is what an omitted
-        argument arrives as and cannot be told apart from one written by hand.
-        Taking an axis away again is not supported (#1171).
+        out keeps the setting it already had, while passing ``None`` removes
+        it, so that axis is no longer randomized and stays at the value of the
+        deterministic rocket.
 
         Returns
         -------
@@ -608,18 +609,18 @@ class StochasticRocket(StochasticModel):
         )
         return self
 
-    def add_thrust_eccentricity(self, x=None, y=None):
+    def add_thrust_eccentricity(self, x=_OMITTED, y=_OMITTED):
         """Moves line of action of thrust forces to simulate a
         misalignment of the thrust vector and the center of dry mass.
 
         Parameters
         ----------
-        x : tuple, list, int, float, optional
+        x : tuple, list, int, float, None, optional
             Distance in meters by which the line of action of the
             thrust force is to be translated in the x direction
             relative to the center of dry mass axial line. The x axis
             is defined according to the body axes coordinate system.
-        y : tuple, list, int, float, optional
+        y : tuple, list, int, float, None, optional
             Distance in meters by which the line of action of the
             thrust force is to be translated in the y direction
             relative to the center of dry mass axial line. The y axis
@@ -627,9 +628,9 @@ class StochasticRocket(StochasticModel):
 
 
         Calling this again replaces what was configured before. An axis left
-        out keeps the setting it already had, since ``None`` is what an omitted
-        argument arrives as and cannot be told apart from one written by hand.
-        Taking an axis away again is not supported (#1171).
+        out keeps the setting it already had, while passing ``None`` removes
+        it, so that axis is no longer randomized and stays at the value of the
+        deterministic rocket.
 
         Returns
         -------
@@ -861,8 +862,11 @@ class StochasticRocket(StochasticModel):
         lower_button_position_rnd = self._randomize_position(
             component_stochastic_rail_buttons.position
         )
+        if isinstance(lower_button_position_rnd, Vector):
+            lower_button_position_rnd = lower_button_position_rnd.z
         upper_button_position_rnd = (
-            rail_buttons.buttons_distance + lower_button_position_rnd
+            abs(rail_buttons.buttons_distance) * self.obj._csys
+            + lower_button_position_rnd
         )
         self.last_rnd_dict["rail_buttons"].append(stochastic_rail_buttons.last_rnd_dict)
         self.last_rnd_dict["rail_buttons"][-1]["lower_button_position"] = (
@@ -972,11 +976,17 @@ class StochasticRocket(StochasticModel):
                 lower_button_position_rnd,
                 upper_button_position_rnd,
             ) = self._create_rail_buttons(component_rail_buttons)
+            # Buttons on the body follow its sampled radius
+            radius = component_rail_buttons.component.obj.rocket_radius
+            if radius is not None and isclose(radius, self._nominal("radius")):
+                radius = None
             rocket.set_rail_buttons(
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
+                radius=radius,
                 button_height=rail_buttons.button_height,
+                name=rail_buttons.name,
             )
 
         for parachute in self.parachutes:

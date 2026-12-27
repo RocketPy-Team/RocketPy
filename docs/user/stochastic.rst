@@ -86,7 +86,10 @@ passed in a few different ways:
 4. **As a list of values**: \
     The values will be randomly chosen from this list and \
     used as the parameter value during the simulation. You cannot assign standard \
-    deviations when using lists, nor can you assign different distribution types.
+    deviations when using lists, nor can you assign different distribution types. \
+    The exceptions are ``grain_number``, the nose cone ``kind`` and the number of \
+    fins ``n``: they are design choices, so only a single-item list is accepted, \
+    e.g. ``n=[4]``.
 
 5. **A CustomSampler object**: \
     An object from a class that inherits from ``CustomSampler``. This object \

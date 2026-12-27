@@ -315,6 +315,13 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
 
         return index
 
+    def __longitude_near(self, file_longitude):
+        """Launch site longitude in the convention of the weather file, given
+        one of the file longitudes next to it. Example: -10 becomes 350 if the
+        file ranges from 0 to 360."""
+        turns = round((file_longitude - self.longitude) / 360)
+        return self.longitude + 360 * turns
+
     def __extract_surface_data_value(
         self, surface_data, variable, indices, lon_array, lat_array
     ):
@@ -346,14 +353,15 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         variable_data = surface_data[variable]
 
         # Get values for variable on the four nearest points
-        z11 = variable_data[time_index, lon_index - 1, lat_index - 1]
-        z12 = variable_data[time_index, lon_index - 1, lat_index]
-        z21 = variable_data[time_index, lon_index, lat_index - 1]
-        z22 = variable_data[time_index, lon_index, lat_index]
+        # The file stores latitude before longitude
+        z11 = variable_data[time_index, lat_index - 1, lon_index - 1]
+        z12 = variable_data[time_index, lat_index, lon_index - 1]
+        z21 = variable_data[time_index, lat_index - 1, lon_index]
+        z22 = variable_data[time_index, lat_index, lon_index]
 
         # Compute interpolated value on desired lat lon pair
         value = bilinear_interpolation(
-            x=self.longitude,
+            x=self.__longitude_near(lon_array[lon_index]),
             y=self.latitude,
             x1=lon_array[lon_index - 1],
             x2=lon_array[lon_index],
@@ -398,14 +406,15 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         variable_data = pressure_level_data[variable]
 
         # Get values for variable on the four nearest points
-        z11 = variable_data[time_index, :, lon_index - 1, lat_index - 1]
-        z12 = variable_data[time_index, :, lon_index - 1, lat_index]
-        z21 = variable_data[time_index, :, lon_index, lat_index - 1]
-        z22 = variable_data[time_index, :, lon_index, lat_index]
+        # The file stores latitude before longitude
+        z11 = variable_data[time_index, :, lat_index - 1, lon_index - 1]
+        z12 = variable_data[time_index, :, lat_index, lon_index - 1]
+        z21 = variable_data[time_index, :, lat_index - 1, lon_index]
+        z22 = variable_data[time_index, :, lat_index, lon_index]
 
         # Compute interpolated value on desired lat lon pair
         value_list_as_a_function_of_pressure_level = bilinear_interpolation(
-            x=self.longitude,
+            x=self.__longitude_near(lon_array[lon_index]),
             y=self.latitude,
             x1=lon_array[lon_index - 1],
             x2=lon_array[lon_index],
@@ -1775,7 +1784,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         for date, val in self.converted_surface_data.items():
             for hour, sub_val in val.items():
                 history[hour][date] = sub_val["surface_temperature"]
-        return history
+        return dict(sorted(history.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_temperature_by_hour(self):
@@ -1871,7 +1880,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     sub_val["surface10m_wind_velocity_x"] ** 2
                     + sub_val["surface10m_wind_velocity_y"] ** 2
                 ) ** 0.5
-        return dictionary
+        return dict(sorted(dictionary.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_surface_10m_wind_speed_by_hour(self):
@@ -1967,7 +1976,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
                     sub_val["surface100m_wind_velocity_x"] ** 2
                     + sub_val["surface100m_wind_velocity_y"] ** 2
                 ) ** 0.5
-        return dictionary
+        return dict(sorted(dictionary.items(), key=lambda item: int(item[0])))
 
     @cached_property
     def average_surface_100m_wind_speed_by_hour(self):

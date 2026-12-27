@@ -161,10 +161,14 @@ class Rocket:
         loaded with propellant in units of rocket diameter or calibers.
     Rocket.power_off_drag : Function
         Rocket's drag coefficient as a function of Mach number when the
-        motor is off. Alias for ``power_off_drag_by_mach``.
+        motor is off. Alias for ``power_off_drag_by_mach``. Assigning a new
+        value (number, callable, CSV path, list, or Function) rebuilds both
+        this Mach-only alias and the 7-D drag used by ``Flight``.
     Rocket.power_on_drag : Function
         Rocket's drag coefficient as a function of Mach number when the
-        motor is on. Alias for ``power_on_drag_by_mach``.
+        motor is on. Alias for ``power_on_drag_by_mach``. Assigning a new
+        value (number, callable, CSV path, list, or Function) rebuilds both
+        this Mach-only alias and the 7-D drag used by ``Flight``.
     Rocket.power_off_drag_input : int, float, callable, string, array, Function
         Original user input for rocket's drag coefficient when the motor is
         off. Preserved for reconstruction and Monte Carlo workflows.
@@ -179,8 +183,10 @@ class Rocket:
         (alpha, beta, mach, reynolds, pitch_rate, yaw_rate, roll_rate).
     Rocket.power_off_drag_by_mach : Function
         Rocket's drag coefficient with motor off as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_off_drag``.
     Rocket.power_on_drag_by_mach : Function
         Rocket's drag coefficient with motor on as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_on_drag``.
     Rocket.rail_buttons : RailButtons
         RailButtons object containing the rail buttons information.
     Rocket.motor : Motor
@@ -396,33 +402,8 @@ class Rocket:
         )
 
         # Define aerodynamic drag coefficients
-        # Coefficients used during flight simulation
-        self.power_off_drag_7d = self.__process_drag_input(
-            power_off_drag, "Drag Coefficient with Power Off"
-        )
-        self.power_on_drag_7d = self.__process_drag_input(
-            power_on_drag, "Drag Coefficient with Power On"
-        )
-        self.power_on_drag_by_mach = Function(
-            lambda mach: self.power_on_drag_7d(0, 0, mach, 0, 0, 0, 0),
-            inputs="Mach Number",
-            outputs="Drag Coefficient with Power On",
-            interpolation="linear",
-            extrapolation="constant",
-        )
-        self.power_off_drag_by_mach = Function(
-            lambda mach: self.power_off_drag_7d(0, 0, mach, 0, 0, 0, 0),
-            inputs="Mach Number",
-            outputs="Drag Coefficient with Power Off",
-            interpolation="linear",
-            extrapolation="constant",
-        )
-        # Saving raw user input for reconstruction and Monte Carlo
-        self._power_off_drag_input = power_off_drag
-        self._power_on_drag_input = power_on_drag
-        # Public API attributes: keep as Function (Mach-only) for backward compatibility
-        self.power_off_drag = self.power_off_drag_by_mach
-        self.power_on_drag = self.power_on_drag_by_mach
+        self._set_power_off_drag_from_input(power_off_drag)
+        self._set_power_on_drag_from_input(power_on_drag)
 
         # Create a, possibly, temporary empty motor
         # self.motors = Components()  # currently unused, only 1 motor is supported
@@ -495,6 +476,107 @@ class Rocket:
     def tails(self):
         """A list with all the tails currently added to the rocket"""
         return self.aerodynamic_surfaces.get_by_type(Tail)
+
+    @property
+    def power_off_drag(self):
+        """Mach-only drag coefficient with motor off.
+
+        Assigning a new value (number, callable, CSV path, list, or
+        Function) rebuilds both this alias and the 7-D drag used by
+        ``Flight``.
+        """
+        return self._power_off_drag_by_mach
+
+    @power_off_drag.setter
+    def power_off_drag(self, input_data):
+        self._set_power_off_drag_from_input(input_data)
+
+    @property
+    def power_on_drag(self):
+        """Mach-only drag coefficient with motor on.
+
+        Assigning a new value (number, callable, CSV path, list, or
+        Function) rebuilds both this alias and the 7-D drag used by
+        ``Flight``.
+        """
+        return self._power_on_drag_by_mach
+
+    @power_on_drag.setter
+    def power_on_drag(self, input_data):
+        self._set_power_on_drag_from_input(input_data)
+
+    @property
+    def power_off_drag_7d(self):
+        return self._power_off_drag_7d
+
+    @power_off_drag_7d.setter
+    def power_off_drag_7d(self, drag_7d):
+        self._set_drag_7d_and_mach_alias("off", drag_7d)
+
+    @property
+    def power_on_drag_7d(self):
+        return self._power_on_drag_7d
+
+    @power_on_drag_7d.setter
+    def power_on_drag_7d(self, drag_7d):
+        self._set_drag_7d_and_mach_alias("on", drag_7d)
+
+    @property
+    def power_off_drag_by_mach(self):
+        """Read-only Mach-only drag coefficient with motor off.
+
+        Set the drag through ``power_off_drag`` instead.
+        """
+        return self._power_off_drag_by_mach
+
+    @property
+    def power_on_drag_by_mach(self):
+        """Read-only Mach-only drag coefficient with motor on.
+
+        Set the drag through ``power_on_drag`` instead.
+        """
+        return self._power_on_drag_by_mach
+
+    def _set_drag_7d_and_mach_alias(self, which, drag_7d):
+        """Store a 7-D drag function and rebuild the Mach-only alias from it.
+
+        The alias captures ``drag_7d`` at build time so later assignment
+        (including ``power_off_drag *= k``) cannot form a cycle through
+        ``self.power_off_drag_7d``.
+        """
+        if which == "off":
+            label = "Drag Coefficient with Power Off"
+        else:
+            label = "Drag Coefficient with Power On"
+        alias = Function(
+            lambda mach: drag_7d(0, 0, mach, 0, 0, 0, 0),
+            inputs="Mach Number",
+            outputs=label,
+            interpolation="linear",
+            extrapolation="constant",
+        )
+        if which == "off":
+            self._power_off_drag_7d = drag_7d
+            self._power_off_drag_by_mach = alias
+        else:
+            self._power_on_drag_7d = drag_7d
+            self._power_on_drag_by_mach = alias
+
+    def _set_power_off_drag_from_input(self, input_data):
+        """Rebuild power-off drag used in simulation and Mach-only alias."""
+        drag_7d = self.__process_drag_input(
+            input_data, "Drag Coefficient with Power Off"
+        )
+        self._power_off_drag_input = input_data
+        self._set_drag_7d_and_mach_alias("off", drag_7d)
+
+    def _set_power_on_drag_from_input(self, input_data):
+        """Rebuild power-on drag used in simulation and Mach-only alias."""
+        drag_7d = self.__process_drag_input(
+            input_data, "Drag Coefficient with Power On"
+        )
+        self._power_on_drag_input = input_data
+        self._set_drag_7d_and_mach_alias("on", drag_7d)
 
     def evaluate_total_mass(self):
         """Calculates and returns the rocket's total mass. The total
@@ -1046,12 +1128,15 @@ class Rocket:
 
         Notes
         -----
-        1. The `com_to_cdm_function` plus `center_of_mass` should be equal
-        to `center_of_dry_mass_position` at every time step.
-        2. The function uses 1000 linear samples over the burn interval,
-        sampled mass/position domains and declared tank-flux intervals.
-        Constant extrapolation applies outside that range. Its second
-        derivative between samples is zero.
+        1. The `com_to_cdm_function` plus `center_of_mass` equals
+        `center_of_dry_mass_position`. This is exact at the times stored in
+        the function and, between them, holds to within the error of a
+        straight line drawn from one stored time to the next.
+        2. The function is stored as a table of values over the time in which
+        the propellant mass changes (the burn and the flow of each tank). It
+        is constant before and after that time. The stored times are those of
+        the thrust curve and of the propellant and tank data, plus 1000 evenly
+        spaced ones that keep it accurate where those data are sparse.
 
         Returns
         -------
@@ -1068,17 +1153,30 @@ class Rocket:
             * self.motor.propellant_mass
             / self.total_mass
         )
-        bounds = list(self.motor.burn_time)
-        for function in (
+        # Sampled with straight lines between points, so ignition and burnout
+        # give no acceleration spike. The even grid is needed because the offset
+        # curves between two points even when the propellant mass does not.
+        functions = [
+            self.motor.thrust,
             self.motor.propellant_mass,
             self.center_of_propellant_position,
-        ):
-            if function.is_array_source():
-                bounds.extend(function.x_array[[0, -1]])
+        ]
+        times = list(self.motor.burn_time)
+        if hasattr(self.motor, "solid"):  # the grain of a hybrid motor
+            functions.append(self.motor.solid.propellant_mass)
         for positioned_tank in getattr(self.motor, "positioned_tanks", []):
-            bounds.extend(positioned_tank["tank"].flux_time)
-        start, end = min(bounds), max(bounds)
-        self.com_to_cdm_function.set_discrete(start, end, 1000, "linear", "constant")
+            tank = positioned_tank["tank"]
+            times.extend(tank.flux_time)
+            functions.append(tank.fluid_mass)
+        for function in functions:
+            if function.is_array_source():
+                times.extend(function.x_array)
+        times = np.union1d(times, np.linspace(min(times), max(times), 1000))
+        self.com_to_cdm_function = Function(
+            np.column_stack([times, self.com_to_cdm_function(times)]),
+            interpolation="linear",
+            extrapolation="constant",
+        )
         self.com_to_cdm_function.set_inputs("Time (s)")
         self.com_to_cdm_function.set_outputs("Z Coordinate COM to CDM (m)")
         self.com_to_cdm_function.set_title("Z Coordinate COM to CDM")
@@ -2002,6 +2100,7 @@ class Rocket:
         angular_position=45,
         radius=None,
         button_height=None,
+        name="Rail Buttons",
     ):
         """Adds rail buttons to the rocket, allowing for the calculation of
         forces exerted by them when the rocket is sliding in the launch rail.
@@ -2033,6 +2132,8 @@ class Rocket:
             surface to the rail contact point, in meters. Used to calculate the
             bending moments at the attachment points, which are reported as zero
             when it is None. Default is None.
+        name : str, optional
+            Name of the rail buttons. Default is "Rail Buttons".
 
         See Also
         --------
@@ -2049,6 +2150,7 @@ class Rocket:
             buttons_distance=buttons_distance,
             angular_position=angular_position,
             button_height=button_height,
+            name=name,
             rocket_radius=radius,
         )
         self.rail_buttons = Components()
@@ -2360,6 +2462,7 @@ class Rocket:
                 angular_position=button.angular_position,
                 radius=button.rocket_radius,
                 button_height=button.button_height,
+                name=button.name,
             )
 
         for parachute in data["parachutes"]:
@@ -2638,7 +2741,7 @@ class Rocket:
                 "grid; using scattered interpolation. Drag coefficient values "
                 "may differ both between and outside the tabulated points.",
                 UserWarning,
-                stacklevel=4,
+                stacklevel=5,
             )
             csv_func = Function(
                 file_path,

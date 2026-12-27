@@ -357,20 +357,7 @@ def fin_flutter_analysis(
     """
     # Collect the distinct geometries of every trapezoidal fin set and
     # individual fin
-    if fins is None:
-        fin_surfaces = flight.rocket.aerodynamic_surfaces.get_by_type(
-            (TrapezoidalFins, TrapezoidalFin)
-        )
-    else:
-        fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
-        if not fin_surfaces:
-            raise ValueError("fins must contain at least one fin set or fin.")
-        for fin in fin_surfaces:
-            if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
-                raise TypeError(
-                    "fins must be TrapezoidalFins or TrapezoidalFin objects, "
-                    f"got {type(fin).__name__}."
-                )
+    fin_surfaces = _flutter_fin_surfaces(flight, fins)
     fin_geometries = []
     for aero_surface in fin_surfaces:
         geometry = (aero_surface.root_chord, aero_surface.tip_chord, aero_surface.span)
@@ -426,6 +413,25 @@ def fin_flutter_analysis(
     # silently discarded (they were previously only returned when
     # ``see_graphs=False`` and otherwise only logged at INFO level).
     return flutter_mach, safety_factor
+
+
+def _flutter_fin_surfaces(flight, fins):
+    """Returns the fin sets and fins to analyze in ``fin_flutter_analysis``:
+    the given ``fins``, or all trapezoidal fins of the rocket if None."""
+    if fins is None:
+        return flight.rocket.aerodynamic_surfaces.get_by_type(
+            (TrapezoidalFins, TrapezoidalFin)
+        )
+    fin_surfaces = list(fins) if isinstance(fins, (list, tuple)) else [fins]
+    if not fin_surfaces:
+        raise ValueError("fins must contain at least one fin set or fin.")
+    for fin in fin_surfaces:
+        if not isinstance(fin, (TrapezoidalFins, TrapezoidalFin)):
+            raise TypeError(
+                "fins must be TrapezoidalFins or TrapezoidalFin objects, "
+                f"got {type(fin).__name__}."
+            )
+    return fin_surfaces
 
 
 def _flutter_geometry_factor(geometry):
@@ -613,13 +619,107 @@ def _flutter_prints(
     )
 
 
+def _set_mass_without_motor(rocket, mass):
+    """Set the mass of a rocket without motor and update all dependent values."""
+    rocket.mass = float(mass)
+    rocket.evaluate_dry_mass()
+    rocket.evaluate_structural_mass_ratio()
+    rocket.evaluate_total_mass()
+    rocket.evaluate_center_of_dry_mass()
+    rocket.evaluate_nozzle_to_cdm()
+    rocket.evaluate_center_of_mass()
+    rocket.evaluate_dry_inertias()
+    rocket.evaluate_inertias()
+    rocket.evaluate_reduced_mass()
+    rocket.evaluate_thrust_to_weight()
+    rocket.evaluate_center_of_pressure()
+    old_cp_to_cdm = dict(rocket.surfaces_cp_to_cdm)
+    rocket.evaluate_surfaces_cp_to_cdm()
+    # Re-evaluating applies cm_eccentricity again, so keep x and y as built
+    for surface, old in old_cp_to_cdm.items():
+        new = rocket.surfaces_cp_to_cdm[surface]
+        rocket.surfaces_cp_to_cdm[surface] = type(new)([old.x, old.y, new.z])
+    rocket.evaluate_stability_margin()
+    rocket.evaluate_static_margin()
+    rocket.evaluate_com_to_cdm_function()
+    rocket.evaluate_nozzle_gyration_tensor()
+
+
+def _simulate_by_mass(flight, masses, output, from_rail=False):
+    """Repeat a flight up to apogee with other masses of its rocket.
+
+    Parameters
+    ----------
+    flight : rocketpy.Flight
+        Flight to repeat, with its launch conditions and solver settings. Its
+        rocket gets its mass back afterwards.
+    masses : iterable
+        Masses of the rocket without motor, in kilograms (kg).
+    output : callable
+        Function that receives each simulated Flight and returns a number.
+    from_rail : bool, optional
+        Whether each simulation starts on the launch rail, also when the flight
+        has an ``initial_solution``. Default is False.
+
+    Returns
+    -------
+    numpy.ndarray
+        The output of each simulation, in the order of the masses.
+    """
+    # Imported lazily to avoid a circular import (Flight imports utilities).
+    from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
+
+    settings = {
+        name: getattr(flight, name)
+        for name in (
+            "rail_length",
+            "inclination",
+            "heading",
+            "max_time_step",
+            "min_time_step",
+            "rtol",
+            "atol",
+            "time_overshoot",
+            "equations_of_motion",
+            "ode_solver",
+            "simulation_mode",
+        )
+        # A flight loaded from a file lacks the last three: use the defaults.
+        if hasattr(flight, name)
+    }
+    # Another mass may reach apogee after a max_time that suits this flight, so
+    # never go below the default of Flight.
+    settings["max_time"] = max(flight.max_time, 600)
+    if not from_rail and getattr(flight, "_initial_solution_given", False):
+        settings["initial_solution"] = flight.initial_solution
+
+    # Simulate the flight's own rocket, not a copy: controllers and triggers may
+    # hold references to its parts.
+    rocket = flight.rocket
+    original_mass = rocket.mass
+    results = []
+    try:
+        for mass in masses:
+            _set_mass_without_motor(rocket, mass)
+            test_flight = Flight(
+                rocket=rocket,
+                environment=flight.env,
+                terminate_on_apogee=True,
+                **settings,
+            )
+            results.append(output(test_flight))
+    finally:
+        _set_mass_without_motor(rocket, original_mass)
+    return np.array(results)
+
+
 def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     """Returns a Function object that estimates the apogee of a rocket given
     its mass (no motor). The function will use the rocket's mass as the
     independent variable and the estimated apogee as the dependent variable.
-    The function will use the rocket's environment and inclination to estimate
-    the apogee. This is useful when you want to adjust the rocket's mass to
-    reach a specific apogee.
+    Each simulation repeats the given flight, with its environment, launch
+    conditions and solver settings, until apogee. This is useful when you want
+    to adjust the rocket's mass to reach a specific apogee.
 
     Parameters
     ----------
@@ -648,33 +748,8 @@ def apogee_by_mass(flight, min_mass, max_mass, points=10, plot=True):
         Function object containing the estimated apogee as a function of the
         rocket's mass (without motor nor propellant).
     """
-    # Imported lazily to avoid a circular import (Flight imports utilities).
-    from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
-
-    rocket = flight.rocket
-
-    def apogee(mass):
-        # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
-        # Then we can run the flight simulation
-        test_flight = Flight(
-            rocket=rocket,
-            environment=flight.env,
-            rail_length=flight.rail_length,
-            inclination=flight.inclination,
-            heading=flight.heading,
-            terminate_on_apogee=True,
-        )
-        return test_flight.apogee - flight.env.elevation
-
     x = np.linspace(min_mass, max_mass, points)
-    y = np.array([apogee(m) for m in x])
+    y = _simulate_by_mass(flight, x, lambda f: f.apogee - f.env.elevation)
     source = np.array(list(zip(x, y)), dtype=np.float64)
 
     retfunc = Function(
@@ -689,9 +764,11 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
     """Returns a Function object that estimates the liftoff speed of a rocket
     given its mass (without motor). The function will use the rocket's mass as
     the independent variable and the estimated liftoff speed as the dependent
-    variable. The function will use the rocket's environment and inclination
-    to estimate the liftoff speed. This is useful when you want to adjust the
-    rocket's mass to reach a specific liftoff speed.
+    variable. Each simulation repeats the given flight, with its environment,
+    launch conditions and solver settings, until apogee. Each simulation starts
+    on the launch rail, also when the flight has an ``initial_solution``. This is
+    useful when you want to adjust the rocket's mass to reach a specific liftoff
+    speed.
 
     Parameters
     ----------
@@ -721,33 +798,8 @@ def liftoff_speed_by_mass(flight, min_mass, max_mass, points=10, plot=True):
         Function object containing the estimated liftoff speed as a function of
         the rocket's mass (without motor nor propellant).
     """
-    # Imported lazily to avoid a circular import (Flight imports utilities).
-    from .simulation.flight import Flight  # pylint: disable=import-outside-toplevel
-
-    rocket = flight.rocket
-
-    def liftoff_speed(mass):
-        # First we need to modify the rocket's mass and update values
-        rocket.mass = float(mass)
-        rocket.evaluate_total_mass()
-        rocket.evaluate_center_of_mass()
-        rocket.evaluate_reduced_mass()
-        rocket.evaluate_thrust_to_weight()
-        rocket.evaluate_center_of_pressure()
-        rocket.evaluate_static_margin()
-        # Then we can run the flight simulation
-        test_flight = Flight(
-            rocket=rocket,
-            environment=flight.env,
-            rail_length=flight.rail_length,
-            inclination=flight.inclination,
-            heading=flight.heading,
-            terminate_on_apogee=True,
-        )
-        return test_flight.out_of_rail_velocity
-
     x = np.linspace(min_mass, max_mass, points)
-    y = np.array([liftoff_speed(m) for m in x])
+    y = _simulate_by_mass(flight, x, lambda f: f.out_of_rail_velocity, from_rail=True)
     source = np.array(list(zip(x, y)), dtype=np.float64)
 
     retfunc = Function(
