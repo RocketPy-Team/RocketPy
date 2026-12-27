@@ -784,14 +784,12 @@ def test_rail_buttons_follow_the_radius_kept_when_configured(calisto):
 
     assert rocket.rail_buttons[0].component.rocket_radius == rocket.radius
 
+
 @pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
 def test_an_unsupported_motor_type_raises_a_typed_error(
     request, calisto_robust, motor_fixture
 ):
-    """A raw HybridMotor or LiquidMotor used to be stored as is and only fail
-    later in ``_create_get_position`` with an unrelated ``AttributeError`` on
-    ``.obj``. It must now raise a ``StochasticTypeError`` that names the class
-    and points at the supported types and the GenericMotor workaround."""
+    """The error names the rejected class and the supported motor types."""
     motor = request.getfixturevalue(motor_fixture)
     stochastic = StochasticRocket(rocket=calisto_robust)
 
@@ -806,22 +804,21 @@ def test_an_unsupported_motor_type_raises_a_typed_error(
 
 @pytest.mark.parametrize("motor_fixture", ["hybrid_motor", "liquid_motor"])
 def test_a_rejected_motor_keeps_the_existing_one(request, calisto, motor_fixture):
-    """A rejected add_motor must not drop the motor already on the rocket.
-
-    The "only one motor" reset used to run before the type check, so passing an
-    unsupported motor raised and still emptied self.motors, leaving the
-    stochastic rocket without a motor.
-    """
+    """A rejected motor type or position leaves the stored motor in place."""
     motor = request.getfixturevalue(motor_fixture)
     stochastic = StochasticRocket(rocket=calisto)
     stochastic.add_motor(calisto.motor, position=-1.0)
-    before = len(stochastic.motors)
-    assert before == 1
+    (original,) = stochastic.motors
 
     with pytest.raises(StochasticTypeError):
         stochastic.add_motor(motor, position=-1.0)
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(calisto.motor, position="aft")
+    with pytest.raises(StochasticTypeError):
+        stochastic.add_motor(original.component, position="aft")
 
-    assert len(stochastic.motors) == before
+    (kept,) = stochastic.motors
+    assert kept.component is original.component
 
 
 def test_adding_the_same_motor_wrapper_twice_replaces_the_motor(calisto):

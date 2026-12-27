@@ -293,8 +293,9 @@ class StochasticRocket(StochasticModel):
         ----------
         motor : StochasticMotor or Motor
             The motor to be added to the stochastic rocket. Only
-            ``SolidMotor`` and ``GenericMotor`` are supported directly; other
-            motor types must be wrapped in a ``GenericMotor`` as a workaround.
+            ``SolidMotor`` and ``GenericMotor`` are supported directly. For other
+            motor types, build an approximate ``GenericMotor`` from the thrust
+            curve and chamber geometry as a workaround.
         position : tuple, list, int, float, optional
             The position of the motor.
 
@@ -320,27 +321,13 @@ class StochasticRocket(StochasticModel):
                 raise StochasticTypeError(
                     f"`motor` of type {type(motor).__name__} is not supported by "
                     "StochasticRocket; the supported motor types are SolidMotor "
-                    "and GenericMotor. Wrap the motor in a GenericMotor as a "
-                    "workaround."
+                    "and GenericMotor. As a workaround, build an approximate "
+                    "GenericMotor from its thrust curve and chamber geometry."
                 )
-        # Adding the same stochastic wrapper again replaces the existing motor.
-        # Drop it from the current collection first so the shared
-        # ``_validate_new_component`` check below does not reject it; a motor
-        # wrapper can only ever be stored under ``motors``.
-        had_motor = len(self.motors) > 0
-        kept = [
-            entry for entry in self.motors._components if entry.component is not motor
-        ]
-        if len(kept) != len(self.motors._components):
-            self.motors = Components()
-            for entry in kept:
-                self.motors.add(entry.component, entry.position)
-            self.__components_map.pop(motor, None)
-        self._validate_new_component(motor)
         validated_position = self._validate_position(motor, position)
         # reset only after the input is accepted, so a rejected add_motor keeps
         # the motor that was already present
-        if had_motor:
+        if len(self.motors) > 0:
             warnings.warn(
                 "Only one motor can be added to the stochastic rocket. "
                 "The previous motor will be replaced."
