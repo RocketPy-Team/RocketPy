@@ -3,7 +3,7 @@ import logging
 import math
 import warnings
 from copy import deepcopy
-from functools import cached_property
+from functools import cache, cached_property
 
 import numpy as np
 from scipy.integrate import BDF, DOP853, LSODA, RK23, RK45, OdeSolver, Radau
@@ -40,6 +40,7 @@ ODE_SOLVER_MAP = {
 }
 
 
+@cache
 def _lsoda_takes_min_step():
     """Whether the installed SciPy's LSODA applies ``min_step``.
 
@@ -597,12 +598,13 @@ class Flight:
             errors. Default is 600.
         max_time_step : int, float, optional
             Maximum time step to use during integration in seconds.
-            Default is 0.01.
+            Default is np.inf, no maximum.
         min_time_step : int, float, optional
             Minimum time step to use during integration in seconds. Only the
             'LSODA' solver takes it, and SciPy 1.17 and 1.18 drop it, in which
             case a warning is raised. Where it is applied, the solver fails if
-            it needs a smaller step, and the flight ends there with a warning.
+            it needs a smaller step, and the flight ends there with a warning,
+            or raises a RuntimeError if that is its very first step.
             Default is 0, no minimum.
         rtol : float, array, optional
             Maximum relative error tolerance to be tolerated in the
@@ -734,7 +736,8 @@ class Flight:
                 rtol=self.rtol,
                 atol=self.atol,
                 max_step=self.max_time_step,
-                min_step=self.min_time_step,
+                # Solvers other than LSODA warn about it, whatever its value
+                **({"min_step": self.min_time_step} if self.min_time_step else {}),
             )
 
             # Initialize phase time nodes
@@ -835,6 +838,12 @@ class Flight:
             The index of that phase.
         message : str
             The solver's message.
+
+        Raises
+        ------
+        RuntimeError
+            If no step of the flight succeeded, as there is no flight to
+            return then.
         """
         hint = (
             f" min_time_step={self.min_time_step} s is a likely cause: the solver "
@@ -842,12 +851,20 @@ class Flight:
             if self.__min_time_step_applied
             else ""
         )
+        advice = (
+            f"{hint} Other tolerances (rtol, atol) or another ode_solver may get "
+            "past it."
+        )
+        if len(self.solution) == 1:
+            raise RuntimeError(
+                f"The ODE solver failed on the first step of the flight, at "
+                f"t={self.t:.4f} s ({message}).{advice}"
+            )
         warnings.warn(
             f"The ODE solver failed at t={self.t:.4f} s ({message}), so the "
-            f"flight ends there, before landing.{hint} Other tolerances (rtol, "
-            "atol) or another ode_solver may get past it.",
+            f"flight ends there, before landing.{advice}",
             UserWarning,
-            stacklevel=2,
+            stacklevel=4,
         )
         ran = self.t > phase.t
         self.flight_phases.flush_after(phase_index if ran else phase_index - 1)
@@ -4389,8 +4406,6 @@ class Flight:
         """
         # Transform parachute sensor feed into functions
         for parachute in self.rocket.parachutes:
-            if not parachute.clean_pressure_signal:
-                continue  # Never sampled: the flight ended before it could be
             # TODO: these Functions do not need input validation
             parachute.clean_pressure_signal_function = Function(
                 parachute.clean_pressure_signal,
