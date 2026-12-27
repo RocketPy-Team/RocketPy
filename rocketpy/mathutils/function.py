@@ -3109,7 +3109,7 @@ class Function:  # pylint: disable=too-many-public-methods
                     + self.get_value_opt(x - dx)
                 ) / dx**2
 
-    def differentiate_complex_step(self, x, dx=1e-200, order=1):
+    def differentiate_complex_step(self, x, dx=1e-20, order=1):
         """Differentiate a Function object at a given point using the complex
         step method. This method can be faster than ``Function.differentiate``
         since it requires only one evaluation of the function.
@@ -3131,7 +3131,7 @@ class Function:  # pylint: disable=too-many-public-methods
             Real scalar point at which to differentiate. This method supports
             1-D Functions only.
         dx : float, optional
-            Step size to use for numerical differentiation, by default 1e-200.
+            Step size to use for numerical differentiation, by default 1e-20.
         order : int, optional
             Order of differentiation, by default 1. Right now, only first order
             derivative is supported.
@@ -3146,7 +3146,7 @@ class Function:  # pylint: disable=too-many-public-methods
         [1] https://mdolab.engin.umich.edu/wiki/guide-complex-step-derivative-approximation
         """
         if order == 1:
-            return float(self.get_value_opt(x + dx * 1j).imag) / float(dx)
+            return float(self.get_value_opt(float(x) + dx * 1j).imag) / float(dx)
         else:  # pragma: no cover
             raise NotImplementedError(
                 "Only 1st order derivatives are supported yet. Set order=1."
@@ -3686,7 +3686,7 @@ class Function:  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def __scalar_operand_value(var):
-        return var.item() if isinstance(var, np.ndarray) else var
+        return var.item() if isinstance(var, (np.ndarray, np.generic)) else var
 
     @staticmethod
     def __is_vector_argument(var):
