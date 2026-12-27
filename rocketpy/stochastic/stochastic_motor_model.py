@@ -1,7 +1,5 @@
 """Defines the StochasticMotorModel class."""
 
-from rocketpy.exceptions import StochasticValueError
-
 from .stochastic_model import StochasticModel
 
 
@@ -17,9 +15,5 @@ class StochasticMotorModel(StochasticModel):
     def __init__(self, obj, **kwargs):
         self._validate_1d_array_like("thrust_source", kwargs.get("thrust_source"))
         self._validate_positive_int_list("grain_number", kwargs.get("grain_number"))
-        grain_number = kwargs.get("grain_number")
-        if grain_number is not None and len(grain_number) > 1:
-            raise StochasticValueError(
-                "`grain_number` is a fixed parameter and cannot be varied"
-            )
+        self._validate_fixed_parameter("grain_number", kwargs.get("grain_number"))
         super().__init__(obj, **kwargs)
