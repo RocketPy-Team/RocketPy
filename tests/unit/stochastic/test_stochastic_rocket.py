@@ -361,8 +361,8 @@ def test_clearing_air_brakes_does_not_reuse_the_old_controller(
 
     assert len(rocket.air_brakes) == 1
     assert [c.sampling_rate for c in rocket._controllers] == [100]
-    
-    
+
+
 def test_create_object_keeps_the_input_rockets_eccentricities(calisto):
     """Eccentricities set on the nominal rocket are part of that rocket.
 
@@ -553,7 +553,7 @@ def test_rejected_air_brakes_add_keeps_the_controller(
         rocket._controllers[0].base_controller_function
         is controller.base_controller_function
     )
-    
+
 
 @pytest.mark.parametrize("declared, expected", [(None, 0.02), ([0.03], 0.03)])
 def test_rail_button_height_reaches_the_created_rocket(calisto, declared, expected):
