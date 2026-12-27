@@ -708,6 +708,27 @@ class StochasticModel:
             if not all(member > 0 for member in input_value):
                 raise StochasticValueError(error_msg)
 
+    def _validate_fixed_parameter(self, input_name, input_value):
+        """
+        Validate that a list input does not vary a fixed parameter.
+
+        Parameters
+        ----------
+        input_name : str
+            Name of the input argument.
+        input_value : list
+            Value of the input argument.
+
+        Raises
+        ------
+        StochasticValueError
+            If the list has more than one value.
+        """
+        if input_value is not None and len(input_value) > 1:
+            raise StochasticValueError(
+                f"`{input_name}` is a fixed parameter and cannot be varied"
+            )
+
     def _reset_custom_samplers(self, seed):
         """Seed each sampler, and each shared generator once.
 
