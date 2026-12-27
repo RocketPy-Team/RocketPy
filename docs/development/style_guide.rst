@@ -52,11 +52,11 @@ Linting and formatting
 ^^^^^^^^^^^^^^^^^^^^^^
 
 As far as line wrapping, parentheses, calling chains and other code style
-related matter goes, RocketPy currently employs `Black style <https://black.readthedocs.io/en/stable/the_black_code_style/current_style.html>`_.
-Installing Black and running it before submitting a pull request is highly recommend.
-Currently, there are pull request tests in place to enforce that Black style is used.
+related matter goes, RocketPy uses the `Ruff formatter <https://docs.astral.sh/ruff/formatter/>`_.
+Installing Ruff and running it before submitting a pull request is highly recommended.
+Currently, there are pull request tests in place to enforce that the code is formatted with it.
 
-Aside from Black, RocketPy also uses `Flake8 <https://flake8.pycqa.org/en/latest/>`_
+RocketPy also uses the `Ruff linter <https://docs.astral.sh/ruff/linter/>`_
 and `Pylint <https://pylint.pycqa.org/en/latest/>`_ to check for code style issues.
 
 Running these commands before submitting a pull request is also highly recommended:
@@ -64,13 +64,11 @@ Running these commands before submitting a pull request is also highly recommend
 .. code-block:: bash
 
     make format
-    make flake8
-    make pylint
+    make lint
 
-These commands will check for any code style issues in the codebase.
-The ``flake8`` command will throw a report directly to the console, while the
-``pylint`` command will create a ``.pylint_report.txt`` file in the root directory,
-which you can open to see the report.
+The first command formats the code, and the second one checks for code style issues.
+The reports are written to the ``.ruff-report.txt`` and ``.pylint-report.txt`` files
+in the root directory.
 
 Documentation Style
 -------------------
