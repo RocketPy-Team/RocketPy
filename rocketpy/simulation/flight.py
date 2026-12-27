@@ -40,6 +40,29 @@ ODE_SOLVER_MAP = {
 }
 
 
+def _lsoda_takes_min_step():
+    """Whether the installed SciPy's LSODA applies ``min_step``.
+
+    SciPy 1.17 and 1.18 store the value on the solver but never use it
+    (scipy/scipy#25827), so only a trial integration can tell.
+
+    Returns
+    -------
+    bool
+        True if a trial integration is bound by its minimum step.
+    """
+    solver = LSODA(lambda t, y: -y, 0, [1], 100, min_step=1, rtol=1e-10, atol=1e-10)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(20):
+            solver.step()
+            if solver.status != "running":
+                break
+    # Unbound, the steps stay near 0.01 s. Bound to 1 s, LSODA cannot meet the
+    # tolerances and gives up.
+    return solver.status == "failed" or solver.step_size >= 1
+
+
 # pylint: disable=too-many-public-methods
 # pylint: disable=too-many-instance-attributes
 class Flight:
@@ -86,7 +109,8 @@ class Flight:
     Flight.max_time_step : int, float
         Maximum time step to use during numerical integration in seconds.
     Flight.min_time_step : int, float
-        Minimum time step to use during numerical integration in seconds.
+        Minimum time step to use during numerical integration in seconds. Only
+        the 'LSODA' solver takes it, and SciPy 1.17 and 1.18 drop it.
     Flight.rtol : int, float, array
         Maximum relative error tolerance to be tolerated in the
         numerical integration scheme.
@@ -575,8 +599,11 @@ class Flight:
             Maximum time step to use during integration in seconds.
             Default is 0.01.
         min_time_step : int, float, optional
-            Minimum time step to use during integration in seconds.
-            Default is 0.01.
+            Minimum time step to use during integration in seconds. Only the
+            'LSODA' solver takes it, and SciPy 1.17 and 1.18 drop it, in which
+            case a warning is raised. Where it is applied, the solver fails if
+            it needs a smaller step, and the flight ends there with a warning.
+            Default is 0, no minimum.
         rtol : float, array, optional
             Maximum relative error tolerance to be tolerated in the
             integration scheme. Can be given as array for each
@@ -659,6 +686,7 @@ class Flight:
         self.__init_equations_of_motion()
         self.__init_solver_monitors()
         self.__validate_atol()
+        self.__init_min_time_step()
 
         # Create known flight phases
         self.flight_phases = self.FlightPhases()
@@ -741,9 +769,14 @@ class Flight:
                 # Step through simulation
                 while phase.solver.status == "running":
                     # Execute solver step, log solution and function evaluations
-                    phase.solver.step()
-                    self.solution += [[phase.solver.t, *phase.solver.y]]
+                    message = phase.solver.step()
                     self.function_evaluations.append(phase.solver.nfev)
+                    if phase.solver.status == "failed":
+                        self.__end_on_solver_failure(phase, phase_index, message)
+                        phase.time_nodes.flush_after(node_index)
+                        phase.time_nodes.add_node(self.t, [], [], [])
+                        break
+                    self.solution += [[phase.solver.t, *phase.solver.y]]
 
                     # Update time and state
                     self.t = phase.solver.t
@@ -784,6 +817,41 @@ class Flight:
         if verbose:
             print(f"\n>>> Simulation Completed at Time: {self.t:3.4f} s")
         logger.info("Simulation completed at time: %3.4f s", self.t)
+
+    def __end_on_solver_failure(self, phase, phase_index, message):
+        """End the flight where the ODE solver failed.
+
+        A failed step leaves the solver at its last good step, with no state
+        to go on from. So the flight ends at its last stored row, as a
+        terminating event would end it, and the phases still to come are
+        dropped. A phase whose first step failed never ran: the stop takes its
+        place, rather than starting at the same time as it.
+
+        Parameters
+        ----------
+        phase : FlightPhase
+            The flight phase whose solver failed.
+        phase_index : int
+            The index of that phase.
+        message : str
+            The solver's message.
+        """
+        hint = (
+            f" min_time_step={self.min_time_step} s is a likely cause: the solver "
+            "gives up when it needs a smaller step."
+            if self.__min_time_step_applied
+            else ""
+        )
+        warnings.warn(
+            f"The ODE solver failed at t={self.t:.4f} s ({message}), so the "
+            f"flight ends there, before landing.{hint} Other tolerances (rtol, "
+            "atol) or another ode_solver may get past it.",
+            UserWarning,
+            stacklevel=2,
+        )
+        ran = self.t > phase.t
+        self.flight_phases.flush_after(phase_index if ran else phase_index - 1)
+        self.flight_phases.add_phase(self.t)
 
     def __setup_phase_time_nodes(self, phase):
         """Set up time nodes for the current phase.
@@ -1732,6 +1800,20 @@ class Flight:
             raise ValueError(
                 "The absolute tolerance (atol) must not be zero for a state "
                 "variable that is zero at the start of the flight."
+            )
+
+    def __init_min_time_step(self):
+        """Find out whether the solver applies ``min_time_step``, and warn if
+        it was set for LSODA and the installed SciPy drops it.
+        """
+        wanted = self.__is_lsoda and self.min_time_step > 0
+        self.__min_time_step_applied = wanted and _lsoda_takes_min_step()
+        if wanted and not self.__min_time_step_applied:
+            warnings.warn(
+                f"min_time_step={self.min_time_step} s has no effect: the "
+                "installed SciPy's LSODA does not apply it (scipy/scipy#25827).",
+                UserWarning,
+                stacklevel=3,
             )
 
     def __init_equations_of_motion(self):
@@ -4307,6 +4389,8 @@ class Flight:
         """
         # Transform parachute sensor feed into functions
         for parachute in self.rocket.parachutes:
+            if not parachute.clean_pressure_signal:
+                continue  # Never sampled: the flight ended before it could be
             # TODO: these Functions do not need input validation
             parachute.clean_pressure_signal_function = Function(
                 parachute.clean_pressure_signal,
