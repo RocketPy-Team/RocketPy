@@ -149,6 +149,24 @@ def test_differentiate_complex_step_float32_no_nan_or_warning():
         warnings.simplefilter("error", RuntimeWarning)
         assert func_callable.differentiate_complex_step(1.0) == 0.0
 
+    # Non-constant cases catch silent perturbation underflow to 0.0
+    cases = [
+        (Function(lambda t: t**2) + np.float32(1), 3.0, 6.0),
+        (Function(lambda t: t**2) * np.float32(2), 3.0, 12.0),
+        (Function(lambda t: np.float32(5) * t), 3.0, 5.0),
+        (Function(lambda t: t**2), np.float32(3), 6.0),
+    ]
+    for func, point, expected in cases:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            assert func.differentiate_complex_step(point) == pytest.approx(
+                expected, rel=1e-6
+            )
+
+    scaled = Function(lambda t: t**2) * np.float32(2)
+    assert scaled.differentiate(3.0) == pytest.approx(12.0, rel=1e-3)
+    assert scaled.differentiate(3.0, order=2) == pytest.approx(4.0, rel=1e-3)
+
 
 def test_get_value():
     """Tests the get_value method of the Function class.
