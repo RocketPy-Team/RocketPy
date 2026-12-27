@@ -696,7 +696,7 @@ class StochasticModel:
         StochasticTypeError
             If the input is not a list of integers.
         StochasticValueError
-            If any member is negative.
+            If any member is zero or negative.
         """
         if input_value is not None:
             error_msg = f"`{input_name}` must be a list of positive integers"
@@ -705,7 +705,7 @@ class StochasticModel:
                 and all(isinstance(member, int) for member in input_value)
             ):
                 raise StochasticTypeError(error_msg)
-            if not all(member >= 0 for member in input_value):
+            if not all(member > 0 for member in input_value):
                 raise StochasticValueError(error_msg)
 
     def _reset_custom_samplers(self, seed):
