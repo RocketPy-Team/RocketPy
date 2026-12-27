@@ -3,7 +3,7 @@ and build a rocketpy.Flight object from it.
 """
 
 import logging
-from os import listdir
+from os import PathLike, fspath, listdir
 from os.path import isfile, join
 
 import numpy as np
@@ -53,6 +53,8 @@ TIME_UNITS = ("s", "min", "h", "d")
 MASS_AND_ANGLE_UNITS = ("mg", "g", "kg", "lb", "rad", "deg", "grad")
 ACCELERATION_ATTRIBUTES = ("acceleration", "ax", "ay", "az")
 
+SUPPORTED_EXTENSIONS = (".csv", ".txt")
+
 
 class FlightDataImporter:
     """A class used to import flight data from a .csv or .txt file and build an
@@ -74,10 +76,10 @@ class FlightDataImporter:
 
         Parameters
         ----------
-        paths : str, list
-            A string with a path to a folder or file, or a list of strings
-            representing the file paths or directories containing the flight
-            data files. Only .csv and .txt files are supported.
+        paths : str, os.PathLike, list
+            The path to a folder or file, or a list of paths to the files or
+            folders containing the flight data. Only .csv and .txt files are
+            supported, any other file in a folder is ignored.
         name : str, optional
             The name of the FlightDataImporter object.
         columns_map : dict, optional
@@ -163,7 +165,7 @@ class FlightDataImporter:
 
         Parameters
         ----------
-        path : str
+        path : str, os.PathLike
             The path to the folder or file.
 
         Returns
@@ -171,10 +173,18 @@ class FlightDataImporter:
         list
             A list of all the .csv or .txt files in the given path.
         """
-        if path.endswith(".csv") or path.endswith(".txt"):
+        path = fspath(path)
+        if path.lower().endswith(SUPPORTED_EXTENSIONS):
             return [path]
 
-        return [join(path, f) for f in listdir(path) if isfile(join(path, f))]
+        files = [
+            join(path, f)
+            for f in listdir(path)
+            if f.lower().endswith(SUPPORTED_EXTENSIONS) and isfile(join(path, f))
+        ]
+        if not files:
+            logger.warning("No .csv or .txt files were found in '%s'.", path)
+        return files
 
     def __handle_dataset(self, filepath, delimiter, encoding):
         """Reads the data from the specified file and stores it in the
@@ -383,9 +393,10 @@ class FlightDataImporter:
 
         Parameters
         ----------
-        paths : list, str, path
-            A list of paths or strings representing the file paths or directories
-            containing the flight data files. Only .csv and .txt files are supported.
+        paths : str, os.PathLike, list
+            The path to a folder or file, or a list of paths to the files or
+            folders containing the flight data. Only .csv and .txt files are
+            supported, any other file in a folder is ignored.
         columns_map : dict, optional
             A dictionary mapping column names to desired column names.
             Defaults to None, which will keep the original column names.
@@ -423,7 +434,7 @@ class FlightDataImporter:
         extrapolation methods, and sets the appropriate encoding and delimiter.
         """
         # We need to handle multiple files within the same path
-        if isinstance(paths, str):
+        if isinstance(paths, (str, PathLike)):
             paths = [paths]
         list_of_files = []
         for path in paths:
