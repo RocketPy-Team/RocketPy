@@ -347,12 +347,17 @@ class FlightDataImporter:
             if units and col in units:
                 values = self.__convert_to_si(values, name, units[col])
 
+            # Drop empty/text/non-finite samples per column before building Function
+            keep = np.isfinite(times) & np.isfinite(values)
+            if not keep.any():
+                continue
+
             # Create Function object and set as attribute
             setattr(
                 self,
                 name,
                 Function(
-                    np.column_stack((times, values)),
+                    np.column_stack((times[keep], values[keep])),
                     "Time (s)",
                     FLIGHT_LABEL_MAP.get(name, name),
                     interpolation,

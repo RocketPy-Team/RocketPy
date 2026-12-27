@@ -490,3 +490,38 @@ def test_generic_motor_rejects_non_finite_dry_mass(bad_mass):
             center_of_dry_mass_position=0.3,
             dry_inertia=(0.125, 0.125, 0.002),
         )
+
+
+@pytest.mark.parametrize("dry_mass", [np.float32(1.8), np.int64(2)])
+def test_generic_motor_accepts_numpy_real_dry_mass(dry_mass):
+    """Motor accepts NumPy real scalar dry_mass values."""
+    motor = GenericMotor(
+        thrust_source="data/motors/cesaroni/Cesaroni_M1670.eng",
+        burn_time=3.9,
+        chamber_radius=0.033,
+        chamber_height=0.6,
+        chamber_position=0.4,
+        propellant_initial_mass=2.9,
+        nozzle_radius=0.033,
+        dry_mass=dry_mass,
+        center_of_dry_mass_position=0.3,
+        dry_inertia=(0.125, 0.125, 0.002),
+    )
+    assert motor.dry_mass == pytest.approx(float(dry_mass))
+
+
+def test_generic_motor_rejects_non_finite_dry_inertia():
+    """Motor rejects non-finite dry_inertia values."""
+    with pytest.raises(ValueError, match="finite"):
+        GenericMotor(
+            thrust_source="data/motors/cesaroni/Cesaroni_M1670.eng",
+            burn_time=3.9,
+            chamber_radius=0.033,
+            chamber_height=0.6,
+            chamber_position=0.4,
+            propellant_initial_mass=2.9,
+            nozzle_radius=0.033,
+            dry_mass=1.8,
+            center_of_dry_mass_position=0.3,
+            dry_inertia=(float("nan"), 0.125, 0.002),
+        )

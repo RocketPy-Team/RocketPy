@@ -332,13 +332,13 @@ class Rocket:
         # versions (numpy inputs are common when computing inertia tensors).
         if (
             not isinstance(radius, numbers.Real)
-            or not np.isfinite(radius)
+            or not math.isfinite(radius)
             or radius <= 0
         ):
             raise InvalidParameterError(
                 f"Rocket radius must be a positive finite number, got {radius!r}."
             )
-        if not isinstance(mass, numbers.Real) or not np.isfinite(mass) or mass <= 0:
+        if not isinstance(mass, numbers.Real) or not math.isfinite(mass) or mass <= 0:
             raise InvalidParameterError(
                 f"Rocket mass must be a positive finite number, got {mass!r}."
             )
@@ -352,8 +352,13 @@ class Rocket:
                 "(I_11, I_22, I_33, I_12, I_13, I_23) sequence, "
                 f"got {inertia!r}."
             )
+        unwrapped_inertia = tuple(
+            v.item() if isinstance(v, np.ndarray) and v.ndim == 0 else v
+            for v in inertia
+        )
         if not all(
-            isinstance(value, numbers.Real) and np.isfinite(value) for value in inertia
+            isinstance(value, numbers.Real) and math.isfinite(value)
+            for value in unwrapped_inertia
         ):
             raise InvalidInertiaError(
                 f"Inertia components must be finite real numbers, got {inertia!r}."
@@ -2610,8 +2615,8 @@ class Rocket:
             )
 
         # Case 4: scalar input means a constant drag coefficient in all conditions.
-        if isinstance(input_data, (int, float)):
-            if not np.isfinite(input_data):
+        if isinstance(input_data, numbers.Real):
+            if not math.isfinite(input_data):
                 raise ValueError(
                     f"{coeff_name} must be a finite number, got {input_data!r}."
                 )
@@ -2643,7 +2648,7 @@ class Rocket:
                         f"Invalid list/tuple format for {coeff_name}. Expected "
                         "a list of [mach, coefficient] pairs or a list of "
                         "[alpha, beta, mach, reynolds, pitch_rate, yaw_rate, "
-                        "roll_rate, coefficient] entries."
+                        f"roll_rate, coefficient] entries: {e}"
                     ) from e
 
         raise TypeError(

@@ -122,8 +122,13 @@ class FlightComparator:
                     processed_data[key] = value
                 elif isinstance(value, (tuple, list)) and len(value) == 2:
                     time_arr, data_arr = value
+                    t_vals = np.asarray(time_arr, dtype=float)
+                    y_vals = np.asarray(data_arr, dtype=float)
+                    keep = np.isfinite(t_vals) & np.isfinite(y_vals)
+                    if not keep.any():
+                        continue
                     processed_data[key] = Function(
-                        np.column_stack((time_arr, data_arr)),
+                        np.column_stack((t_vals[keep], y_vals[keep])),
                         inputs="Time (s)",
                         outputs=key,
                         interpolation="linear",

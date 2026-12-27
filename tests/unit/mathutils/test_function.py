@@ -2433,3 +2433,17 @@ def test_function_rejects_non_finite_source_values(source):
     """Scalar and array Function sources must contain only finite values."""
     with pytest.raises(ValueError, match="finite"):
         Function(source)
+
+
+def test_function_array_error_reports_bad_row_index():
+    """Array validation reports the first row index containing a non-finite value."""
+    with pytest.raises(ValueError, match="row index 2"):
+        Function([[0, 0], [1, 10], [2, np.nan], [3, 30]])
+
+
+def test_function_regular_grid_rejects_non_finite_values():
+    """Regular-grid sources reject non-finite axes and grid data."""
+    with pytest.raises(ValueError, match="finite"):
+        Function(([np.array([0.0, 1.0]), np.array([0.0, 1.0])], np.array([[1.0, np.nan], [2.0, 3.0]])), interpolation="regular_grid")
+    with pytest.raises(ValueError, match="finite"):
+        Function(([np.array([0.0, np.inf]), np.array([0.0, 1.0])], np.array([[1.0, 2.0], [3.0, 4.0]])), interpolation="regular_grid")
