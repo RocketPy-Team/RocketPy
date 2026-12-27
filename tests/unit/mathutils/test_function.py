@@ -2444,6 +2444,18 @@ def test_function_array_error_reports_bad_row_index():
 def test_function_regular_grid_rejects_non_finite_values():
     """Regular-grid sources reject non-finite axes and grid data."""
     with pytest.raises(ValueError, match="finite"):
-        Function(([np.array([0.0, 1.0]), np.array([0.0, 1.0])], np.array([[1.0, np.nan], [2.0, 3.0]])), interpolation="regular_grid")
+        Function(
+            (
+                [np.array([0.0, 1.0]), np.array([0.0, 1.0])],
+                np.array([[1.0, np.nan], [2.0, 3.0]]),
+            ),
+            interpolation="regular_grid",
+        )
     with pytest.raises(ValueError, match="finite"):
-        Function(([np.array([0.0, np.inf]), np.array([0.0, 1.0])], np.array([[1.0, 2.0], [3.0, 4.0]])), interpolation="regular_grid")
+        Function(
+            (
+                [np.array([0.0, np.inf]), np.array([0.0, 1.0])],
+                np.array([[1.0, 2.0], [3.0, 4.0]]),
+            ),
+            interpolation="regular_grid",
+        )

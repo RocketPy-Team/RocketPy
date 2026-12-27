@@ -596,9 +596,7 @@ class Function:  # pylint: disable=too-many-public-methods
                     f"{grid_data.shape[i]} points."
                 )
             if not np.all(np.isfinite(ax)):
-                raise ValueError(
-                    f"Axis {i} must contain only finite values."
-                )
+                raise ValueError(f"Axis {i} must contain only finite values.")
             if not np.all(np.diff(ax) > 0):
                 warnings.warn(
                     f"Axis {i} is not strictly sorted in ascending order. "
