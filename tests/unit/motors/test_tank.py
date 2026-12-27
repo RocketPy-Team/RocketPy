@@ -840,3 +840,40 @@ def test_level_based_tank_keeps_final_state_after_flux_time(discretize):
         assert func(3.91) == pytest.approx(func(3.9))
         assert func(10.0) == pytest.approx(func(3.9))
     assert tank.fluid_volume(10.0) == pytest.approx(tank.geometry.total_volume)
+    assert tank.net_mass_flow_rate(-1.0) == 0.0
+    assert tank.net_mass_flow_rate(3.91) == 0.0
+    assert tank.net_mass_flow_rate(10.0) == 0.0
+
+
+@pytest.mark.parametrize("tank_type", ["ullage", "level", "mass"])
+def test_tank_net_mass_flow_rate_zero_outside_flux_time(tank_type):
+    """UllageBasedTank, LevelBasedTank, and MassBasedTank report zero net mass
+    flow rate before and after flux_time instead of extrapolating a constant
+    derivative."""
+    tank = _tank_with_error(tank_type, 0.0)
+    assert tank.net_mass_flow_rate(-1.0) == 0.0
+    assert tank.net_mass_flow_rate(5.01) == 0.0
+    assert tank.net_mass_flow_rate(10.0) == 0.0
+
+
+def test_level_based_tank_without_discretization_stays_in_tank():
+    """With discretize=None and unevenly spaced liquid levels, liquid_volume
+    and gas_volume stay within [0, total_volume] instead of overshooting via
+    spline interpolation."""
+    geometry = CylindricalTank(radius_function=0.06, height=0.8)
+    tank = LevelBasedTank(
+        name="sparse level tank",
+        geometry=geometry,
+        flux_time=5.0,
+        liquid=Fluid("liquid", 1100),
+        gas=Fluid("gas", 2.0),
+        liquid_height=[(0, 0.38), (1, 0.37), (1.2, -0.37), (5, -0.38)],
+        discretize=None,
+    )
+    times = np.linspace(0.0, 5.0, 5001)
+    liquid_vol = tank.liquid_volume(times)
+    gas_vol = tank.gas_volume(times)
+    assert np.min(liquid_vol) >= -1e-12
+    assert np.max(liquid_vol) <= geometry.total_volume + 1e-12
+    assert np.min(gas_vol) >= -1e-12
+    assert np.max(gas_vol) <= geometry.total_volume + 1e-12

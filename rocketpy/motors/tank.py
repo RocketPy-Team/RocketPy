@@ -1283,7 +1283,7 @@ class UllageBasedTank(Tank):
         """
         return self.liquid_mass + self.gas_mass
 
-    @funcify_method("Time (s)", "Net Mass Flow Rate (kg/s)")
+    @funcify_method("Time (s)", "Net Mass Flow Rate (kg/s)", extrapolation="zero")
     def net_mass_flow_rate(self):
         """
         Returns the net mass flow rate of the tank as a function of time by
@@ -1525,7 +1525,7 @@ class LevelBasedTank(Tank):
         sum_mass.set_discrete_based_on_model(self.liquid_level)
         return sum_mass
 
-    @funcify_method("Time (s)", "Net Mass Flow Rate (kg/s)")
+    @funcify_method("Time (s)", "Net Mass Flow Rate (kg/s)", extrapolation="zero")
     def net_mass_flow_rate(self):
         """
         Returns the net mass flow rate of the tank as a function of time by
@@ -1571,9 +1571,12 @@ class LevelBasedTank(Tank):
         Function
             Volume of the liquid as a function of time.
         """
-        return self.geometry.volume.compose(
+        volume = self.geometry.volume.compose(
             self.liquid_height, tol=self._height_tolerance
         ).set_extrapolation("constant")
+        if self.discretize is None:
+            volume.set_interpolation("linear")
+        return volume
 
     @funcify_method("Time (s)", "Gas Volume (m³)")
     def gas_volume(self):
@@ -1588,7 +1591,8 @@ class LevelBasedTank(Tank):
         """
         # TODO: there's a bug on the gas_center_of_mass if I don't discretize here
         func = Function(self.geometry.total_volume).set_discrete_based_on_model(
-            self.liquid_volume
+            self.liquid_volume,
+            keep_self=self.discretize is not None,
         )
         func -= self.liquid_volume
         return func
@@ -1781,7 +1785,7 @@ class MassBasedTank(Tank):
         """
         return self.liquid_mass + self.gas_mass
 
-    @funcify_method("Time (s)", "Net Mass Flow Rate (kg/s)")
+    @funcify_method("Time (s)", "Net Mass Flow Rate (kg/s)", extrapolation="zero")
     def net_mass_flow_rate(self):
         """
         Returns the net mass flow rate of the tank as a function of time
