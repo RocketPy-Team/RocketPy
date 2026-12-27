@@ -25,10 +25,9 @@ defaults:
     shell: bash
 
 env:
-  # The Pytest matrix below is 2 python-version x 3 os for master, or x 2 os
-  # otherwise. Nothing can derive a matrix size from another job, so the number
-  # of coverage reports is written out here; the guard in CodecovUpload fails
-  # loudly if the matrix grows and this does not.
+  # Coverage reports CodecovUpload expects: 2 python-version x 3 os for master,
+  # x 2 os otherwise. A job cannot read another's matrix size, so keep this in
+  # step with the matrix below; CodecovUpload fails if the two disagree.
   COVERAGE_LEG_COUNT: ${{ (github.base_ref || github.ref_name) == 'master' && 6 || 4 }}
 
 jobs:
@@ -40,7 +39,8 @@ jobs:
       fail-fast: false
       matrix:
         # macOS runners queue for a long time, so only pull requests into master
-        # (releases, hotfixes) and pushes to it are tested there.
+        # (releases, hotfixes) and pushes to it are tested there. Retargeting a PR
+        # to master starts no run: close and reopen it to get the macOS legs.
         os: >-
           ${{ fromJSON((github.base_ref || github.ref_name) == 'master'
           && '["ubuntu-latest", "macos-latest", "windows-latest"]'
@@ -120,10 +120,9 @@ jobs:
             fi
           done
 
-      # This is the only step that writes XML; the earlier ones only --cov-append
-      # into .coverage. Naming the report here, rather than renaming it after
-      # the fact, is what lets CodecovUpload merge them all into one directory
-      # without them clobbering each other as identical coverage.xml.
+      # Only this step writes XML; the earlier ones --cov-append into .coverage.
+      # A per-leg file name lets CodecovUpload merge every report into one
+      # directory without them overwriting each other as coverage.xml.
       - name: Run Acceptance Tests
         run: >-
           pytest tests/acceptance --cov=rocketpy --cov-append
