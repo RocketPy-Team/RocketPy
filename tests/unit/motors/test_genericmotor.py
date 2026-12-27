@@ -472,3 +472,17 @@ def test_thrustcurve_api_requests_pass_timeout(monkeypatch, tmp_path):
         "Every ThrustCurve API request must use a (connect, read) timeout of "
         f"(5, 30); captured timeouts were {captured_timeouts}"
     )
+
+
+@pytest.mark.parametrize(
+    "orientation", ["nozzle_to_combustion_chamber", "combustion_chamber_to_nozzle"]
+)
+def test_from_dict_keeps_coordinate_system_orientation(generic_motor, orientation):
+    """The orientation of the motor's coordinate system must survive a round
+    trip through ``to_dict`` and ``from_dict``, as for the other motor types."""
+    data = generic_motor.to_dict()
+    data["coordinate_system_orientation"] = orientation
+
+    loaded_motor = GenericMotor.from_dict(data)
+
+    assert loaded_motor.coordinate_system_orientation == orientation
