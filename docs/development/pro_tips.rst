@@ -13,9 +13,8 @@ help you with the development process.
 
 Some examples of commands are:
 
-* ``make black``: runs the black formatter on the code.
-* ``make format``: runs the isort and black formatters on the code.
-* ``make lint``: runs the flake8 and pylint tools.
+* ``make format``: sorts the imports and formats the code with ruff.
+* ``make lint``: runs the ruff and pylint checks.
 * ``make build-docs``: This will build the documentation locally, so you can check if everything is working as expected.
 * ``make pytest-slow``: runs only the slow tests (marked with the ``@pytest.mark.slow`` decorator).
 
