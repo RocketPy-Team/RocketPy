@@ -289,6 +289,8 @@ class _MonteCarloPlots:
             apogee_y,
             impact_x,
             impact_y,
+            n_apogee=[1, 2, 3] if len(apogee_x) else [],
+            n_impact=[1, 2, 3] if len(impact_x) else [],
         )
 
         # Create plot figure
@@ -715,6 +717,11 @@ class _MonteCarloPlots:
         ):  # pragma no cover
             raise ValueError("No apogee or impact data found. Cannot plot ellipses.")
 
+        # A missing set is empty in both simulations and gets no ellipses.
+        n_std = {
+            "n_apogee": [1, 2, 3] if len(original_apogee_x) else [],
+            "n_impact": [1, 2, 3] if len(original_impact_x) else [],
+        }
         original_impact_ellipses, original_apogee_ellipses = (
             generate_monte_carlo_ellipses(
                 original_apogee_x,
@@ -723,6 +730,7 @@ class _MonteCarloPlots:
                 original_impact_y,
                 apogee_rgb=(0.0117647, 0.1490196, 0.9882352),
                 impact_rgb=(0.9882352, 0.0117647, 0.6392156),
+                **n_std,
             )
         )
 
@@ -733,6 +741,7 @@ class _MonteCarloPlots:
             other_impact_y,
             apogee_rgb=(0.9882352, 0.8509803, 0.0117647),
             impact_rgb=(0.0117647, 0.9882352, 0.3607843),
+            **n_std,
         )
 
         # Create plot figure

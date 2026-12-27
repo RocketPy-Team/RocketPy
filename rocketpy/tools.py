@@ -674,8 +674,8 @@ def generate_monte_carlo_ellipses(
     -------
     tuple[list[matplotlib.patches.Ellipse], list[matplotlib.patches.Ellipse]]
         A tuple containing two lists:
-        - List of matplotlib.patches.Ellipse objects for apogee ellipses.
         - List of matplotlib.patches.Ellipse objects for impact ellipses.
+        - List of matplotlib.patches.Ellipse objects for apogee ellipses.
     """
 
     # Calculate error ellipses for impact and apogee
