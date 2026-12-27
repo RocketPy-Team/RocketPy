@@ -1596,3 +1596,21 @@ def test_export_ellipses_to_kml_without_data(tmp_path, missing):
     with pytest.raises(KeyError, match=f"No {missing} data found.*not exported"):
         mc.export_ellipses_to_kml(str(tmp_path / "ellipses.kml"), 0, 0)
     assert not (tmp_path / "ellipses.kml").exists()
+
+
+@pytest.mark.parametrize("export_type", ["impact", "apogee"])
+def test_export_ellipses_to_kml_needs_two_points(tmp_path, export_type):
+    """One simulation has no covariance, so there is no ellipse to export."""
+    mc = MockMonteCarlo()
+    mc.results = {
+        "x_impact": [0],
+        "y_impact": [5000],
+        "apogee_x": [0],
+        "apogee_y": [-5000],
+    }
+
+    with pytest.raises(ValueError, match=f"two {export_type} points"):
+        mc.export_ellipses_to_kml(
+            str(tmp_path / "ellipses.kml"), 0, 0, type=export_type
+        )
+    assert not (tmp_path / "ellipses.kml").exists()

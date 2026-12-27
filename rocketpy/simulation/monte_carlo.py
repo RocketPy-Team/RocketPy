@@ -1906,6 +1906,15 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         -------
         None
 
+        Raises
+        ------
+        KeyError
+            If a requested set is not in the results.
+        ValueError
+            If ``type`` is invalid, if only one of ``origin_lat`` and
+            ``origin_lon`` is given, or if a requested set has fewer than two
+            points.
+
         Notes
         -----
         - For further understanding on .kml files, see the official documentation:\
@@ -1949,6 +1958,13 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                     "No impact data found. The ellipses were not exported."
                 ) from e
             ellipses_data["n_impact"] = [1, 2, 3]
+
+        for name in ("apogee", "impact"):
+            # The covariance of fewer than two points is nan.
+            if ellipses_data[f"n_{name}"] and len(ellipses_data[f"{name}_x"]) < 2:
+                raise ValueError(
+                    f"At least two {name} points are needed to export the ellipses."
+                )
 
         impact_ellipses, apogee_ellipses = generate_monte_carlo_ellipses(
             **ellipses_data
