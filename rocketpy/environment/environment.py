@@ -84,6 +84,9 @@ logger = logging.getLogger(__name__)
 _FORECASTS_IN_MEMORY = {}
 # One forecast takes about 50 kB. Past this number the oldest one is dropped.
 _MAX_FORECASTS_IN_MEMORY = 100
+# Format version included in atmosphere cache keys; bump whenever processed
+# profiles or cached attributes change so stale entries on disk are bypassed.
+_ATMOSPHERE_CACHE_VERSION = 2
 # What process_forecast_reanalysis always sets on the Environment. Kept apart:
 # the elevation, set only when the model has a surface height, and
 # wind_heading and wind_direction, which are built from their unwrapped
@@ -694,7 +697,8 @@ class Environment:
     def __set_weather_profile_functions(self, data_array):
         """Set pressure, barometric height, temperature and wind Functions from
         an 8-column weather dataset array, continuing pressure and temperature
-        hydrostatically below the lowest pressure level.
+        hydrostatically and holding wind constant below the lowest pressure
+        level.
         """
         heights, pressures, temperatures = self.__extrapolate_lower_atmosphere(
             data_array[:, 1], data_array[:, 0], data_array[:, 2]
@@ -702,11 +706,18 @@ class Environment:
         self.__set_pressure_function(np.column_stack((heights, pressures)))
         self.__set_barometric_height_function(np.column_stack((pressures, heights)))
         self.__set_temperature_function(np.column_stack((heights, temperatures)))
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        wind_data = np.asarray(data_array, dtype=float)
+        wind_data = wind_data[np.argsort(wind_data[:, 1])]
+        bottom_height = float(np.min(heights))
+        if bottom_height < wind_data[0, 1]:
+            bottom_row = wind_data[0:1].copy()
+            bottom_row[0, 1] = bottom_height
+            wind_data = np.vstack((bottom_row, wind_data))
+        self.__set_wind_velocity_x_function(wind_data[:, (1, 3)])
+        self.__set_wind_velocity_y_function(wind_data[:, (1, 4)])
+        self.__set_wind_heading_function(wind_data[:, (1, 5)])
+        self.__set_wind_direction_function(wind_data[:, (1, 6)])
+        self.__set_wind_speed_function(wind_data[:, (1, 7)])
 
     def __set_wind_angle_function(self, source, attribute, output):
         """Set ``attribute`` (e.g. ``wind_direction``) as a Function of height.
@@ -970,9 +981,10 @@ class Environment:
         save_atmosphere(path, {"model_run": None, "results": results})
 
     def __atmosphere_request(self, kind, file, dictionary, conversion_factor):
-        """What identifies a download: the model, how it is read, and the
-        launch site and time."""
+        """What identifies a download: the cache format version, the model,
+        how it is read, and the launch site and time."""
         return (
+            _ATMOSPHERE_CACHE_VERSION,
             kind,
             file,
             self.latitude,
@@ -3535,8 +3547,9 @@ class Environment:
             Pa for pressure, K for temperature and m/s for either wind
             component. Array-backed :class:`rocketpy.Function` objects are also
             accepted. Pressure must decrease strictly with increasing height.
-            Every profile is cut to the pressure range shared by all of them,
-            and below that range the value at its bottom is used. Start all
+            Every profile is cut to the pressure range shared by all of them;
+            below that range, pressure and temperature are extrapolated
+            hydrostatically while wind is held at its bottom value. Start all
             profiles at the same pressure, at or below the ground level of the
             launch site, so the values near the ground are the ones you gave.
         file_name : str or os.PathLike, optional

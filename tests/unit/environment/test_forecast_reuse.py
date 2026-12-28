@@ -11,7 +11,7 @@ import netCDF4
 import numpy as np
 import pytest
 
-from rocketpy import Environment
+from rocketpy import Environment, Function
 from rocketpy.environment import environment as environment_module
 from rocketpy.environment import tools
 from rocketpy.environment.tools import (
@@ -628,3 +628,70 @@ def test_a_reanalysis_from_a_local_file_is_not_saved(reanalysis, tmp_path):
 
     assert not _saved_files()
     assert reanalysis == [str(tmp_path / "reanalysis.nc")]
+
+
+def test_a_reanalysis_saved_before_cache_versioning_is_not_reused(reanalysis):
+    """A reanalysis cached by an earlier unversioned format (flat below the
+    lowest pressure level) is bypassed instead of returning stale profiles."""
+    fresh = _reanalysis(cache=True)
+    current_path = _saved_files()[0]
+    stale_payload = load_atmosphere(current_path)
+    stale_payload["results"]["pressure"] = Function(
+        [[100.0, 100_000.0], [9200.0, 30_000.0]],
+        inputs="Height Above Sea Level (m)",
+        outputs="Pressure (Pa)",
+        interpolation="linear",
+    )
+    current_path.unlink()
+    reanalysis.clear()
+
+    legacy_request = (
+        "reanalysis",
+        REANALYSIS_ADDRESS,
+        fresh.latitude,
+        fresh.longitude,
+        fresh.datetime_date,
+        1,
+        tuple(sorted(fresh.atmospheric_model_dict.items(), key=str)),
+    )
+    save_atmosphere(atmosphere_cache_path("reanalysis", legacy_request), stale_payload)
+
+    reloaded = _reanalysis(cache=True)
+
+    assert reanalysis == [REANALYSIS_ADDRESS]
+    assert float(reloaded.pressure(0.0)) == pytest.approx(float(fresh.pressure(0.0)))
+    assert float(reloaded.pressure(0.0)) > 100_000.0
+    assert float(reloaded.wind_velocity_x(-2000.0)) == pytest.approx(-2.0)
+
+
+def test_a_forecast_saved_before_cache_versioning_is_not_reused(server):
+    """A forecast cached by an earlier unversioned format is bypassed instead
+    of returning stale flat profiles."""
+    fresh = server.forecast(cache=True)
+    current_path = _saved_files()[0]
+    stale_payload = load_atmosphere(current_path)
+    stale_payload["results"]["pressure"] = Function(
+        [[100.0, 100_000.0], [9200.0, 30_000.0]],
+        inputs="Height Above Sea Level (m)",
+        outputs="Pressure (Pa)",
+        interpolation="linear",
+    )
+    current_path.unlink()
+    _new_session()
+
+    legacy_request = (
+        "forecast",
+        "GFS",
+        fresh.latitude,
+        fresh.longitude,
+        fresh.datetime_date,
+        1,
+        tuple(sorted(fresh.atmospheric_model_dict.items(), key=str)),
+    )
+    save_atmosphere(atmosphere_cache_path("forecast", legacy_request), stale_payload)
+
+    reloaded = server.forecast(cache=True)
+
+    assert server.processed == 2
+    assert float(reloaded.pressure(0.0)) == pytest.approx(float(fresh.pressure(0.0)))
+    assert float(reloaded.pressure(0.0)) > 100_000.0
