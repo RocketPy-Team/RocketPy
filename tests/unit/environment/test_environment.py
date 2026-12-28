@@ -2228,3 +2228,61 @@ def test_lower_atmosphere_extrapolation_skips_boundary_and_invalid_inputs(
     npt.assert_allclose(out_h, heights)
     npt.assert_allclose(out_p, pressures)
     npt.assert_allclose(out_t, temperatures)
+
+
+def test_create_ensemble_from_reanalysis_environment_functions():
+    """Environments loaded from weather files share a common lower height across
+    pressure, temperature and wind Functions so ``create_ensemble`` accepts them.
+    """
+    # Arrange
+    members = []
+    envs = []
+    for day in (13, 14):
+        env = Environment(
+            date=(2023, 10, day, 14),
+            latitude=39.39,
+            longitude=-8.2895,
+            elevation=107,
+        )
+        env.set_atmospheric_model(
+            type="Reanalysis",
+            file="data/weather/euroc_2023_all_windows.nc",
+            dictionary="ECMWF",
+        )
+        envs.append(env)
+        members.append(
+            {
+                "pressure": env.pressure,
+                "temperature": env.temperature,
+                "wind_u": env.wind_velocity_x,
+                "wind_v": env.wind_velocity_y,
+            }
+        )
+
+    # Act
+    ensemble = Environment(latitude=39.39, longitude=-8.2895, elevation=107)
+    ensemble.create_ensemble(members)
+
+    # Assert
+    for idx, src in enumerate(envs):
+        ensemble.select_ensemble_member(idx)
+        base_height = float(np.min(src.height))
+        assert src.wind_velocity_x.source[0, 0] == pytest.approx(
+            src.pressure.source[0, 0]
+        )
+        assert src.wind_velocity_y.source[0, 0] == pytest.approx(
+            src.pressure.source[0, 0]
+        )
+        for height in (-1000.0, 107.0):
+            assert float(ensemble.pressure(height)) == pytest.approx(
+                float(src.pressure(height)), abs=0.5
+            )
+            assert float(ensemble.temperature(height)) == pytest.approx(
+                float(src.temperature(height)), abs=1e-4
+            )
+            assert float(ensemble.wind_velocity_x(height)) == pytest.approx(
+                float(src.wind_velocity_x(base_height)), abs=1e-6
+            )
+            assert float(ensemble.wind_velocity_y(height)) == pytest.approx(
+                float(src.wind_velocity_y(base_height)), abs=1e-6
+            )
