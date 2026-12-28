@@ -20,7 +20,7 @@ raises no error is the worst outcome. Go through the diff once per group below.
 3. Hostile or unusual use: invalid input accepted silently, files or network responses that are missing or
    malformed, parallel runs sharing state or files, and workflows that expose secrets or run untrusted code.
 4. Tests: a behavior change or bug fix with no test that would fail without it, or a test whose assertion
-   cannot fail.
+   cannot fail. Report these as key issues too, on the changed line that lacks the test.
 
 Rules for every finding:
 - Start the issue header with the severity: `Blocker`, `Warning` or `Suggestion`. List the most severe first.
