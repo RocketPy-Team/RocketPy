@@ -259,3 +259,31 @@ def test_spherical_tank_from_dict_deprecated_radius_key():
         assert issubclass(w[0].category, DeprecationWarning)
 
     assert tank.radius_function == 0.05
+
+
+def test_tank_geometry_dict_round_trip_with_numpy_domain():
+    """Test that a TankGeometry whose domain bounds are NumPy scalars can be
+    rebuilt from its own dictionary.
+    """
+    heights = np.linspace(0, 1, 3)
+    geometry = TankGeometry(
+        {(heights[0], heights[1]): 0.1, (heights[1], heights[2]): 0.05}
+    )
+
+    loaded = TankGeometry.from_dict(geometry.to_dict())
+
+    assert list(loaded.geometry) == [(0.0, 0.5), (0.5, 1.0)]
+    assert np.isclose(loaded.total_volume, geometry.total_volume)
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["(0.0, 0.5)", "(np.float64(0.0), np.float64(0.5))", "(np.int64(0), 0.5)"],
+)
+def test_tank_geometry_from_dict_reads_domain_keys(domain):
+    """Test that from_dict() reads plain domain keys and the ones that earlier
+    versions saved with NumPy 2.
+    """
+    tank = TankGeometry.from_dict({"geometry": {domain: Function(0.1)}})
+
+    assert list(tank.geometry) == [(0.0, 0.5)]
