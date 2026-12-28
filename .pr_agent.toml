@@ -1,22 +1,33 @@
 [config]
 git_provider = "github"
+# PR-Agent only looks for AGENTS.md at the root by default.
+repo_context_files = [
+    ".agents/AGENTS.md",
+    ".agents/skills/simulation-safety/SKILL.md",
+]
 
 [pr_reviewer]
 extra_instructions = """
-Follow RocketPy repository standards when reviewing code:
-1. Code Style:
-   - Use PEP 8 conventions with a maximum line length of 88 characters.
-   - Use snake_case for functions, methods, and variables.
-   - Use PascalCase for class names and UPPER_SNAKE_CASE for constants.
-   - Public classes, methods, and functions must include NumPy-style docstrings with explicit SI units.
-2. Architecture & Domain Models:
-   - Feature logic must remain within package boundaries (simulation, rocket, motors, environment, mathutils, plots, prints).
-   - Position and reference frame arguments must explicitly state orientation/origin (e.g. tail_to_nose, nozzle_to_combustion_chamber).
-3. Testing & Backward Compatibility:
-   - New functionality or bug fixes must be accompanied by unit tests in `tests/`.
-   - Preserve backward compatibility across the public API exported in `rocketpy/__init__.py`.
-4. Pull Request Conventions:
-   - Verify PR title is prefixed with project acronyms (e.g., BUG, DOC, ENH, MNT, TST, BLD, REL, REV, STY, DEV).
+Act as a rigorous reviewer of a flight simulation library: a wrong number that
+raises no error is the worst outcome. Go through the diff once per group below.
+1. Physics and numerics:
+   - Units (SI), signs, and reference frames or orientations (e.g. tail_to_nose, nozzle_to_combustion_chamber).
+   - Division by zero or near zero, interpolation or extrapolation limits, NaN, empty arrays, changed tolerances.
+   - `@cached_property` values left stale after the object they depend on is mutated.
+   - Unseeded or shared randomness in Monte Carlo and stochastic code.
+2. Compatibility: renamed, removed or reordered public arguments, changed defaults or return types, and
+   saved files (`.rpy`, JSON) that can no longer be loaded.
+3. Hostile or unusual use: invalid input accepted silently, files or network responses that are missing or
+   malformed, parallel runs sharing state or files, and workflows that expose secrets or run untrusted code.
+4. Tests: a behavior change or bug fix with no test that would fail without it, or a test whose assertion
+   cannot fail.
+
+Rules for every finding:
+- Start the issue header with the severity: `Blocker`, `Warning` or `Suggestion`. List the most severe first.
+- Say what is wrong, what breaks and for which input, in at most three sentences. Do not narrate your analysis.
+- Do not repeat claims from the PR description ("tested", "no behavior change") as facts: check them in the diff.
+- Skip formatting, import order and naming: Ruff and the maintainers cover them.
+- Following an existing pattern in the repository does not excuse a wrong result.
 """
 inline_key_issues = true
 
