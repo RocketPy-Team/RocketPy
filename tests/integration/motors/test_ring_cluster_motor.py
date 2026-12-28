@@ -251,3 +251,34 @@ def test_cluster_scales_nozzle_area_and_forwards_reference_pressure():
     assert np.isclose(cluster.nozzle_area, np.pi * motor.nozzle_radius**2 * number)
     # Vacuum thrust must be N times the single-motor vacuum thrust.
     assert np.isclose(cluster.vacuum_thrust(1), motor.vacuum_thrust(1) * number)
+
+
+def test_cluster_forwards_nozzle_position(calisto_motorless):
+    """A cluster is made of motors aligned with the rocket axis, so its nozzle
+    exit plane is the one of the base motor. A cluster and a single motor added
+    at the same position must therefore put the rocket nozzle at the same
+    place."""
+    base = SolidMotor(
+        thrust_source=1000,
+        burn_time=5,
+        dry_mass=10.0,
+        dry_inertia=(1.0, 1.0, 0.1),
+        grain_number=1,
+        grain_density=1000,
+        grain_outer_radius=0.05,
+        grain_initial_inner_radius=0.02,
+        grain_initial_height=0.5,
+        coordinate_system_orientation="nozzle_to_combustion_chamber",
+        nozzle_radius=0.02,
+        nozzle_position=-0.3,
+        grain_separation=0.001,
+        grains_center_of_mass_position=0.25,
+        center_of_dry_mass_position=0.25,
+    )
+    cluster = RingClusterMotor(motor=base, number=3, radius=0.2)
+
+    assert cluster.nozzle_position == base.nozzle_position
+
+    calisto_motorless.add_motor(cluster, position=-1.373)
+
+    assert np.isclose(calisto_motorless.nozzle_position, -1.373 - 0.3)
