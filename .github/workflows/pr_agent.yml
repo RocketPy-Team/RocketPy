@@ -1,12 +1,8 @@
 name: PR Agent Gemini Reviewer
 
-# On-demand PR review: a maintainer comments `/review` on a pull request and
-# PR-Agent (Gemini) posts its findings as inline comments on the diff.
-#
-# `issue_comment` runs always use the workflow file and `.pr_agent.toml` of the
-# default branch (master), and get the secrets even when the PR is from a fork.
-# That is safe because this job never checks the pull request out: PR-Agent
-# reads the diff over the GitHub API.
+# On-demand review: `/review` on a PR makes PR-Agent (Gemini) comment on the diff.
+# `issue_comment` uses this file and `.pr_agent.toml` from master, with secrets even on
+# fork PRs. That is safe only because the job never checks out or runs the PR's code.
 on:
   issue_comment:
     types: [created]
@@ -14,12 +10,10 @@ on:
 jobs:
   pr_agent_job:
     name: Run PR Agent
-    # Every command spends Gemini credits, so only the team can run one.
     if: >-
       github.event.issue.pull_request
       && startsWith(github.event.comment.body, '/')
       && github.event.sender.type != 'Bot'
-      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-latest
     permissions:
       checks: write
@@ -27,10 +21,21 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # Not `author_association`: it can show a private org member as CONTRIBUTOR.
+      - name: Check the commenter's access
+        id: access
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+        run: |
+          level=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$COMMENTER/permission" --jq .permission)
+          echo "level=$level" >> "$GITHUB_OUTPUT"
       - name: PR Agent Action
-        # The image itself, because `the-pr-agent/pr-agent@<version>` always
-        # pulls the latest one, whatever the version.
-        uses: docker://pragent/pr-agent:0.51.0-github_action
+        # Every command spends Gemini credits, so it takes write access to run one.
+        if: contains(fromJSON('["admin", "write"]'), steps.access.outputs.level)
+        # The image itself, because `the-pr-agent/pr-agent@<version>` always pulls the
+        # latest one. Pinned by digest (0.51.0-github_action): a tag can be re-pushed.
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
