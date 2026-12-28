@@ -112,8 +112,11 @@ def test_export_data_default_variables(flight_calisto, tmp_path):
     assert np.allclose(flight_calisto.w3[:, 1], test_data[:, 13], atol=1e-5)
 
 
-def test_export_data_default_header_names_every_column(flight_calisto, tmp_path):
-    """Test that the default export names each column of the solution matrix.
+@pytest.mark.parametrize("time_step", [None, 0.1])
+def test_export_data_default_header_names_every_column(
+    flight_calisto, tmp_path, time_step
+):
+    """Test that the default export names each column, with or without a time step.
 
     Parameters
     ----------
@@ -121,10 +124,12 @@ def test_export_data_default_header_names_every_column(flight_calisto, tmp_path)
         Flight object to be tested.
     tmp_path : pathlib.Path
         Pytest fixture for temporary directories.
+    time_step : float or None
+        Time step passed to the export.
     """
     file_name = tmp_path / "flight_data.csv"
 
-    FlightDataExporter(flight_calisto).export_data(str(file_name))
+    FlightDataExporter(flight_calisto).export_data(str(file_name), time_step=time_step)
 
     header = file_name.read_text(encoding="utf-8").splitlines()[0]
     assert header.removeprefix("# ").split(",") == [

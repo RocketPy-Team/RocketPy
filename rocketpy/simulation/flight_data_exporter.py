@@ -11,6 +11,40 @@ import simplekml
 logger = logging.getLogger(__name__)
 
 
+# State variables exported by default, and the names of their columns
+STATE_VARIABLES = [
+    "x",
+    "y",
+    "z",
+    "vx",
+    "vy",
+    "vz",
+    "e0",
+    "e1",
+    "e2",
+    "e3",
+    "w1",
+    "w2",
+    "w3",
+]
+STATE_VARIABLES_HEADER = (
+    "Time (s),"
+    "X (m),"
+    "Y (m),"
+    "Z (m),"
+    "Vx (m/s),"
+    "Vy (m/s),"
+    "Vz (m/s),"
+    "E0,"
+    "E1,"
+    "E2,"
+    "E3,"
+    "W1 (rad/s),"
+    "W2 (rad/s),"
+    "W3 (rad/s)"
+)
+
+
 class FlightDataExporter:
     """Export data from a rocketpy.Flight object to various formats."""
 
@@ -93,7 +127,7 @@ class FlightDataExporter:
             position, velocity, quaternions and angular velocity.
         time_step : float, optional
             Time step desired for the data. If None, all integration time steps
-            will be exported. Otherwise, linear interpolation is carried out to
+            will be exported. Otherwise, each variable is interpolated to
             calculate values at the desired time steps. Example: 0.001.
         """
         f = self._flight
@@ -105,42 +139,11 @@ class FlightDataExporter:
                 f.solution,
                 fmt="%.6f",
                 delimiter=",",
-                header=""
-                "Time (s),"
-                "X (m),"
-                "Y (m),"
-                "Z (m),"
-                "Vx (m/s),"
-                "Vy (m/s),"
-                "Vz (m/s),"
-                "E0,"
-                "E1,"
-                "E2,"
-                "E3,"
-                "W1 (rad/s),"
-                "W2 (rad/s),"
-                "W3 (rad/s)",
+                header=STATE_VARIABLES_HEADER,
             )
             return
 
         # Not so fast evaluation for general case
-        if not variables:
-            variables = [
-                "x",
-                "y",
-                "z",
-                "vx",
-                "vy",
-                "vz",
-                "e0",
-                "e1",
-                "e2",
-                "e3",
-                "w1",
-                "w2",
-                "w3",
-            ]
-
         if time_step is None:
             time_points = f.time
         else:
@@ -150,7 +153,7 @@ class FlightDataExporter:
         exported_header = "Time (s)"
 
         # Loop through variables, get points and names (for the header)
-        for variable in variables:
+        for variable in variables or STATE_VARIABLES:
             if variable in f.__dict__:
                 variable_function = f.__dict__[variable]
             # Deal with decorated Flight methods
@@ -172,7 +175,7 @@ class FlightDataExporter:
             exported_matrix,
             fmt="%.6f",
             delimiter=",",
-            header=exported_header,
+            header=exported_header if variables else STATE_VARIABLES_HEADER,
             encoding="utf-8",
         )
 
