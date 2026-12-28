@@ -1,6 +1,4 @@
 [config]
-model = "gemini/gemini-2.5-pro"
-fallback_models = ["gemini/gemini-2.0-flash"]
 git_provider = "github"
 
 [pr_reviewer]
@@ -20,10 +18,10 @@ Follow RocketPy repository standards when reviewing code:
 4. Pull Request Conventions:
    - Verify PR title is prefixed with project acronyms (e.g., BUG, DOC, ENH, MNT, TST, BLD, REL, REV, STY, DEV).
 """
-enable_auto_checks_and_labels = true
+inline_key_issues = true
 
 [pr_description]
 publish_labels = true
 
 [pr_code_suggestions]
-num_code_suggestions = 4
+committable_code_suggestions = true
