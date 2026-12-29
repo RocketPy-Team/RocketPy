@@ -3061,7 +3061,7 @@ class Flight:
 
     @funcify_method("Time (s)", "Z (m)", "spline", "constant")
     def z(self):
-        """Rocket z position relative to the launch pad as a Function of
+        """Rocket z position (height above sea level) as a Function of
         time."""
         return self.solution_array[:, [0, 3]]
 
