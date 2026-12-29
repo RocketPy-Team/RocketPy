@@ -167,11 +167,43 @@ def test_export_data_default_variables_with_time_step(flight_calisto, tmp_path):
     FlightDataExporter(flight_calisto).export_data(str(file_name), time_step=time_step)
 
     test_data = np.loadtxt(file_name, delimiter=",", skiprows=1, encoding="utf-8")
-    time_points = np.arange(flight_calisto.t_initial, flight_calisto.t_final, time_step)
+    time_points = np.append(
+        np.arange(flight_calisto.t_initial, flight_calisto.t_final, time_step),
+        flight_calisto.t_final,
+    )
     expected = [time_points] + [
         getattr(flight_calisto, v)(time_points) for v in variables
     ]
     assert np.allclose(np.transpose(expected), test_data, atol=1e-5)
+
+
+@pytest.mark.parametrize("steps", [10, 10.5])
+def test_export_data_with_time_step_ends_at_final_state(
+    flight_calisto, tmp_path, steps
+):
+    """Test that the final state is the last row, and is written only once.
+
+    Parameters
+    ----------
+    flight_calisto : rocketpy.Flight
+        Flight object to be tested.
+    tmp_path : pathlib.Path
+        Pytest fixture for temporary directories.
+    steps : float
+        Flight duration divided by the time step, whole or not.
+    """
+    file_name = tmp_path / "flight_data.csv"
+    flight = flight_calisto
+
+    FlightDataExporter(flight).export_data(
+        str(file_name), "z", time_step=(flight.t_final - flight.t_initial) / steps
+    )
+
+    times, z = np.loadtxt(file_name, delimiter=",", skiprows=1, unpack=True)
+    assert len(times) == int(np.ceil(steps)) + 1
+    assert np.all(np.diff(times) > 0)
+    assert times[-1] == pytest.approx(flight.t_final, abs=1e-5)
+    assert z[-1] == pytest.approx(flight.z(flight.t_final), abs=1e-5)
 
 
 def test_export_data_custom_variables_and_time_step(flight_calisto, tmp_path):
@@ -201,7 +233,10 @@ def test_export_data_custom_variables_and_time_step(flight_calisto, tmp_path):
     )
 
     test_data = np.loadtxt(file_name, delimiter=",", skiprows=1)
-    time_points = np.arange(flight_calisto.t_initial, flight_calisto.t_final, time_step)
+    time_points = np.append(
+        np.arange(flight_calisto.t_initial, flight_calisto.t_final, time_step),
+        flight_calisto.t_final,
+    )
 
     # Verify time column
     assert np.allclose(time_points, test_data[:, 0], atol=1e-5)

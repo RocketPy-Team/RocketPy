@@ -128,7 +128,8 @@ class FlightDataExporter:
         time_step : float, optional
             Time step desired for the data. If None, all integration time steps
             will be exported. Otherwise, each variable is interpolated to
-            calculate values at the desired time steps. Example: 0.001.
+            calculate values at the desired time steps, and the final state is
+            always the last row. Example: 0.001.
         """
         f = self._flight
 
@@ -148,6 +149,11 @@ class FlightDataExporter:
             time_points = f.time
         else:
             time_points = np.arange(f.t_initial, f.t_final, time_step)
+            # Always end at the final state, without repeating a time that would be
+            # written with the same six decimals
+            time_points = np.append(
+                time_points[time_points < f.t_final - 1e-6], f.t_final
+            )
 
         exported_matrix = [time_points]
         exported_header = "Time (s)"
