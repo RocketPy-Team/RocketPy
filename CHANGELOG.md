@@ -36,6 +36,8 @@ Attention: The newest changes should be on top -->
 
 ### Added
 
+- ENH: separate altitude from z in FlightComparator [#1380](https://github.com/RocketPy-Team/RocketPy/pull/1380)
+
 ### Changed
 
 ### Fixed
