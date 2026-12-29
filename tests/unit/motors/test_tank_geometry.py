@@ -270,7 +270,10 @@ def test_tank_geometry_dict_round_trip_with_numpy_domain():
         {(heights[0], heights[1]): 0.1, (heights[1], heights[2]): 0.05}
     )
 
-    loaded = TankGeometry.from_dict(geometry.to_dict())
+    data = geometry.to_dict()
+    assert list(data["geometry"]) == ["(0.0, 0.5)", "(0.5, 1.0)"]
+
+    loaded = TankGeometry.from_dict(data)
 
     assert list(loaded.geometry) == [(0.0, 0.5), (0.5, 1.0)]
     assert np.isclose(loaded.total_volume, geometry.total_volume)
@@ -278,7 +281,12 @@ def test_tank_geometry_dict_round_trip_with_numpy_domain():
 
 @pytest.mark.parametrize(
     "domain",
-    ["(0.0, 0.5)", "(np.float64(0.0), np.float64(0.5))", "(np.int64(0), 0.5)"],
+    [
+        "(0.0, 0.5)",
+        "(np.float64(0.0), np.float64(0.5))",
+        "(np.int64(0), 0.5)",
+        "(np.longdouble('0.0'), np.longdouble('0.5'))",
+    ],
 )
 def test_tank_geometry_from_dict_reads_domain_keys(domain):
     """Test that from_dict() reads plain domain keys and the ones that earlier
