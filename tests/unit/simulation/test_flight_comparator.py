@@ -7,6 +7,7 @@ simulations, and RASAero simulations.
 
 import os
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -530,14 +531,14 @@ def test_compare_with_invalid_time_range(flight_calisto, time_range, exc_type):
         comparator.compare("z", time_range=time_range)
 
 
-def test_add_data_with_flight_data_importer(flight_calisto, tmp_path):
+def test_add_data_with_flight_data_importer(flight_calisto_robust, tmp_path):
     """Test adding external data by passing a FlightDataImporter instance."""
-    comparator = FlightComparator(flight_calisto)
+    comparator = FlightComparator(flight_calisto_robust)
 
     # Minimal CSV with time and z
     csv_path = tmp_path / "importer_log.csv"
-    time_data = np.linspace(0, flight_calisto.t_final, 20)
-    z_data = flight_calisto.z(time_data) + 3.0
+    time_data = np.linspace(0, flight_calisto_robust.t_final, 20)
+    z_data = flight_calisto_robust.z(time_data) + 3.0
 
     lines = ["time,z\n"]
     for t, z in zip(time_data, z_data):
@@ -559,7 +560,7 @@ def test_add_data_with_flight_data_importer(flight_calisto, tmp_path):
     assert "z" in source
     assert isinstance(source["z"], Function)
     # altitude is above ground level, while z is above sea level
-    elevation = flight_calisto.env.elevation
+    elevation = flight_calisto_robust.env.elevation
     assert source["altitude"](time_data) == pytest.approx(z_data - elevation)
 
 
@@ -597,7 +598,7 @@ def _source_from_dict(variables):
         (_source_from_importer(["altitude"]), ("altitude",)),
         (_source_from_importer(["altitude", "z"]), ("altitude", "z")),
         (_source_from_dict(["altitude"]), ("altitude",)),
-        (_source_from_dict(["z"]), ("z",)),
+        (_source_from_dict(["z"]), ("altitude", "z")),
         (_source_from_dict(["altitude", "z"]), ("altitude", "z")),
     ],
     ids=[
@@ -641,3 +642,32 @@ def test_compare_key_events_flight_like_object_without_env():
     apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
 
     assert apogee["Log"]["value"] == pytest.approx(100, abs=1)
+
+
+def test_apogee_error_percentage_is_relative_to_ground_level(flight_calisto_robust):
+    """Test that the launch site elevation does not shrink the apogee error."""
+    flight = flight_calisto_robust  # launched 1400 m above sea level
+    comparator = FlightComparator(flight)
+    altitude = 0.9 * flight.altitude(flight.time)
+    comparator.add_data("Log", {"altitude": (flight.time, altitude)})
+
+    apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
+
+    assert apogee["Log"]["error_percentage"] == pytest.approx(-10, abs=0.1)
+
+
+@pytest.mark.parametrize("plane", ["xy", "xz", "yz"])
+def test_trajectories_2d_marks_the_launch_point(flight_calisto_robust, plane):
+    """Test that the launch point is drawn where the trajectory starts."""
+    flight = flight_calisto_robust  # launched 1400 m above sea level
+    comparator = FlightComparator(flight)
+    comparator.add_data("Same flight", flight)
+
+    with patch("rocketpy.simulation.flight_comparator.show_or_save_fig") as show:
+        comparator.trajectories_2d(plane=plane)
+
+    launch_point = (
+        show.call_args.args[0].axes[0].collections[0].get_offsets()[0].tolist()
+    )
+    start = [getattr(flight, axis)(0) for axis in plane]
+    assert launch_point == pytest.approx(start, abs=5)
