@@ -57,9 +57,7 @@ jobs:
   docs:
     name: Documentation
     needs: changes
-    if: >-
-      needs.changes.outputs.docs == 'true'
-      && contains(fromJSON('["master", "develop"]'), github.base_ref)
+    if: needs.changes.outputs.docs == 'true'
     uses: ./.github/workflows/docs.yml
 
   passed:
