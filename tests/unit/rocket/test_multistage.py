@@ -1886,3 +1886,26 @@ def test_a_stack_adds_each_stage_drag_on_its_own_diameter():
     assert stack.power_off_drag_7d(
         alpha, 0, mach, reynolds, pitch_rate, 0, 0
     ) == pytest.approx(expected)
+
+
+def test_a_surface_at_the_center_of_dry_mass_follows_it_when_a_payload_leaves():
+    # A whole-rocket model added without a position acts at the center of dry
+    # mass. The 2 kg payload moves that center, so the model must move with
+    # it once the payload is gone, and gain no lever arm.
+    rocket = _payload_rocket(10.0)
+    model = _body_model(rocket.radius)
+    rocket.add_full_body_aerodynamics(model)
+    payload = _payload("payload", mass=2.0)
+    rocket.add_deployable(payload, 1.0)
+    stage = Stage("rocket", rocket)
+    vehicle = MultiStageRocket([stage])
+
+    carrying = vehicle._flight_rocket((stage,), (payload,))
+    alone = vehicle._flight_rocket((stage,), ())
+
+    assert carrying.center_of_dry_mass_position != pytest.approx(
+        alone.center_of_dry_mass_position
+    )
+    for built in (carrying, alone):
+        assert built._is_at_center_of_dry_mass(model)
+        assert tuple(built.surfaces_cp_to_cdm[model]) == (0, 0, 0)

@@ -115,9 +115,15 @@ def build_flight_rocket(
         for surface, position, *_ in stage.aerodynamic_surfaces:
             if full_body is not None and not isinstance(surface, AirBrakes):
                 continue  # the model replaces it
+            if lone and stage._is_at_center_of_dry_mass(surface):
+                # It goes on following the center of dry mass, which moves
+                # when a payload leaves or the stage flies unlit
+                position = None
+            else:
+                position = _in_configuration(position, offset, sign)
             # add_surfaces gives the configuration every check a Rocket makes, such as
             # controllables whose names clash across stages
-            rocket.add_surfaces(surface, _in_configuration(position, offset, sign))
+            rocket.add_surfaces(surface, position)
     if full_body is not None:
         rocket.add_full_body_aerodynamics(full_body)
     # A Rocket rides the rail on one pair of rail buttons. With every stage
