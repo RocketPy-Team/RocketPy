@@ -15,6 +15,7 @@ from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.rocket.multistage._helpers import build_flight_rocket, copy_parachute
 
 from ..events.event_context import EventContext
+from ..events.views import output_events
 from .dynamics import PARACHUTE_DYNAMICS
 
 # Motor attributes that are Functions of the motor's own local time and
@@ -88,6 +89,7 @@ def motor_igniting_at(motor, ignition_time):
             attr_name,
             Function(_shifted(original, ignition_time)),
         )
+    _shift_mass_flow_rate(motor, shifted, ignition_time)
     shifted.burn_time = (
         motor.burn_time[0] + ignition_time,
         motor.burn_time[1] + ignition_time,
@@ -107,6 +109,25 @@ def rocket_igniting_at(rocket, ignition_time):
     return build_flight_rocket(
         [(rocket, 0.0)], motor_igniting_at(rocket.motor, ignition_time)
     )
+
+
+def _shift_mass_flow_rate(motor, shifted, ignition_time):
+    """Give ``shifted`` the mass flow rate of ``motor``, starting at
+    ``ignition_time``.
+
+    A motor works its mass flow rate out from its total mass when first
+    read, or reads it from a private attribute when it is a property, so it
+    is set where that motor keeps it. A motor without one is left as it is.
+    """
+    try:
+        original = motor.mass_flow_rate
+    except AttributeError:
+        return
+    mass_flow_rate = Function(_shifted(original, ignition_time))
+    if isinstance(getattr(type(motor), "mass_flow_rate", None), property):
+        shifted._mass_flow_rate = mass_flow_rate
+    else:
+        shifted.mass_flow_rate = mass_flow_rate
 
 
 def _shifted(function, offset):
@@ -287,3 +308,16 @@ def context_snapshot(context):
         phase=context._phase,
         output_events=context._output_events,
     )
+
+
+def context_moved_to(event, context):
+    """A copy of ``context``, the context a Flight built at the moment it
+    ended, for the callback of ``event``, which was not one of that
+    Flight's events. The event reads its own memory and outputs there."""
+    outputs = dict(context._output_events or {})
+    outputs.update(output_events([event]))
+    moved = EventContext(
+        context, solution=context._solution, phase=context._phase, output_events=outputs
+    )
+    moved.bind(event)
+    return moved

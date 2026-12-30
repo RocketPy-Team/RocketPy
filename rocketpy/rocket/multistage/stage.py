@@ -78,13 +78,18 @@ class Stage:
             When this stage separates from the stages above it. Use one of
             the ready-made Events, such as ``Event.after_burnout(0.5)`` (half
             a second after this stage's motor burns out) or
-            ``Event.at_altitude(3000)``, or any other rocketpy Event. The Event
-            can fire while stages below this one are still attached. The vehicle
-            then splits above this stage into two parts that both fly on,
-            the lower one as it was. If the Event has a callback, it runs at
-            the moment of the separation. An Event without a
-            ``sampling_rate`` needs an ``exact_time_function`` to fire at the
-            exact moment its condition is met. If the Event never fires, the stage stays
+            ``Event.at_altitude(3000)``, or any other rocketpy Event. The
+            Event can fire while stages below this one are still attached.
+            The vehicle then splits above this stage into two parts that
+            both fly on, the lower one as it was. If the Event has a
+            callback, it runs at the moment of the separation,
+            once the Flight has ended there, with the context of that
+            moment. What the callback asks of the Flight through
+            ``context.commands``, writes to ``context.controls`` or
+            ``context.outputs``, or records with ``context.record`` is not
+            kept. An Event without a ``sampling_rate`` needs an
+            ``exact_time_function`` to fire at the exact moment its
+            condition is met. If the Event never fires, the stage stays
             attached until the vehicle lands, and Mission warns. Default
             None: the stage never separates. The top stage of a vehicle has
             nothing above it to separate from, so its separation is never
@@ -100,8 +105,10 @@ class Stage:
         ignition : Event, optional
             When this stage's motor ignites, for an upper stage that coasts
             unlit after the stage below separates, e.g. ``Event.at_time(12)``
-            or ``Event.at_apogee()``. Until then the stage flies at its full mass
-            with no thrust. An Event without a ``sampling_rate`` needs an
+            or ``Event.at_apogee()``. Until then the stage flies at its full
+            mass with no thrust. If the Event has a callback, it runs at the
+            ignition, once the Flight has ended there, as a separation
+            callback does. An Event without a ``sampling_rate`` needs an
             ``exact_time_function`` to fire at the exact moment its
             condition is met. If the Event never fires, the stage lands
             unlit, and Mission warns. Cannot be used on the first stage,

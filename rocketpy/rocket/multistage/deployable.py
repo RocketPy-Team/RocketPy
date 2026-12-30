@@ -55,13 +55,16 @@ class Deployable:
             When the deployable is ejected. Use one of the ready-made
             Events, such as ``Event.at_apogee()`` or
             ``Event.at_altitude(3000)``, or any other rocketpy Event. If the
-            Event has a callback, it runs at
-            the moment of the ejection. An Event without a
-            ``sampling_rate`` needs an ``exact_time_function`` to fire at
-            the exact moment its condition is met. If the Event never
-            fires, the
-            deployable lands aboard, and Mission warns. Default None: the
-            deployable is never released and stays aboard as mass.
+            Event has a callback, it runs at the moment of the ejection,
+            once the Flight has ended there, with the context of that
+            moment. What the callback asks of the Flight through
+            ``context.commands``, writes to ``context.controls`` or
+            ``context.outputs``, or records with ``context.record`` is not
+            kept. An Event without a ``sampling_rate`` needs an
+            ``exact_time_function`` to fire at the exact moment its
+            condition is met. If the Event never fires, the deployable
+            lands aboard, and Mission warns. Default None: the deployable
+            is never released and stays aboard as mass.
         ejection_delta_v : int, float, optional
             Speed, in m/s, at which the deployable and the rocket carrying it
             push apart at the ejection, along the rocket's axis. A positive

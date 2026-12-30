@@ -920,9 +920,11 @@ class Event:
 
     @classmethod
     def at_altitude(cls, height, callback=None, name="At altitude"):
-        """Build an Event that fires when the rocket climbs to ``height``
-        meters above ground level. It does not fire if the rocket never gets
-        that high.
+        """Build an Event that fires when the rocket is at ``height`` meters
+        above ground level or higher. It fires as the rocket climbs past
+        ``height``, or as soon as the flight starts if the rocket is already
+        higher, even on its way down. It does not fire if the rocket never
+        gets that high.
 
         Parameters
         ----------

@@ -110,11 +110,14 @@ fixed order:
 2. the stages' separations, from the bottom stage up,
 3. deployables, in the order they were added.
 
-The callback of every Event that fired runs once, in that same order.
+The callback of every Event that fired runs once, in that same order. It can
+read the ``context`` of that moment, but what it asks through
+``context.commands``, writes to ``context.controls`` or ``context.outputs``, or
+records with ``context.record`` is not kept.
 
-When a configuration starts, its first instant is never checked. An Event whose
-condition is already true then fires after the first solver step, e.g. an upper
-stage's ``Event.at_altitude(5.0)`` when the stage separates at 10 m.
+An Event whose condition is already true at a split fires at that split, in the
+order above. An upper stage with ``ignition=Event.at_time(4)`` that separates at
+6 s ignites as it separates.
 
 Ignition
 --------
@@ -133,20 +136,12 @@ The first stage ignites at liftoff and cannot take an ignition Event.
 What Mission does with your Event
 ---------------------------------
 
-``Mission`` never modifies your Event. It flies a copy that ends the flight
-where it fires. So:
+``Mission`` never modifies your Event.
 
-- your Event's ``triggered_times`` stay empty. ``Mission.timeline`` lists the
-  time of every split by name, for example ``"separation:booster"``,
-- the functions your Event calls are not copied: an object its callback
-  closes over, or the object a method callback belongs to, is your own, and
-  changes made to it in the callback are seen outside,
-- your callback runs once for each split your Event causes, as soon as the
-  flight ends there and before the next flights start. Its ``context`` describes
-  the moment the Event fired, as it would inside the flight. The flight is
-  already over, so requests made through ``context.commands`` change nothing,
-- a stage or deployable whose Event never fires stays where it is: ``Mission``
+- Your Event's ``triggered_times`` stay empty. ``Mission.timeline`` lists the
+  time of every split by name, for example ``"separation:booster"``.
+- Your callback runs once for each split your Event causes. Changes it makes to
+  your own objects are kept.
+- A stage or deployable whose Event never fires stays attached. ``Mission``
   warns, naming the Event, and the vehicle flies on with it until it lands or
-  reaches ``max_time``, as any vehicle would. A payload whose
-  ``Event.at_altitude`` is never reached is a result of the flight, not an
-  error, so a Monte Carlo run goes on.
+  reaches ``max_time``. No error is raised.

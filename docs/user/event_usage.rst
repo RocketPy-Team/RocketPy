@@ -99,7 +99,8 @@ For the common moments of a flight you do not need to write a trigger.
    * - ``Event.at_time(time)``
      - at ``time`` seconds of the flight
    * - ``Event.at_altitude(height)``
-     - when the rocket climbs to ``height`` meters above ground level
+     - when the rocket climbs past ``height`` meters above ground level, or
+       as soon as the flight starts if it is already higher
    * - ``Event.at_apogee()``
      - at apogee
    * - ``Event.after_burnout(delay)``
