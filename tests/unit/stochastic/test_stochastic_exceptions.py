@@ -94,6 +94,11 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="airfoil_one_dimensional",
         ),
         pytest.param(
+            lambda: _model_with_mass()._validate_airfoil([([[0, 0], [1]], "degrees")]),
+            StochasticValueError,
+            id="airfoil_ragged_rows",
+        ),
+        pytest.param(
             lambda: _model_with_mass()._validate_airfoil("naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
