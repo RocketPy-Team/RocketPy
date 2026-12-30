@@ -973,7 +973,7 @@ class Event:
             return context.state.vz
 
         return cls._ready_made(
-            lambda context: vertical_speed(context) <= 0 and context.height_agl > 0,
+            lambda context: vertical_speed(context) <= 0 < context.height_agl,
             vertical_speed,
             callback,
             name,

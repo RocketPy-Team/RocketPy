@@ -139,7 +139,7 @@ class Mission:
     # a Flight handed off there. Both come from the same root-found row.
     _HANDOFF_TIME_TOLERANCE = 1e-5
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         vehicle,
         environment,
