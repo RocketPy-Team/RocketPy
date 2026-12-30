@@ -151,7 +151,8 @@ class StochasticTrapezoidalFins(StochasticModel):
     sweep_angle : tuple, list, int, float
         Sweep angle of the fins in degrees.
     airfoil : list
-        List of tuples in the form of (airfoil file path, airfoil name).
+        List of (airfoil file path, angle unit) tuples, where the
+        angle unit is either "radians" or "degrees".
     name : list[str]
         List with the object name. This attribute can not be randomized.
     """
@@ -197,7 +198,8 @@ class StochasticTrapezoidalFins(StochasticModel):
         sweep_angle : tuple, list, int, float
             Sweep angle of the fins in degrees.
         airfoil : list[tuple]
-            List of tuples in the form of (airfoil file path, airfoil name).
+            List of (airfoil file path, angle unit) tuples, where the
+            angle unit is either "radians" or "degrees".
         """
         self._validate_positive_int_list("n", n)
         self._validate_fixed_parameter("n", n)
@@ -253,7 +255,8 @@ class StochasticEllipticalFins(StochasticModel):
     cant_angle : tuple, list, int, float
         Cant angle of the fins in degrees.
     airfoil : list
-        List of tuples in the form of (airfoil file path, airfoil name).
+        List of (airfoil file path, angle unit) tuples, where the
+        angle unit is either "radians" or "degrees".
     name : list[str]
         List with the fins object name. This attribute can not be randomized.
     """
@@ -290,7 +293,8 @@ class StochasticEllipticalFins(StochasticModel):
         cant_angle : tuple, list, int, float
             Cant angle of the fins in degrees.
         airfoil : list[tuple]
-            List of tuples in the form of (airfoil file path, airfoil name).
+            List of (airfoil file path, angle unit) tuples, where the
+            angle unit is either "radians" or "degrees".
         """
         self._validate_positive_int_list("n", n)
         self._validate_fixed_parameter("n", n)
@@ -345,7 +349,8 @@ class StochasticFreeFormFins(StochasticModel):
     cant_angle : tuple, list, int, float
         Cant angle of the fins in degrees.
     airfoil : list
-        List of tuples in the form of (airfoil file path, airfoil name).
+        List of (airfoil file path, angle unit) tuples, where the
+        angle unit is either "radians" or "degrees".
     name : list[str]
         List with the fins object name. This attribute can not be randomized.
     """
@@ -415,7 +420,8 @@ class StochasticFreeFormFins(StochasticModel):
         cant_angle : tuple, list, int, float, optional
             Cant angle of the fins in degrees.
         airfoil : list[tuple], optional
-            List of tuples in the form of (airfoil file path, airfoil name).
+            List of (airfoil file path, angle unit) tuples, where the
+            angle unit is either "radians" or "degrees".
         """
         self._validate_positive_int_list("n", n)
         self._validate_fixed_parameter("n", n)
