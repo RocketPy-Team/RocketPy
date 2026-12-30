@@ -514,8 +514,12 @@ class Mission:
         # The motor is that of the first body, a stage or a free deployable
         motor = flight.rocket.motor
         if not isinstance(motor, EmptyMotor):
+            # The ignition is the motor's own time zero in mission time, which
+            # is how far Mission shifted the motor of the body's own Rocket
+            own_motor = bodies[0].rocket.motor
+            ignition_time = motor.burn_start_time - own_motor.burn_start_time
             for kind, time in (
-                ("ignition", motor.burn_start_time),
+                ("ignition", ignition_time),
                 ("burnout", motor.burn_out_time),
             ):
                 if flight.solution[0][0] <= time <= flight.t_final:
@@ -565,12 +569,10 @@ class Mission:
     def _record_fired(self, kind, body, time):
         """List a staging event in the timeline as it is applied, so that
         events applied at the same instant are listed in that order."""
-        if kind != "ignition":
-            self.timeline.append((time, f"{kind}:{body.name}"))
-        elif body.rocket.motor.burn_start_time == 0:
-            # A motor whose burn starts later than its own t=0 is listed by
-            # the Flight it starts to burn in
+        if kind == "ignition":
             self._record_motor_event(body, "ignition", time)
+        else:
+            self.timeline.append((time, f"{kind}:{body.name}"))
 
     def _end_if_stopped_early(self, bodies, flight):
         """End ``bodies`` where their last Flight stopped, when it neither
