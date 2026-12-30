@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
+from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.rocket.aero_surface import FreeFormFins, RailButtons
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
@@ -867,12 +868,67 @@ def test_logged_surface_position_when_none_is_given(calisto_motorless):
     """The default is the position of the input surface, a ``Vector``, which
     used to be logged inside the z of another one.
     """
-    nose = calisto_motorless.add_nose(length=0.55, kind="vonKarman", position=1.2)
+    nose = calisto_motorless.add_nose(
+        length=0.55, kind="vonKarman", position=(0.1, 0, 1.2)
+    )
     stochastic = StochasticRocket(rocket=calisto_motorless)
     stochastic.add_nose(nose)
 
     sampled = stochastic.create_object()
 
     logged = stochastic.last_rnd_dict["aerodynamic_surfaces"][0]["position"]
-    assert logged.z == 1.2
+    assert logged == Vector([0.1, 0, 1.2])
     assert logged == sampled.aerodynamic_surfaces[0].position
+
+
+@pytest.mark.parametrize("candidate", [(0.1, 0, 1.2), [0.1, 0, 1.2]])
+def test_logged_surface_position_of_a_tuple_or_list_candidate(
+    calisto_motorless, candidate
+):
+    """The candidate used to be logged inside the z of a ``Vector``."""
+    nose = calisto_motorless.add_nose(length=0.55, kind="vonKarman", position=1.2)
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+    stochastic.add_nose(nose, position=[candidate])
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["aerodynamic_surfaces"][0]["position"]
+    assert logged == Vector([0.1, 0, 1.2])
+    assert logged == sampled.aerodynamic_surfaces[0].position
+
+
+def test_a_surface_position_deviation_keeps_the_offset_from_the_axis(
+    calisto_motorless,
+):
+    """Only z is randomized. The x and y of the input surface used to be
+    dropped, which moved the sampled surface onto the axis.
+    """
+    nose = calisto_motorless.add_nose(
+        length=0.55, kind="vonKarman", position=(0.1, 0.2, 1.2)
+    )
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+    stochastic.add_nose(nose, position=0.01)
+
+    sampled = stochastic.create_object()
+
+    position = sampled.aerodynamic_surfaces[0].position
+    assert (position.x, position.y) == (0.1, 0.2)
+    assert position.z != 1.2
+    assert position.z == pytest.approx(1.2, abs=0.1)
+    logged = stochastic.last_rnd_dict["aerodynamic_surfaces"][0]["position"]
+    assert logged == position
+
+
+@pytest.mark.parametrize("candidate", [(0, 0, -0.5), [0, 0, -0.5]])
+def test_rail_button_position_can_be_a_tuple_or_list_candidate(calisto, candidate):
+    """Only a ``Vector`` was reduced to its z, so these raised a TypeError."""
+    buttons = calisto.set_rail_buttons(0.1, -0.6)
+    stochastic = StochasticRocket(rocket=calisto)
+    stochastic.set_rail_buttons(
+        StochasticRailButtons(rail_buttons=buttons), lower_button_position=[candidate]
+    )
+
+    sampled = stochastic.create_object()
+
+    assert sampled.rail_buttons[0].position.z == -0.5
+    assert stochastic.last_rnd_dict["rail_buttons"][0]["lower_button_position"] == -0.5

@@ -789,7 +789,8 @@ class StochasticRocket(StochasticModel):
         if isinstance(position, tuple):
             if isinstance(position[0], Vector):
                 # TODO implement randomization for X and Y positions
-                return position[-1](position[0].z, position[1])
+                z = position[-1](position[0].z, position[1])
+                return Vector([position[0].x, position[0].y, z])
             return position[-1](position[0], position[1])
         elif isinstance(position, list):
             return self._choose(position)
@@ -839,8 +840,8 @@ class StochasticRocket(StochasticModel):
             stochastic_surface.last_rnd_dict
         )
         self.last_rnd_dict["aerodynamic_surfaces"][-1]["position"] = (
-            position_rnd
-            if isinstance(position_rnd, Vector)
+            Vector(position_rnd)
+            if isinstance(position_rnd, (Vector, tuple, list))
             else Vector([0, 0, position_rnd])
         )
         return surface, position_rnd
@@ -851,8 +852,8 @@ class StochasticRocket(StochasticModel):
         lower_button_position_rnd = self._randomize_position(
             component_stochastic_rail_buttons.position
         )
-        if isinstance(lower_button_position_rnd, Vector):
-            lower_button_position_rnd = lower_button_position_rnd.z
+        if isinstance(lower_button_position_rnd, (Vector, tuple, list)):
+            lower_button_position_rnd = Vector(lower_button_position_rnd).z
         upper_button_position_rnd = (
             abs(rail_buttons.buttons_distance) * self.obj._csys
             + lower_button_position_rnd
