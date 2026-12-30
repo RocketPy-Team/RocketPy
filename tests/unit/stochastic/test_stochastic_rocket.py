@@ -861,3 +861,18 @@ def test_a_missing_nominal_motor_position_needs_a_motor_on_the_rocket(
 
     with pytest.raises(StochasticValueError):
         stochastic.add_motor(cesaroni_m1670, position=position)
+
+
+def test_logged_surface_position_when_none_is_given(calisto_motorless):
+    """The default is the position of the input surface, a ``Vector``, which
+    used to be logged inside the z of another one.
+    """
+    nose = calisto_motorless.add_nose(length=0.55, kind="vonKarman", position=1.2)
+    stochastic = StochasticRocket(rocket=calisto_motorless)
+    stochastic.add_nose(nose)
+
+    sampled = stochastic.create_object()
+
+    logged = stochastic.last_rnd_dict["aerodynamic_surfaces"][0]["position"]
+    assert logged.z == 1.2
+    assert logged == sampled.aerodynamic_surfaces[0].position

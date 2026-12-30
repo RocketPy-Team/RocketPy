@@ -838,8 +838,10 @@ class StochasticRocket(StochasticModel):
         self.last_rnd_dict["aerodynamic_surfaces"].append(
             stochastic_surface.last_rnd_dict
         )
-        self.last_rnd_dict["aerodynamic_surfaces"][-1]["position"] = Vector(
-            [0, 0, position_rnd]
+        self.last_rnd_dict["aerodynamic_surfaces"][-1]["position"] = (
+            position_rnd
+            if isinstance(position_rnd, Vector)
+            else Vector([0, 0, position_rnd])
         )
         return surface, position_rnd
 
