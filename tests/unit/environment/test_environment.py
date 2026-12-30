@@ -576,7 +576,17 @@ def test_geodesic_coordinate_geodesic_to_utm_converts_coordinate():
 
 @pytest.mark.parametrize(
     "lon, expected_zone",
-    [(-180, 1), (-74, 18), (-3, 30), (0, 31), (5.9, 31), (6, 32), (8, 32), (180, 1)],
+    [
+        (-180.5, 60),
+        (-180, 1),
+        (-74, 18),
+        (-3, 30),
+        (0, 31),
+        (5.9, 31),
+        (6, 32),
+        (8, 32),
+        (180, 1),
+    ],
 )
 def test_geodesic_to_utm_zone(lon, expected_zone):
     """Tests that the zone is the standard one and that x is measured from its

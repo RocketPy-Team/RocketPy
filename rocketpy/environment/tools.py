@@ -937,21 +937,22 @@ def geodesic_to_utm(lat, lon, semi_major_axis=6378137.0, flattening=1 / 298.2572
         North coordinate, always positive
     utm_zone : int
         The number of the UTM zone of the point of analysis, can vary
-        between 1 and 60
+        between 1 and 60. The special zones around Norway and Svalbard are
+        not handled
     utm_letter : string
         The letter of the UTM zone of the point of analysis, can vary
         between C and X, omitting the letters "I" and "O"
     hemis : string
         Returns "S" for southern hemisphere and "N" for Northern hemisphere
     EW : string
-        Returns "W" for western hemisphere and "E" for eastern hemisphere
+        Returns "W" for western hemisphere, "E" for eastern hemisphere and
+        "W|E" at longitude 0
     """
     # Calculate the central meridian of UTM zone
     # Zones are 6 degrees wide, starting at 180° W
     lon_mc = lon // 6 * 6 + 3
-    utm_zone = int((lon_mc + 183) / 6)
-    if utm_zone > 60:  # 180° E is the west edge of zone 1
-        utm_zone -= 60
+    # 180° E is the west edge of zone 1, so wrap the zone into 1 to 60
+    utm_zone = (int((lon_mc + 183) / 6) - 1) % 60 + 1
 
     if lon > 0:
         EW = "E"  # pylint: disable=invalid-name
