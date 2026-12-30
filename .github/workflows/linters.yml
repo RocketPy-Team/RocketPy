@@ -1,15 +1,8 @@
 name: Linters
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "**.py"
-      - "**.ipynb"
-      - ".github/**"
-      - "pyproject.toml"
-      - "requirements*"
-      - ".pylintrc"
+  # Pull requests get here through ci.yml, which also holds their path filter.
+  workflow_call:
 
 jobs:
   lint:
