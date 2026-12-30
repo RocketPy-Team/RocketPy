@@ -1,9 +1,11 @@
 """Defines a custom JSON encoder for RocketPy objects."""
 
 import json
+import sys
 import warnings
 from datetime import datetime
 from importlib import import_module
+from inspect import getattr_static
 
 import numpy as np
 
@@ -278,8 +280,12 @@ def get_class_signature(obj):
 
 
 def get_class_from_signature(signature):
-    """Returns the class from its signature dictionary by
-    importing the module and loading the class.
+    """Returns the class from its signature dictionary.
+
+    The signature is read from a file, so only RocketPy classes, subclasses of
+    them and ``numpy.random.SeedSequence`` are accepted. Modules outside of
+    RocketPy are never imported, so a custom subclass has to be imported before
+    the file is loaded.
 
     Parameters
     ----------
@@ -290,14 +296,41 @@ def get_class_from_signature(signature):
     -------
     type
         Class defined by the signature.
+
+    Raises
+    ------
+    ImportError
+        If the module or the class is not accepted.
     """
-    module = import_module(signature["module"])
+    module_name = signature["module"]
+
+    if module_name.split(".")[0] == "rocketpy":
+        module = import_module(module_name)
+    elif module_name in sys.modules:
+        module = sys.modules[module_name]
+    else:
+        raise ImportError(
+            f"the module {module_name!r} is not part of RocketPy, import it "
+            "before loading if it defines a subclass of a RocketPy class"
+        )
+
     inner_class = None
 
     for class_ in signature["name"].split("."):
-        inner_class = getattr(module, class_)
+        # Unlike getattr, does not run the __getattr__ of lazy modules
+        inner_class = getattr_static(module, class_)
 
-    return inner_class
+    if inner_class is np.random.SeedSequence or (
+        isinstance(inner_class, type)
+        and any(
+            base.__module__.split(".")[0] == "rocketpy" for base in inner_class.__mro__
+        )
+    ):
+        return inner_class
+
+    raise ImportError(
+        f"{signature['name']!r} is not a RocketPy class or a subclass of one"
+    )
 
 
 def remove_circular_references(obj_dict):

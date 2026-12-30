@@ -1,11 +1,18 @@
 import json
 import os
+import sys
+from types import ModuleType
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
-from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
+from rocketpy import NoseCone
+from rocketpy._encoders import (
+    RocketPyDecoder,
+    RocketPyEncoder,
+    get_class_from_signature,
+)
 from rocketpy.tools import from_hex_decode
 
 
@@ -385,3 +392,63 @@ def test_point_mass_flight_save_load(flight_3dof_with_weathercock, resimulate):
     assert loaded.apogee_time == pytest.approx(flight.apogee_time, rel=1e-6)
     assert loaded.apogee == pytest.approx(flight.apogee, rel=1e-6)
     assert loaded.t_final == pytest.approx(flight.t_final, rel=1e-3)
+
+
+@pytest.mark.parametrize(
+    ["module", "name"],
+    [
+        ("subprocess", "Popen"),
+        ("rocketpy._encoders", "json"),
+        ("rocketpy._encoders", "datetime"),
+        ("rocketpy.tools", "from_hex_decode"),
+    ],
+)
+def test_get_class_from_signature_rejects_other_objects(module, name):
+    """Only RocketPy classes are accepted, not what their modules import."""
+    with pytest.raises(ImportError, match="is not a RocketPy class"):
+        get_class_from_signature({"module": module, "name": name})
+
+
+def test_decoder_does_not_import_other_modules(tmp_path, monkeypatch):
+    """A signature with a module outside of RocketPy gives the raw data and a
+    warning, without importing the module.
+    """
+    module = "module_named_in_a_file"
+    (tmp_path / f"{module}.py").write_text(
+        "class Custom:\n    def __init__(self, value):\n        self.value = value\n"
+    )
+    monkeypatch.syspath_prepend(tmp_path)
+    data = {"value": 1, "signature": {"module": module, "name": "Custom"}}
+
+    with pytest.warns(UserWarning, match="is not part of RocketPy"):
+        loaded = json.loads(json.dumps(data), cls=RocketPyDecoder)
+
+    assert loaded == {"value": 1}
+    assert module not in sys.modules
+
+
+def test_get_class_from_signature_does_not_call_module_getattr(monkeypatch):
+    """The ``__getattr__`` of a lazy module can import others, so it is not run."""
+    calls = []
+    module = ModuleType("lazy_module")
+    module.__getattr__ = calls.append
+    monkeypatch.setitem(sys.modules, "lazy_module", module)
+
+    with pytest.raises((AttributeError, ImportError)):
+        get_class_from_signature({"module": "lazy_module", "name": "Custom"})
+
+    assert not calls
+
+
+class CustomNoseCone(NoseCone):
+    """A user subclass, defined outside of RocketPy."""
+
+
+def test_custom_subclass_save_load():
+    """A subclass of a RocketPy class loads when its module is imported."""
+    nose_cone = CustomNoseCone(length=0.5, kind="vonkarman", base_radius=0.06)
+
+    loaded = json.loads(json.dumps(nose_cone, cls=RocketPyEncoder), cls=RocketPyDecoder)
+
+    assert isinstance(loaded, CustomNoseCone)
+    assert loaded.length == nose_cone.length
