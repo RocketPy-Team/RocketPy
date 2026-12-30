@@ -525,3 +525,24 @@ def test_generic_motor_rejects_non_finite_dry_inertia():
             center_of_dry_mass_position=0.3,
             dry_inertia=(float("nan"), 0.125, 0.002),
         )
+
+
+def test_generic_motor_keeps_a_dry_mass_position_of_zero():
+    """Zero used to count as "not given" and was replaced by the position of
+    the chamber.
+    """
+    motor = GenericMotor(
+        thrust_source=2000,
+        burn_time=3,
+        chamber_radius=0.033,
+        chamber_height=0.6,
+        chamber_position=0.5,
+        propellant_initial_mass=2.9,
+        nozzle_radius=0.033,
+        dry_mass=1.8,
+        center_of_dry_mass_position=0,
+    )
+
+    assert motor.center_of_dry_mass_position == 0
+    # Only the dry mass is left after the burn
+    assert motor.center_of_mass(3) == pytest.approx(0)

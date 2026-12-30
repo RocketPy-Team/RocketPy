@@ -1552,7 +1552,7 @@ class GenericMotor(Motor):
         # Set center of mass and estimate to chamber position if not given
         self.center_of_dry_mass_position = (
             center_of_dry_mass_position
-            if center_of_dry_mass_position
+            if center_of_dry_mass_position is not None
             else chamber_position
         )
         # Initialize plots and prints object
