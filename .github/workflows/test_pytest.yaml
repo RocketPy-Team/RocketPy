@@ -187,7 +187,6 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           directory: coverage-reports
-          # Forks get no secrets, so the token above is empty for them and the
-          # tokenless upload is rate limited. An external contributor should not
-          # see red for a Codecov-side hiccup in their pull request.
-          fail_ci_if_error: ${{ secrets.CODECOV_TOKEN != '' }}
+          # On pull requests this job counts towards the required `CI passed`, and
+          # a Codecov outage must not block a merge. Pushes to a fork have no token.
+          fail_ci_if_error: ${{ github.event_name == 'push' && secrets.CODECOV_TOKEN != '' }}
