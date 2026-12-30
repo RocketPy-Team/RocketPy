@@ -40,6 +40,8 @@ Attention: The newest changes should be on top -->
 
 ### Changed
 
+- MNT: bring master back into develop [#1400](https://github.com/RocketPy-Team/RocketPy/pull/1400)
+
 ### Fixed
 
 - BUG: Extrapolate atmospheric profiles below lowest weather level [#1368](https://github.com/RocketPy-Team/RocketPy/pull/1368)
