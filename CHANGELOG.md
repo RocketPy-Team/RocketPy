@@ -52,6 +52,7 @@ Attention: The newest changes should be on top -->
 
 ### Changed
 
+- CI: run the changelog workflow on pushes to develop [#1381](https://github.com/RocketPy-Team/RocketPy/pull/1381)
 - CI: sum up the pull request checks in a single required check [#1401](https://github.com/RocketPy-Team/RocketPy/pull/1401)
 - MNT: bring master back into develop [#1400](https://github.com/RocketPy-Team/RocketPy/pull/1400)
 - MNT: Run macOS tests only for master [#1375](https://github.com/RocketPy-Team/RocketPy/pull/1375)
