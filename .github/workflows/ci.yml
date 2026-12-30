@@ -1,9 +1,8 @@
 name: CI
 
-# The one workflow that runs on pull requests. It calls the tests, linters and
-# docs workflows for the files they care about, and `CI passed` sums them up.
-# Require only `CI passed` in the branch protection: a check that a path filter
-# skips stays pending forever, and the matrix job names change with the versions.
+# Runs the tests, linters and docs on pull requests, each only when its files change.
+# Require only `CI passed` in branch protection: a check skipped by a path filter
+# stays pending forever, and matrix job names change with the versions.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -26,8 +25,9 @@ jobs:
       - id: filter
         shell: bash
         run: |
-          # The first parent of the merge commit is the base branch.
-          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          # The first parent of the merge commit is the base branch. With -z, git
+          # does not quote non-ASCII names, which the patterns below would miss.
+          files=$(git diff --name-only --no-renames -z HEAD^1 HEAD | tr '\0' '\n')
           echo "$files"
           matches() {
             if grep -qE "$2" <<< "$files"; then
