@@ -78,7 +78,7 @@ the .eng file and extract the required information if the user does not
 provide it. In this case, the following assumptions about the most
 relevant parameters are made:
 
-- The ``chamber_radius`` is assumed to be the same as the motor diameter in the .eng file;
+- The ``chamber_radius`` is assumed to be half of the motor diameter in the .eng file;
 - The ``chamber_height`` is assumed to be the same as the motor length in the .eng file;
 - The ``chamber_position`` is assumed to be 0;
 - The ``propellant_initial_mass`` is assumed to be the same as the propellant mass in the .eng file;

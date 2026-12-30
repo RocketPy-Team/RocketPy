@@ -1790,22 +1790,21 @@ class GenericMotor(Motor):
         thrust = Function(thrust_source, "Time (s)", "Thrust (N)", "linear", "zero")
 
         # handle eng parameters
-        if not chamber_radius:
-            chamber_radius = (
-                float(description[1]) / 1000
-            )  # get motor diameter in meters
+        if chamber_radius is None:
+            # half of the motor diameter, converted from mm to meters
+            chamber_radius = float(description[1]) / 2 / 1000
 
-        if not chamber_height:
+        if chamber_height is None:
             chamber_height = float(description[2]) / 1000  # get motor length in meters
 
-        if not propellant_initial_mass:
+        if propellant_initial_mass is None:
             propellant_initial_mass = float(description[-3])
 
-        if not dry_mass:
+        if dry_mass is None:
             total_mass = float(description[-2])
             dry_mass = total_mass - propellant_initial_mass
 
-        if not nozzle_radius:
+        if nozzle_radius is None:
             nozzle_radius = 0.85 * chamber_radius
 
         return GenericMotor(
@@ -1919,25 +1918,24 @@ class GenericMotor(Motor):
         thrust = Function(thrust_source, "Time (s)", "Thrust (N)", "linear", "zero")
 
         # handle eng parameters
-        if not chamber_radius:
-            chamber_radius = description["description"][
-                "diameter"
-            ]  # get motor diameter in meters
+        if chamber_radius is None:
+            # half of the motor diameter, in meters
+            chamber_radius = description["description"]["diameter"] / 2
 
-        if not chamber_height:
+        if chamber_height is None:
             chamber_height = description["description"][
                 "length"
             ]  # get motor length in meters
 
-        if not propellant_initial_mass:
+        if propellant_initial_mass is None:
             propellant_initial_mass = description["description"]["propellant_mass"]
 
-        if not dry_mass:
+        if dry_mass is None:
             total_mass = description["description"]["total_mass"]
             dry_mass = total_mass - propellant_initial_mass
 
-        if not nozzle_radius:
-            nozzle_radius = description["description"]["exit_diameter"]
+        if nozzle_radius is None:
+            nozzle_radius = description["description"]["exit_diameter"] / 2
 
         return GenericMotor(
             thrust_source=thrust,
