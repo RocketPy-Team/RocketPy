@@ -86,7 +86,7 @@ _FORECASTS_IN_MEMORY = {}
 _MAX_FORECASTS_IN_MEMORY = 100
 # Format version included in atmosphere cache keys; bump whenever processed
 # profiles or cached attributes change so stale entries on disk are bypassed.
-_ATMOSPHERE_CACHE_VERSION = 2
+_ATMOSPHERE_CACHE_VERSION = 3
 # What process_forecast_reanalysis always sets on the Environment. Kept apart:
 # the elevation, set only when the model has a surface height, and
 # wind_heading and wind_direction, which are built from their unwrapped

@@ -902,7 +902,7 @@ def get_interval_date_from_time_array(time_array, units=None):
         for index in (0, -1)
     )
     hours = (last - first).total_seconds() / 3600 / (len(time_array) - 1)
-    hours = round(hours, 3)
+    hours = round(hours, 6)
     return int(hours) if hours.is_integer() else hours
 
 
