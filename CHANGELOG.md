@@ -44,6 +44,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: Validate airfoil angle units in fin and stochastic models [#1339](https://github.com/RocketPy-Team/RocketPy/pull/1339)
 - BUG: Extrapolate atmospheric profiles below lowest weather level [#1368](https://github.com/RocketPy-Team/RocketPy/pull/1368)
 - BUG: Fix the 80 km base pressure of the Standard Atmosphere table (`8.86272e-2` → `8.86272e-1` Pa), which put `env.pressure` off from about 78 km up (-27 % at 80.5 km). [#1275](https://github.com/RocketPy-Team/RocketPy/issues/1275) [#1277](https://github.com/RocketPy-Team/RocketPy/pull/1277)
 - BUG: `pressure_ISA` extrapolates `"constant"` above its top knot (81 km ASL) instead of naturally, so `env.pressure` above 81 km keeps the 80 km base pressure instead of going negative and then growing, and `barometric_height` keeps the height of that knot below 0.886 Pa instead of returning decreasing heights. Results above 81 km ASL and below -2 km ASL (pressures above 127 774 Pa) change. [#1278](https://github.com/RocketPy-Team/RocketPy/issues/1278) [#1279](https://github.com/RocketPy-Team/RocketPy/pull/1279)
