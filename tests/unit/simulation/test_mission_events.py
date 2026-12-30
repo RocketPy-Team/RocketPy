@@ -13,8 +13,14 @@ import pytest
 
 from rocketpy import Event, Flight
 from rocketpy.motors.point_mass_motor import PointMassMotor
+from rocketpy.rocket.multistage import Deployable, MultiStageRocket, at_time
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import _is_apogee_event, _wrap_event
+from tests.unit.simulation.test_mission import (
+    _mission,
+    _small_payload_rocket,
+    _two_stage_vehicle_igniting_on,
+)
 
 
 def _rocket():
@@ -286,3 +292,107 @@ def test_a_bound_method_callback_runs_on_the_users_own_object(example_plain_env)
 
     assert recorder.calls == [pytest.approx(flight.t_final)]
     assert not user_event.triggered_times
+
+
+def _two_stage_vehicle_igniting_on_with_payload(ignition, ejection):
+    """_two_stage_vehicle_igniting_on, with a 0.2 kg payload aboard the
+    sustainer."""
+    booster, sustainer = _two_stage_vehicle_igniting_on(ignition)
+    sustainer.rocket.add_deployable(
+        Deployable("payload", rocket=_small_payload_rocket(), ejection=ejection), 1.5
+    )
+    return MultiStageRocket(stages=[booster, sustainer]), sustainer
+
+
+def _fired_in_order(mission):
+    return [(time, name) for time, name, _ in mission.fired_events]
+
+
+def test_events_already_due_at_a_handoff_fire_there_in_the_documented_order(
+    example_plain_env,
+):
+    # When the booster separates at 1.5 s, the sustainer's ignition (no
+    # exact_time_function) and the payload's ejection (exact, it waits for
+    # the vehicle carrying it to weigh less than 8 kg) both already hold.
+    # Both fire at the separation, the ignition first, as the user guide
+    # promises: being exact or not does not change the order.
+    ignition = Event(
+        lambda context: None,
+        trigger=lambda context: context.time >= 1.0,
+        name="Ignition",
+    )
+
+    def lighter_than_8_kg(context):
+        return 8.0 - context.rocket.total_mass(context.time)
+
+    ejection = Event(
+        lambda context: None,
+        trigger=lambda context: lighter_than_8_kg(context) >= 0,
+        exact_time_function=lighter_than_8_kg,
+        name="Ejection",
+    )
+    vehicle, _ = _two_stage_vehicle_igniting_on_with_payload(ignition, ejection)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mission = _mission(vehicle, example_plain_env)
+
+    separation_time = dict((name, t) for t, name in mission.timeline)[
+        "separation:booster"
+    ]
+    assert _fired_in_order(mission) == [
+        (separation_time, "separation:booster"),
+        (separation_time, "ignition:sustainer"),
+        (separation_time, "ejection:payload"),
+    ]
+    # No coast: the sustainer is lit before the payload leaves it.
+    assert [flight.name for flight in mission.flights_by_body["sustainer"]] == [
+        "booster+sustainer+payload",
+        "sustainer",
+    ]
+
+
+def test_an_event_already_due_goes_before_one_handed_on_after_it(
+    example_plain_env,
+):
+    # The payload's ejection fires together with the booster's separation at
+    # 1.5 s and is handed on; the sustainer's ignition at 1.0 s already
+    # holds there. The ignition is applied first, as the user guide orders.
+    vehicle, _ = _two_stage_vehicle_igniting_on_with_payload(at_time(1.0), at_time(1.5))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mission = _mission(vehicle, example_plain_env)
+
+    assert [name for _, name in _fired_in_order(mission)] == [
+        "separation:booster",
+        "ignition:sustainer",
+        "ejection:payload",
+    ]
+    assert [time for time, _ in _fired_in_order(mission)] == pytest.approx(
+        [1.5, 1.5, 1.5], abs=1e-9
+    )
+    assert [flight.name for flight in mission.flights_by_body["sustainer"]] == [
+        "booster+sustainer+payload",
+        "sustainer",
+    ]
+
+
+def test_a_trigger_reading_its_previous_check_is_left_to_the_flight(
+    example_plain_env,
+):
+    # Nothing at a handoff stands for the previous check, so a trigger that
+    # reads it is checked by the Flight, as before: it fires after the first
+    # solver step, not at the separation.
+    def lit(context):
+        return context.previous_state is None or context.time >= 1.0
+
+    ignition = Event(lambda context: None, trigger=lit, name="Ignition")
+    booster, sustainer = _two_stage_vehicle_igniting_on(ignition)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        mission = _mission(MultiStageRocket([booster, sustainer]), example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ignition:sustainer"] > event_times["separation:booster"]

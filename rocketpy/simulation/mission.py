@@ -423,11 +423,23 @@ class Mission:
         flying again.
         """
         if initial_solution is not None:
-            due = [
-                event for event in pending if _fires_at_handoff(event, fired_at_handoff)
-            ]
-            if not due:
-                due = self._already_due(pending, rocket, initial_solution)
+            # Everything due at this first instant fires here, in the order
+            # of ``pending``: the events handed on from the parent and those
+            # whose condition already holds.
+            handed_on = {
+                id(event)
+                for event in pending
+                if _fires_at_handoff(event, fired_at_handoff)
+            }
+            already_due = {
+                id(event)
+                for event in self._already_due(
+                    [event for event in pending if id(event) not in handed_on],
+                    rocket,
+                    initial_solution,
+                )
+            }
+            due = [event for event in pending if id(event) in handed_on | already_due]
             if due:
                 return due, initial_solution, deployed_parachutes
 
@@ -498,10 +510,13 @@ class Mission:
         ``at_altitude(h)`` for a body already above ``h``, fires at the
         configuration's first instant. In a Flight, it would only be found
         at the end of the first solver step, with no crossing to locate it
-        by. Only an Event Mission locates exactly, checked at every step
-        from the start, and not turned off by a ``disable_on``, is checked
-        here, and only if its trigger can be worked out from the time and the
-        state: any other is flown.
+        by. Every Event checked at every step from the start, and not turned
+        off by a ``disable_on``, is checked here, whether it has an
+        ``exact_time_function`` or not, so that all the events due at this
+        instant fire together, in the documented order. It is checked only if
+        its trigger can be worked out from the time and the state: one that
+        reads ``previous_state`` or ``previous_time``, or anything else only
+        a Flight has, is flown.
 
         The trigger is checked on the time, state and Rocket the
         configuration starts with. The callback is given the context the
@@ -514,15 +529,14 @@ class Mission:
         due = []
         for pending_event in pending:
             event = pending_event.event
-            exact = event.exact_time_function is not None or _is_apogee_event(event)
-            if not exact or event.sampling_rate is not None:
+            if event.sampling_rate is not None:
                 continue
             if not event._initial_enabled or event.disable_on is not None:
                 continue
             staging_event = _wrap_event(event)
             # As a Flight does with each of its events when it starts
             staging_event.reset()
-            context = EventContext(
+            context = _HandoffContext(
                 time=time,
                 canonical_state=state,
                 raw_state=state,
@@ -535,7 +549,8 @@ class Mission:
             try:
                 holds = bool(staging_event.trigger(context))
             except Exception:  # pylint: disable=broad-exception-caught
-                # It reads something only a Flight has: let the Flight check it
+                # It reads something only a Flight has, such as its previous
+                # check (see _HandoffContext): let the Flight check it
                 holds = False
             if holds:
                 due.append((pending_event, staging_event))
@@ -1424,6 +1439,27 @@ def _context_for(staging_event, context):
     )
     moved.bind(staging_event)
     return moved
+
+
+class _ReadsPreviousCheck(Exception):
+    """Raised when a trigger checked at a handoff reads its previous check."""
+
+
+class _HandoffContext(EventContext):
+    """The context an Event is checked on where a configuration starts.
+
+    Nothing there stands for the Event's previous check: the Flight that
+    ended at this instant checked Mission's copy of it, not this one. A
+    trigger that reads ``previous_state`` or ``previous_time`` raises
+    :class:`_ReadsPreviousCheck`, which ``Mission._already_due`` takes as a
+    trigger to leave to the Flight. It is not a ``KeyError``, so
+    ``context.get`` does not turn it into ``None``.
+    """
+
+    def __missing__(self, key):
+        if key in ("previous_state", "previous_time"):
+            raise _ReadsPreviousCheck(key)
+        return super().__missing__(key)
 
 
 class _HandoffState(list):

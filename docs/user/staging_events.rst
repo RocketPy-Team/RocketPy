@@ -110,9 +110,13 @@ is not kept, and Mission warns.
 An Event whose condition is already true when a configuration starts fires at
 that first instant, e.g. an upper stage's ``ignition=at_time(4)`` when the stage
 separates at 6 s, or its ``at_altitude(5.0)`` when it separates at 10 m. This
-holds for the ready-made Events and for any Event with an
-``exact_time_function`` that is checked at every step from the start. Any other
-Event is checked by the Flight, and fires after its first solver step.
+holds for every Event checked at every step from the start, whether it has an
+``exact_time_function`` or not. Every Event due at that instant, whether it
+fired together with the split or was already true, fires there in the order
+above. An Event with a ``sampling_rate``, one not enabled yet or with a
+``disable_on``, and one whose trigger needs more than the time and the state,
+such as ``context.previous_state``, is checked by the Flight, and fires after
+its first solver step.
 
 Ignition
 --------
