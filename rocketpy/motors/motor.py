@@ -1264,7 +1264,7 @@ class Motor(ABC):
             file.write(
                 f"{motor_name} {grain_outer_radius:3.1f} {grain_total:3.1f} 0 "
                 f"{self.propellant_initial_mass:2.3} "
-                f"{self.propellant_initial_mass:2.3} RocketPy\n"
+                f"{self.dry_mass + self.propellant_initial_mass:2.3} RocketPy\n"
             )
 
             # Write thrust curve data points
