@@ -274,7 +274,7 @@ class Environment:
         Datetime object instance of last available date in ``netCDF`` and
         ``OPeNDAP`` files when using ``Forecast``, ``Reanalysis`` or
         ``Ensemble``. ``None`` for an ensemble created from profiles.
-    Environment.atmospheric_model_interval : int
+    Environment.atmospheric_model_interval : int, float
         Hour step between weather condition used in ``netCDF`` and
         ``OPeNDAP`` files when using ``Forecast``, ``Reanalysis`` or
         ``Ensemble``. ``0`` for an ensemble created from profiles.
