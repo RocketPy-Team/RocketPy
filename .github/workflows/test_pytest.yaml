@@ -1,13 +1,11 @@
 name: Tests
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "**.py"
-      - ".github/**"
-      - "pyproject.toml"
-      - "requirements*"
+  # Pull requests get here through ci.yml, which also holds their path filter.
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
   # Codecov compares a pull request against the report it holds for the base
   # commit. Without this, nothing ever uploads one for a commit on develop, so
   # every pull request is measured against whichever old report is nearest and

@@ -1,21 +1,13 @@
 name: Documentation
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches: [master, develop]
-    paths:
-      - "docs/**"
-      - "rocketpy/**" # docstrings feed the autodoc API reference
-      - "pyproject.toml"
-      - "requirements*"
-      - ".readthedocs.yaml"
-      - ".github/workflows/docs.yml"
+  # Pull requests get here through ci.yml, which also holds their path filter.
+  workflow_call:
   push:
     branches: [master]
     paths:
       - "docs/**"
-      - "rocketpy/**"
+      - "rocketpy/**" # docstrings feed the autodoc API reference
       - "pyproject.toml"
       - "requirements*"
       - ".readthedocs.yaml"

@@ -1,0 +1,79 @@
+name: CI
+
+# The one workflow that runs on pull requests. It calls the tests, linters and
+# docs workflows for the files they care about, and `CI passed` sums them up.
+# Require only `CI passed` in the branch protection: a check that a path filter
+# skips stays pending forever, and the matrix job names change with the versions.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.filter.outputs.tests }}
+      lint: ${{ steps.filter.outputs.lint }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the merge commit and its parents
+      - id: filter
+        shell: bash
+        run: |
+          # The first parent of the merge commit is the base branch.
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          matches() {
+            if grep -qE "$2" <<< "$files"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          matches tests '\.py$|^\.github/|^pyproject\.toml$|^requirements[^/]*$'
+          matches lint '\.(py|ipynb)$|^\.github/|^pyproject\.toml$|^requirements[^/]*$|^\.pylintrc$'
+          matches docs '^(docs|rocketpy)/|^pyproject\.toml$|^requirements[^/]*$|^\.readthedocs\.yaml$|^\.github/workflows/(ci|docs)\.yml$'
+
+  tests:
+    name: Tests
+    needs: changes
+    if: needs.changes.outputs.tests == 'true'
+    uses: ./.github/workflows/test_pytest.yaml
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  lint:
+    name: Linters
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
+    uses: ./.github/workflows/linters.yml
+
+  docs:
+    name: Documentation
+    needs: changes
+    if: >-
+      needs.changes.outputs.docs == 'true'
+      && contains(fromJSON('["master", "develop"]'), github.base_ref)
+    uses: ./.github/workflows/docs.yml
+
+  passed:
+    name: CI passed
+    needs: [changes, tests, lint, docs]
+    # Without this, a failed job would skip this one, and GitHub counts a
+    # skipped required check as a success.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job succeeded or was not needed
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          [[ "$CHANGES" == "success" && ! "$RESULTS" =~ failure|cancelled ]]
