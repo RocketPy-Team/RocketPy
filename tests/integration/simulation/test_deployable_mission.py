@@ -1,14 +1,8 @@
 import numpy as np
 import pytest
 
-from rocketpy import GenericMotor, Rocket
-from rocketpy.rocket.multistage import (
-    Deployable,
-    MultiStageRocket,
-    Stage,
-    at_apogee,
-    at_time,
-)
+from rocketpy import Event, GenericMotor, Rocket
+from rocketpy.rocket.multistage import Deployable, MultiStageRocket, Stage
 from rocketpy.simulation.mission import Mission
 
 _PAYLOAD_INERTIA = (0.01, 0.01, 0.002)
@@ -70,15 +64,15 @@ def test_deployable_mission_recovers_both_bodies_downwind(
     )
     vehicle = MultiStageRocket([Stage("carrier", carrier)])
     carrier.add_deployable(
-        Deployable("payload", rocket=payload, ejection=at_apogee()), 0.6
+        Deployable("payload", rocket=payload, ejection=Event.at_apogee()), 0.6
     )
 
     mission = Mission(
         vehicle, example_plain_env, rail_length=1.5, inclination=90, max_time=40
     )
 
-    ascent, carrier_descent = mission.flights_by_body["carrier"]
-    payload_ascent, payload_descent = mission.flights_by_body["payload"]
+    ascent, carrier_descent = mission.flights_of("carrier")
+    payload_ascent, payload_descent = mission.flights_of("payload")
     assert payload_ascent is ascent
     assert len(mission.flights) == 3
     events = {event: time for time, event in mission.timeline}
@@ -120,18 +114,18 @@ def test_a_release_under_a_parachute_hands_on_no_rotation(
     )
     vehicle = MultiStageRocket([Stage("carrier", carrier)])
     carrier.add_deployable(
-        Deployable("payload", rocket=payload, ejection=at_time(8)), 0.6
+        Deployable("payload", rocket=payload, ejection=Event.at_time(8)), 0.6
     )
 
     mission = Mission(
         vehicle, example_plain_env, rail_length=1.5, inclination=85, max_time=40
     )
 
-    ascent = mission.flights_by_body["carrier"][0]
+    ascent = mission.flights_of("carrier")[0]
     # The main comes out at apogee, near 5 s, so the release at 8 s is under it
     assert ascent.parachute_events[0][0] < 8
     parent_state = ascent.solution[-1]
-    payload_start = mission.flights_by_body["payload"][-1].solution[0]
+    payload_start = mission.flights_of("payload")[-1].solution[0]
     assert np.linalg.norm(parent_state[11:14]) > 0.1
     np.testing.assert_allclose(payload_start[4:7], parent_state[4:7], rtol=0, atol=1e-9)
     np.testing.assert_array_equal(payload_start[11:14], 0)

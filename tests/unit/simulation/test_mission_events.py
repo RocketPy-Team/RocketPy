@@ -12,7 +12,7 @@ import pytest
 from rocketpy import Event, Flight
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.rocket.rocket import Rocket
-from rocketpy.simulation.mission import _is_apogee_event, _wrap_event
+from rocketpy.simulation.mission import _StagingEvent
 
 
 def _rocket():
@@ -57,11 +57,11 @@ def test_wrapped_event_ends_the_flight_exactly_where_its_exact_time_function_is_
         trigger=lambda context: context.height_agl >= target_height,
         exact_time_function=lambda context: context.height_agl - target_height,
     )
-    staging_event = _wrap_event(user_event)
+    staging_event = _StagingEvent(user_event)
 
-    flight = _flight(example_plain_env, [staging_event])
+    flight = _flight(example_plain_env, [staging_event.event])
 
-    assert staging_event.triggered_times == [pytest.approx(flight.t_final)]
+    assert staging_event.event.triggered_times == [pytest.approx(flight.t_final)]
     final_height = flight.solution[-1][3] - example_plain_env.elevation
     assert final_height == pytest.approx(target_height, abs=1e-6)
 
@@ -77,59 +77,43 @@ def test_wrapped_event_runs_the_users_callback_once_and_leaves_the_event_untouch
         trigger=lambda context: context.height_agl >= 20.0,
         exact_time_function=lambda context: context.height_agl - 20.0,
     )
-    staging_event = _wrap_event(user_event)
+    staging_event = _StagingEvent(user_event)
 
-    flight = _flight(example_plain_env, [staging_event])
+    flight = _flight(example_plain_env, [staging_event.event])
     assert not calls
     staging_event.run_user_callback()
 
     assert calls == [(pytest.approx(flight.t_final), pytest.approx(20.0, abs=1e-6))]
-    assert staging_event is not user_event
+    assert staging_event.event is not user_event
     assert not user_event.triggered_times
 
 
-def test_wrapped_apogee_event_fires_at_the_exact_apogee_with_terminate_on_apogee(
-    example_plain_env,
-):
-    # A "apogee" preset trigger alone is only checked at the end of each
-    # solver step, so it fires late. With terminate_on_apogee the built-in
-    # apogee event root-finds the apogee and ends the step there, and the
-    # wrapped event fires on that exact row.
+def test_wrapped_apogee_event_fires_at_the_exact_apogee(example_plain_env):
+    # Event.at_apogee() finds the moment vz is zero, as Flight's own apogee does, and
+    # the wrapped event ends the Flight there.
     reference = _flight(example_plain_env, [], terminate_on_apogee=True)
     vertical_speeds = []
-    staging_event = _wrap_event(
-        Event(
-            lambda context: vertical_speeds.append(context.state.vz),
-            trigger="apogee",
+    staging_event = _StagingEvent(
+        Event.at_apogee(
+            callback=lambda context: vertical_speeds.append(context.state.vz)
         )
     )
 
-    flight = _flight(example_plain_env, [staging_event], terminate_on_apogee=True)
+    flight = _flight(example_plain_env, [staging_event.event])
     staging_event.run_user_callback()
 
-    assert staging_event.triggered_times == [pytest.approx(reference.apogee_time)]
+    assert staging_event.event.triggered_times == [pytest.approx(reference.apogee_time)]
     assert flight.t_final == pytest.approx(reference.apogee_time)
+    assert flight.apogee_time == pytest.approx(reference.apogee_time)
     assert vertical_speeds == [pytest.approx(0.0, abs=1e-6)]
 
 
-def test_an_apogee_trigger_is_recognised_after_the_event_resolves_it():
-    # Event replaces the "apogee" string with its own preset condition when it
-    # is built, so Mission must recognise that condition.
-    apogee_event = Event(lambda context: None, trigger="apogee")
-    other_event = Event(lambda context: None, trigger=lambda context: True)
-
-    assert _is_apogee_event(apogee_event)
-    assert not _is_apogee_event(other_event)
-
-
 def test_wrapped_apogee_event_fires_from_a_handoff_state(example_plain_env):
-    # The exact apogee row's vz is zero only to the root-finder's tolerance and
-    # may come out slightly positive, which the "apogee" preset (vz <= 0) alone
-    # would miss. Started mid-climb, as after a stage separation, the wrapped
-    # event must still fire at that row.
+    # Started mid-climb, as after a stage separation, the wrapped event still
+    # fires at the apogee.
     climbing = _flight(example_plain_env, [], terminate_on_apogee=False)
     handoff_state = list(next(row for row in climbing.solution if row[0] >= 2.0))
-    staging_event = _wrap_event(Event(lambda context: None, trigger="apogee"))
+    staging_event = _StagingEvent(Event.at_apogee())
 
     flight = Flight(
         rocket=_rocket(),
@@ -138,11 +122,10 @@ def test_wrapped_apogee_event_fires_from_a_handoff_state(example_plain_env):
         inclination=90,
         heading=0,
         initial_solution=handoff_state,
-        terminate_on_apogee=True,
-        custom_events=[staging_event],
+        custom_events=[staging_event.event],
     )
 
-    assert staging_event.triggered_times == [pytest.approx(flight.apogee_time)]
+    assert staging_event.event.triggered_times == [pytest.approx(flight.apogee_time)]
 
 
 def test_an_exact_event_due_just_before_apogee_fires_at_its_moment(
@@ -155,7 +138,7 @@ def test_an_exact_event_due_just_before_apogee_fires_at_its_moment(
     times = [row[0] for row in reference.solution]
     step_start = max(t for t in times if t < reference.apogee_time - 1e-9)
     target = (step_start + reference.apogee_time) / 2
-    staging_event = _wrap_event(
+    staging_event = _StagingEvent(
         Event(
             lambda context: None,
             trigger=lambda context: context.time - target >= 0,
@@ -163,9 +146,9 @@ def test_an_exact_event_due_just_before_apogee_fires_at_its_moment(
         )
     )
 
-    _flight(example_plain_env, [staging_event])
+    _flight(example_plain_env, [staging_event.event])
 
-    assert staging_event.triggered_times == [pytest.approx(target, abs=1e-6)]
+    assert staging_event.event.triggered_times == [pytest.approx(target, abs=1e-6)]
 
 
 def test_the_callback_context_describes_the_moment_the_event_fired(
@@ -189,14 +172,14 @@ def test_the_callback_context_describes_the_moment_the_event_fired(
         return context.height_agl - 20.0
 
     after_flight = {}
-    staging_event = _wrap_event(
+    staging_event = _StagingEvent(
         Event(
             reader(after_flight),
             trigger=lambda context: height_past_20(context) >= 0,
             exact_time_function=height_past_20,
         )
     )
-    _flight(example_plain_env, [staging_event])
+    _flight(example_plain_env, [staging_event.event])
     staging_event.run_user_callback()
 
     in_flight = {}
@@ -245,9 +228,9 @@ def test_a_bound_method_callback_runs_on_the_users_own_object(example_plain_env)
         trigger=recorder.reached,
         exact_time_function=lambda context: context.height_agl - 20.0,
     )
-    staging_event = _wrap_event(user_event)
+    staging_event = _StagingEvent(user_event)
 
-    flight = _flight(example_plain_env, [staging_event])
+    flight = _flight(example_plain_env, [staging_event.event])
     staging_event.run_user_callback()
 
     assert recorder.calls == [pytest.approx(flight.t_final)]

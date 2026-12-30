@@ -1,4 +1,4 @@
-"""rocketpy/prints/multistage_rocket_prints.py
+"""rocketpy/prints/multi_stage_rocket_prints.py
 
 This module contains the _MultiStageRocketPrints class, which is responsible
 for printing MultiStageRocket information in a user-friendly manner.
@@ -67,16 +67,18 @@ class _MultiStageRocketPrints:
         if not self.vehicle.deployables:
             print("None")
             return
-        for deployable in self.vehicle.deployables:
-            ejection = (
-                f"ejected by '{deployable.ejection.name}'"
-                if deployable.ejection is not None
-                else "never released"
-            )
-            print(
-                f"{deployable.name}: mass {deployable.rocket.total_mass(0):.3f} kg | "
-                f"carried by {self.vehicle._carrier(deployable).name} | {ejection}"
-            )
+        for stage in self.vehicle.stages:
+            for deployable, _ in stage.rocket.deployables:
+                ejection = (
+                    f"ejected by '{deployable.ejection.name}'"
+                    if deployable.ejection is not None
+                    else "never released"
+                )
+                print(
+                    f"{deployable.name}: mass "
+                    f"{deployable.rocket.total_mass(0):.3f} kg | "
+                    f"carried by {stage.name} | {ejection}"
+                )
 
     def all(self):
         """Prints out all data available about the MultiStageRocket.

@@ -804,7 +804,7 @@ class Rocket:
                 f"{repeated[0]!r}: give them different names."
             )
 
-    def _without_motor(self):
+    def _mass_properties_without_motor(self):
         """Mass, center of mass and inertia tensor of the rocket without its
         motor: its structure, as given when it was built, and the payloads
         aboard, each at its total mass at its own t=0.
@@ -861,7 +861,9 @@ class Rocket:
             logger.warning("Please associate this rocket with a motor!")
             return False
 
-        self.total_mass = self._without_motor()[0] + self.motor.total_mass
+        self.total_mass = (
+            self._mass_properties_without_motor()[0] + self.motor.total_mass
+        )
         self.total_mass.set_outputs("Total Mass (Rocket + Motor + Propellant) (kg)")
         self.total_mass.set_title("Total Mass (Rocket + Motor + Propellant)")
         return self.total_mass
@@ -881,7 +883,7 @@ class Rocket:
             logger.warning("Please associate this rocket with a motor!")
             return False
 
-        self.dry_mass = self._without_motor()[0] + self.motor.dry_mass
+        self.dry_mass = self._mass_properties_without_motor()[0] + self.motor.dry_mass
 
         return self.dry_mass
 
@@ -919,7 +921,7 @@ class Rocket:
             See :doc:`Positions and Coordinate Systems </user/positions>`
             for more information.
         """
-        mass, center_of_mass, _ = self._without_motor()
+        mass, center_of_mass, _ = self._mass_properties_without_motor()
         self.center_of_mass = (
             center_of_mass * mass
             + self.motor_center_of_mass_position * self.motor.total_mass
@@ -941,7 +943,7 @@ class Rocket:
         self.center_of_dry_mass_position : int, float
             Rocket's center of dry mass position (with unloaded motor)
         """
-        mass, center_of_mass, _ = self._without_motor()
+        mass, center_of_mass, _ = self._mass_properties_without_motor()
         self.center_of_dry_mass_position = (
             center_of_mass * mass
             + self.motor_center_of_dry_mass_position * self.motor.dry_mass
@@ -1864,7 +1866,9 @@ class Rocket:
         """
         # Get masses: the rocket without its motor includes the payloads aboard
         motor_dry_mass = self.motor.dry_mass
-        mass, center_of_mass_without_motor, inertia = self._without_motor()
+        mass, center_of_mass_without_motor, inertia = (
+            self._mass_properties_without_motor()
+        )
 
         # Compute axes distances (CDM: Center of Dry Mass)
         center_of_mass_without_motor_to_CDM = (
@@ -3338,6 +3342,10 @@ class Rocket:
         rocket as one body, with the payload aboard the whole time: to
         release it at its ``ejection`` Event, fly the rocket with
         :class:`rocketpy.simulation.mission.Mission`.
+
+        The payload counts as it is when it is put aboard, so put it aboard
+        once its Rocket is complete, as for a motor. A change to the payload
+        afterwards is not seen by the rocket carrying it.
 
         Parameters
         ----------

@@ -7,7 +7,7 @@ import pytest
 
 from rocketpy import Event, Flight, GenericSurface
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
-from rocketpy.rocket.multistage import Deployable, at_apogee
+from rocketpy.rocket.multistage import Deployable
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.tools import from_hex_decode
 
@@ -468,7 +468,7 @@ def test_a_rocket_keeps_its_payloads_through_save_and_load(calisto, allow_pickle
     )
     calisto.add_deployable(
         Deployable(
-            "payload", payload_rocket, ejection=at_apogee(), ejection_delta_v=2.0
+            "payload", payload_rocket, ejection=Event.at_apogee(), ejection_delta_v=2.0
         ),
         0.4,
     )

@@ -1,4 +1,4 @@
-"""rocketpy/plots/multistage_rocket_plots.py
+"""rocketpy/plots/multi_stage_rocket_plots.py
 
 This module contains the _MultiStageRocketPlots class, which draws a
 MultiStageRocket: its stacked stages and the deployables they carry.
@@ -95,9 +95,8 @@ class _MultiStageRocketPlots:
                 f"got {plane!r}."
             )
         # Each stage drawn as its rocket, the stage as it sits in the stack
-        stack = vehicle._compose(
-            active_stages=tuple(vehicle.stages),
-            carried_deployables=tuple(vehicle.deployables),
+        stack = vehicle._flight_rocket(
+            tuple(vehicle.stages), tuple(vehicle.deployables), as_built=True
         )
         if not stack.aerodynamic_surfaces:
             raise ValueError(
@@ -117,7 +116,7 @@ class _MultiStageRocketPlots:
         # is everything drawn over it
         frame = vehicle.stages[0].position
         stage_spans, deployable_positions = self._stage_and_deployable_positions(
-            vehicle.stages, vehicle.deployables
+            vehicle.stages
         )
         stage_spans = [
             (name, bottom - frame, top - frame) for name, bottom, top in stage_spans
@@ -157,7 +156,7 @@ class _MultiStageRocketPlots:
             margin = 0.12 * (xmax - xmin)
             ax.set_xlim(xmin - margin, xmax + margin)
 
-    def _stage_and_deployable_positions(self, stages, deployables):
+    def _stage_and_deployable_positions(self, stages):
         """(name, bottom, top) per stage and (name, center of mass) per
         deployable, in the vehicle's coordinate system. Used to annotate
         :meth:`draw`.
@@ -165,19 +164,26 @@ class _MultiStageRocketPlots:
         A stage whose parts do not show where it starts or ends (see
         :func:`_stage_span`) gets no span.
         """
-        vehicle = self.vehicle
-        stage_spans = []
+        vehicle_csys = self.vehicle.stages[0].rocket._csys
+        stage_spans, deployable_positions = [], []
         for stage in stages:
+            # -1 for a stage whose axis points the other way than the vehicle's
+            sign = stage.rocket._csys * vehicle_csys
             span = _stage_span(stage.rocket)
             if span is not None:
                 bottom, top = span
                 stage_spans.append(
-                    (stage.name, bottom + stage.position, top + stage.position)
+                    (
+                        stage.name,
+                        stage.position + sign * bottom,
+                        stage.position + sign * top,
+                    )
                 )
-        deployable_positions = [
-            (deployable.name, vehicle._deployable_center_of_mass(deployable))
-            for deployable in deployables
-        ]
+            for deployable, position in stage.rocket.deployables:
+                center_of_mass = position + deployable.rocket.center_of_mass(0)
+                deployable_positions.append(
+                    (deployable.name, stage.position + sign * center_of_mass)
+                )
         return stage_spans, deployable_positions
 
     def _draw_other_stages_motors(self, ax, vis_args):
@@ -200,10 +206,16 @@ class _MultiStageRocketPlots:
         upper_stages = self.vehicle.stages[1:]
         if not upper_stages:
             return
+        bottom = self.vehicle.stages[0]
         for stage in upper_stages:
-            offset = stage.position - self.vehicle.stages[0].position
+            # A copy of the stage's rocket in the bottom stage's coordinate
+            # system, in which the stack is drawn
             shifted_rocket = deepcopy(stage.rocket)
-            shifted_rocket.motor_position += offset
+            sign = stage.rocket._csys * bottom.rocket._csys
+            shifted_rocket._csys = bottom.rocket._csys
+            shifted_rocket.motor_position = (
+                sign * stage.rocket.motor_position + stage.position - bottom.position
+            )
             shifted_rocket.plots.draw_motor(ax, vis_args)
 
         handles, labels = ax.get_legend_handles_labels()

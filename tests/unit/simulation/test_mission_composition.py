@@ -1,4 +1,4 @@
-"""Mission flies groups of stages and payloads as one Rocket built from their
+"""Mission flies configurations of stages and payloads as one Rocket built from their
 parts. These tests check what a stage brings to that Rocket in a flight: its
 place, whatever coordinate system it is built in, and its sensors.
 """
@@ -8,15 +8,9 @@ import warnings
 import numpy as np
 import pytest
 
-from rocketpy import GenericSurface
+from rocketpy import Event, GenericSurface
 from rocketpy.motors.point_mass_motor import PointMassMotor
-from rocketpy.rocket.multistage import (
-    Deployable,
-    MultiStageRocket,
-    Stage,
-    after_burnout,
-    at_apogee,
-)
+from rocketpy.rocket.multistage import Deployable, MultiStageRocket, Stage
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.sensors import Barometer
 from rocketpy.simulation.mission import Mission
@@ -39,7 +33,7 @@ def _booster():
         ),
         position=0.0,
     )
-    return Stage("booster", rocket, separation=after_burnout(0.5))
+    return Stage("booster", rocket, separation=Event.after_burnout(0.5))
 
 
 def _payload_rocket():
@@ -95,7 +89,7 @@ def test_a_vehicle_flies_the_same_whatever_coordinate_system_its_stages_use(
     for origin in (0.0, 1.5):
         sustainer = Stage("sustainer", _sustainer_rocket(origin), position=origin)
         sustainer.rocket.add_deployable(
-            Deployable("payload", _payload_rocket(), ejection=at_apogee()),
+            Deployable("payload", _payload_rocket(), ejection=Event.at_apogee()),
             2.5 - origin,
         )
         vehicle = MultiStageRocket([_booster(), sustainer])
@@ -108,8 +102,8 @@ def test_a_vehicle_flies_the_same_whatever_coordinate_system_its_stages_use(
     )
     for body in ("booster", "sustainer", "payload"):
         np.testing.assert_allclose(
-            np.asarray(own.flights_by_body[body][-1].solution)[:, :7],
-            np.asarray(shared.flights_by_body[body][-1].solution)[:, :7],
+            np.asarray(own.flights_of(body)[-1].solution)[:, :7],
+            np.asarray(shared.flights_of(body)[-1].solution)[:, :7],
             rtol=1e-9,
             atol=1e-9,
         )
@@ -141,7 +135,7 @@ def test_a_stage_sensor_reads_in_every_flight_of_its_stage(
 
     mission = _mission(vehicle, example_plain_env)
 
-    flights = mission.flights_by_body["sustainer"]
+    flights = mission.flights_of("sustainer")
     assert [flight.name for flight in flights] == ["booster+sustainer", "sustainer"]
     for flight in flights:
         middle = (flight.solution[0][0] + flight.t_final) / 2
@@ -159,7 +153,7 @@ def test_a_stack_flies_with_the_full_body_model_set_for_it(example_plain_env):
     def vehicle(**aerodynamics):
         stages = [_booster(), Stage("sustainer", _sustainer_rocket(0.0))]
         vehicle = MultiStageRocket(stages)
-        vehicle.set_aerodynamics(["booster", "sustainer"], **aerodynamics)
+        vehicle.set_aerodynamics("booster", "sustainer", **aerodynamics)
         return vehicle
 
     model = GenericSurface(np.pi * 0.1**2, 0.2, {"cA": 0.5}, name="stack model")
@@ -168,8 +162,8 @@ def test_a_stack_flies_with_the_full_body_model_set_for_it(example_plain_env):
         modeled = _mission(vehicle(full_body=model), example_plain_env)
     no_drag = _mission(vehicle(power_off_drag=0, power_on_drag=0), example_plain_env)
 
-    stack = modeled.flights_by_body["booster"][0]
+    stack = modeled.flights_of("booster")[0]
     assert [surface for surface, *_ in stack.rocket.aerodynamic_surfaces] == [model]
     assert stack.rocket.power_on_drag(0.3) == 0
     # About 1.4 N of drag on 19 kg, over the 1 s burn at about 12 m/s
-    assert stack.speed(1.0) < no_drag.flights_by_body["booster"][0].speed(1.0) - 0.015
+    assert stack.speed(1.0) < no_drag.flights_of("booster")[0].speed(1.0) - 0.015

@@ -302,7 +302,7 @@ class _MissionPlots:
                 if f.name == subject and abs(f.apogee_time - time) <= 1e-6
             ]
         else:
-            candidates = self.mission.flights_by_body.get(subject, [])
+            candidates = self.mission._flights_by_name.get(subject, [])
         return _first_covering(candidates, time) or self._flight_covering_time(time)
 
     def trajectory_events(self, filename=None):

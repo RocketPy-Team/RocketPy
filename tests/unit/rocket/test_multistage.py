@@ -8,24 +8,20 @@ import pytest
 from rocketpy import (
     ContinuousController,
     Controller,
+    Event,
     ForceEffector,
     GenericSurface,
     NoseCone,
     SolidMotor,
     ThrustEffector,
 )
-from rocketpy.rocket.multistage.composition import PART_RULES, POINT_MASS_RULES
-from rocketpy.sensors import Barometer
 from rocketpy.motors.point_mass_motor import PointMassMotor
-from rocketpy.plots.multistage_rocket_plots import _MultiStageRocketPlots
-from rocketpy.rocket.multistage import (
-    Deployable,
-    MultiStageRocket,
-    Stage,
-    at_time,
-)
+from rocketpy.plots.multi_stage_rocket_plots import _MultiStageRocketPlots
+from rocketpy.rocket.multistage import Deployable, MultiStageRocket, Stage
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
+from rocketpy.sensors import Barometer
+from rocketpy.simulation.mission import _Stack
 
 
 def _small_solid_motor(radius, thrust, grains_center_of_mass_position):
@@ -246,7 +242,7 @@ def test_set_aerodynamics_replaces_the_drag_of_the_full_stack():
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     vehicle.set_aerodynamics(
-        ["booster", "sustainer"], power_off_drag=0.9, power_on_drag=0.95
+        "booster", "sustainer", power_off_drag=0.9, power_on_drag=0.95
     )
 
     stack = vehicle.configuration("booster", "sustainer")
@@ -261,12 +257,12 @@ def test_set_aerodynamics_replaces_the_drag_of_the_full_stack():
     }
 
 
-def test_set_aerodynamics_of_a_group_leaves_every_other_group_as_it_was():
+def test_set_aerodynamics_of_a_configuration_leaves_the_others_as_they_were():
     stages = _three_stage_vehicle()
     vehicle = MultiStageRocket(stages=list(stages))
     unset = MultiStageRocket(stages=list(stages))
 
-    vehicle.set_aerodynamics(["sustainer", "kick"], power_off_drag=0.9)
+    vehicle.set_aerodynamics("sustainer", "kick", power_off_drag=0.9)
 
     upper = vehicle.configuration("sustainer", "kick")
     assert upper.power_off_drag(0.3) == pytest.approx(0.9)
@@ -298,7 +294,7 @@ def test_set_aerodynamics_of_a_lone_stage_keeps_the_rest_of_its_rocket():
     assert sustainer.rocket.power_off_drag(0.3) == pytest.approx(0.3)
 
 
-def test_set_aerodynamics_again_replaces_what_was_set_for_the_group():
+def test_set_aerodynamics_again_replaces_what_was_set_for_the_configuration():
     booster, sustainer = _two_stage_vehicle()
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
@@ -325,7 +321,7 @@ def test_set_aerodynamics_full_body_replaces_every_surface_but_the_air_brakes():
     model = _body_model(0.08)
 
     vehicle.set_aerodynamics(
-        ["booster", "sustainer"], power_off_drag=0.2, full_body=model
+        "booster", "sustainer", power_off_drag=0.2, full_body=model
     )
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # the model has no yaw coefficients
@@ -359,16 +355,17 @@ def test_draw_shows_each_stage_as_its_rocket_whatever_aerodynamics_are_set(
     [
         (["upper"], "No stage named 'upper'"),
         (["sustainer", "sustainer"], "more than once"),
-        (["booster", "sustainer"], "never fly together"),
         (["booster", "kick"], "never fly together"),
         ([], "at least one stage"),
     ],
 )
-def test_aerodynamics_are_set_and_read_only_for_a_group_that_flies(names, message):
+def test_aerodynamics_are_set_and_read_only_for_a_configuration_that_flies(
+    names, message
+):
     vehicle = MultiStageRocket(stages=list(_three_stage_vehicle()))
 
     with pytest.raises(ValueError, match=message):
-        vehicle.set_aerodynamics(names, power_off_drag=0.5)
+        vehicle.set_aerodynamics(*names, power_off_drag=0.5)
     with pytest.raises(ValueError, match=message):
         vehicle.configuration(*names)
 
@@ -397,7 +394,7 @@ def test_set_aerodynamics_checks_a_drag_when_it_is_given():
     assert not vehicle.aerodynamics
 
 
-def test_configuration_is_the_rocket_of_a_group_with_its_payloads_aboard():
+def test_configuration_is_the_rocket_of_a_configuration_with_its_payloads_aboard():
     booster, sustainer = _two_stage_vehicle()
     sustainer_mass = sustainer.rocket.total_mass(0)
     sustainer.rocket.add_deployable(_payload("payload", mass=2.0), 1.5)
@@ -418,7 +415,7 @@ def test_configuration_is_the_rocket_of_a_group_with_its_payloads_aboard():
         )
         / stack.total_mass(0)
     )
-    assert vehicle.configuration(["booster"]) is booster.rocket
+    assert vehicle.configuration("booster") is booster.rocket
     # Alone with its payload aboard, the sustainer is its own Rocket
     assert vehicle.configuration("sustainer") is sustainer.rocket
     assert sustainer.rocket.total_mass(0) == pytest.approx(sustainer_mass + 2.0)
@@ -441,7 +438,7 @@ def test_flight_rocket_populates_surfaces_cp_to_cdm(calisto, calisto_nose_cone):
     stage = Stage(name="stage_1", rocket=calisto)
     stage.rocket.add_surfaces(calisto_nose_cone, 1.0)
     vehicle = MultiStageRocket(stages=[stage])
-    vehicle.set_aerodynamics(["stage_1"], power_off_drag=0.25)
+    vehicle.set_aerodynamics("stage_1", power_off_drag=0.25)
 
     composed_rocket = vehicle._flight_rocket(active_stages=(stage,))
 
@@ -589,14 +586,15 @@ def _mirrorable_stage_rocket(orientation, mass, nose):
     return rocket
 
 
-def _mirrorable_vehicle(orientation):
+def _mirrorable_vehicle(orientation, upper_orientation=None):
     # The 1.0 m booster, then a 0.2 m adapter: the upper stage's bottom, the
-    # origin of its own coordinate system, sits 1.2 m toward the nose.
+    # origin of its own coordinate system, sits 1.2 m toward the nose. The
+    # position is given in the vehicle's coordinate system, the booster's.
     sign = 1 if orientation == "tail_to_nose" else -1
     booster = Stage("booster", _mirrorable_stage_rocket(orientation, 4.0, nose=False))
     upper = Stage(
         "upper",
-        _mirrorable_stage_rocket(orientation, 2.0, nose=True),
+        _mirrorable_stage_rocket(upper_orientation or orientation, 2.0, nose=True),
         position=sign * 1.2,
     )
     return MultiStageRocket([booster, upper])
@@ -613,6 +611,65 @@ def test_stacking_is_the_same_in_either_orientation():
     ]
     assert stacks[1].center_of_mass(0) == pytest.approx(-stacks[0].center_of_mass(0))
     assert stacks[1].static_margin(0) == pytest.approx(stacks[0].static_margin(0))
+
+
+@pytest.mark.parametrize(
+    "orientation, upper_orientation",
+    [("tail_to_nose", "nose_to_tail"), ("nose_to_tail", "tail_to_nose")],
+)
+def test_stages_may_use_different_orientations(orientation, upper_orientation):
+    # The same vehicle, with its upper stage described the other way round
+    # than its booster, is the same stack in the booster's coordinate system.
+    same = _mirrorable_vehicle(orientation)
+    mixed = _mirrorable_vehicle(orientation, upper_orientation)
+    # A payload 0.7 m above the upper stage's bottom, its center of mass 0.1 m
+    # above its own origin, each given in the coordinates of that stage
+    for vehicle in (same, mixed):
+        upper = vehicle.stages[1].rocket
+        payload_rocket = Rocket(
+            radius=0.05,
+            mass=0.5,
+            inertia=(0.1, 0.1, 0.01),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.1 * upper._csys,
+            coordinate_system_orientation=upper.coordinate_system_orientation,
+        )
+        upper.add_deployable(Deployable("payload", payload_rocket), 0.7 * upper._csys)
+
+    for vehicle in (same, mixed):
+        # Towards the nose from the booster's origin, however each is described
+        assert vehicle._axial_positions == pytest.approx(
+            {"booster": 0.0, "upper": 1.2, "payload": 1.2 + 0.7}
+        )
+    stacks = [
+        vehicle._flight_rocket(tuple(vehicle.stages), tuple(vehicle.deployables))
+        for vehicle in (same, mixed)
+    ]
+    assert stacks[1].coordinate_system_orientation == orientation
+    assert stacks[1].total_mass(0) == pytest.approx(stacks[0].total_mass(0))
+    assert stacks[1].center_of_mass(0) == pytest.approx(stacks[0].center_of_mass(0))
+    assert stacks[1].I_11(0) == pytest.approx(stacks[0].I_11(0))
+    assert stacks[1].static_margin(0) == pytest.approx(stacks[0].static_margin(0))
+    for (_, position), (_, expected) in zip(
+        stacks[1].aerodynamic_surfaces, stacks[0].aerodynamic_surfaces
+    ):
+        assert tuple(position) == pytest.approx(tuple(expected))
+    # And so are the labels of the drawing
+    assert mixed.plots._stage_and_deployable_positions(mixed.stages) == (
+        [
+            (name, pytest.approx(bottom), pytest.approx(top))
+            for name, bottom, top in same.plots._stage_and_deployable_positions(
+                same.stages
+            )[0]
+        ],
+        [
+            (name, pytest.approx(position))
+            for name, position in same.plots._stage_and_deployable_positions(
+                same.stages
+            )[1]
+        ],
+    )
 
 
 def test_flight_rocket_applies_stack_offset_to_upper_stage_mass_and_com():
@@ -766,12 +823,74 @@ def test_vehicle_rejects_two_stages_with_one_name():
         MultiStageRocket(stages=[booster, sustainer])
 
 
-def test_vehicle_rejects_a_separation_on_its_top_stage():
-    booster, sustainer = _two_stage_vehicle()
-    sustainer.separation = at_time(5)
+def test_every_stage_with_a_stage_above_it_can_separate():
+    # Stages need not separate from the bottom up, so the separations of the
+    # booster and of the sustainer both race while the full stack flies.
+    booster, sustainer, kick = _three_stage_vehicle()
+    booster.separation = Event.at_time(5)
+    sustainer.separation = Event.at_time(3)
 
-    with pytest.raises(ValueError, match="top stage"):
-        MultiStageRocket(stages=[booster, sustainer])
+    vehicle = MultiStageRocket(stages=[booster, sustainer, kick])
+
+    pending = _Stack(vehicle, tuple(vehicle.stages), ()).pending_events()
+
+    assert [(kind, body) for kind, body, _ in pending] == [
+        ("separation", booster),
+        ("separation", sustainer),
+    ]
+
+
+def test_a_separation_after_burnout_waits_for_its_own_stage_to_fire():
+    # Event.after_burnout counts from the stage's own motor, so it does not race
+    # while a stage below is the one firing, nor while its stage coasts unlit.
+    booster, sustainer, kick = _three_stage_vehicle()
+    booster.separation = Event.after_burnout(0.5)
+    sustainer.separation = Event.after_burnout(0.5)
+    sustainer.ignition = Event.at_time(4)
+
+    vehicle = MultiStageRocket(stages=[booster, sustainer, kick])
+
+    stacked = _Stack(vehicle, (booster, sustainer, kick), ())
+    # The sustainer coasts unlit until Mission gives it its ignited motor
+    coasting = _Stack(vehicle, (sustainer, kick), ())
+    ((ignited, _),) = coasting.ignite(4.0)
+
+    assert [(kind, body) for kind, body, _ in stacked.pending_events()] == [
+        ("separation", booster)
+    ]
+    assert [(kind, body) for kind, body, _ in coasting.pending_events()] == [
+        ("ignition", sustainer)
+    ]
+    assert [(kind, body.name) for kind, body, _ in ignited.pending_events()] == [
+        ("separation", "sustainer")
+    ]
+
+
+def test_stages_next_to_each_other_are_a_configuration():
+    # The lower two stages fly together once the top one has left first.
+    booster, sustainer, kick = _three_stage_vehicle()
+    vehicle = MultiStageRocket(stages=[booster, sustainer, kick])
+
+    lower = vehicle.configuration("booster", "sustainer")
+
+    assert lower.total_mass(0) == pytest.approx(
+        booster.rocket.total_mass(0) + sustainer.rocket.total_mass(0)
+    )
+
+
+def test_a_separation_on_the_top_stage_is_never_used():
+    # Nothing sits above the top stage, so Mission never waits for its
+    # separation, in the full stack or once it flies alone.
+    booster, sustainer = _two_stage_vehicle()
+    booster.separation = Event.at_time(2)
+    sustainer.separation = Event.at_time(5)
+
+    vehicle = MultiStageRocket(stages=[booster, sustainer])
+
+    stacked = _Stack(vehicle, tuple(vehicle.stages), ()).pending_events()
+    alone = _Stack(vehicle, (sustainer,), ()).pending_events()
+    assert [(kind, body) for kind, body, _ in stacked] == [("separation", booster)]
+    assert alone == []
 
 
 @pytest.mark.parametrize("sign", [1, -1])
@@ -842,9 +961,7 @@ def test_a_stage_whose_ends_are_unknown_gets_no_span():
     )
     vehicle = MultiStageRocket(stages=[Stage("booster", rocket)])
 
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(vehicle.stages)
 
     assert stage_spans == []
 
@@ -860,9 +977,7 @@ def test_draw_does_not_connect_a_tube_across_a_stage_boundary():
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(vehicle.stages)
     assert len(stage_spans) == 2
     assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
 
@@ -889,9 +1004,7 @@ def test_draw_shows_every_stage_and_its_motor(count):
     vehicle.draw(filename=None)
     ax = plt.gca()
 
-    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
-    )
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(vehicle.stages)
     assert [name for name, _, _ in stage_spans] == [stage.name for stage in stages]
     assert _lines_crossing_stage_boundaries(ax, stage_spans) == []
     grains_positions = sorted(
@@ -1031,9 +1144,13 @@ def _payload(name, mass=1.0, **kwargs):
     return Deployable(name, _payload_rocket(mass), **kwargs)
 
 
+def _payload_named():
+    return _payload("payload")
+
+
 def test_deployable_stores_constructor_arguments():
     rocket = _payload_rocket(4.5)
-    ejection = at_time(5)
+    ejection = Event.at_time(5)
 
     deployable = Deployable("payload", rocket, ejection=ejection, ejection_delta_v=-2.0)
 
@@ -1170,10 +1287,80 @@ def test_a_deployable_aboard_weighs_its_rocket_about_its_center_of_mass():
     assert carrier.I_33(0) == pytest.approx(0.01 + 0.001)
 
 
+def test_stage_info_prints_its_settings_and_its_rocket(capsys):
+    booster, sustainer = _two_stage_vehicle()
+    booster.separation = Event.after_burnout(0.5, name="Booster drop")
+    booster.separation_delta_v = 2.0
+    sustainer.ignition = Event.at_time(4.0, name="Sustainer light")
+    booster.rocket.add_deployable(_payload("ballast"), 0.5)
+
+    booster.info()
+    output = capsys.readouterr().out
+
+    assert "Stage: booster" in output
+    assert f"Position: {booster.position:.3f} m" in output
+    assert "Separation Event: Booster drop" in output
+    assert "Separation Delta V: 2.000 m/s" in output
+    assert "Ignition Delay: 0.000 s" in output
+    assert f"Rocket Dry Mass: {booster.rocket.dry_mass:.3f} kg" in output
+    assert (
+        f"Motor Burn Out Time: {booster.rocket.motor.burn_out_time:.3f} s"
+    ) in output
+    assert "Payloads Aboard: ballast" in output
+
+    sustainer.info()
+    output = capsys.readouterr().out
+
+    assert "Separation Event: None, it never separates" in output
+    assert "Ignition Event: Sustainer light" in output
+    assert "Payloads Aboard: None" in output
+
+
+def test_deployable_info_prints_its_ejection_and_its_mass(capsys):
+    released = _payload(
+        "payload",
+        mass=4.0,
+        ejection=Event.at_apogee(name="Payload release"),
+        ejection_delta_v=1.5,
+    )
+
+    released.info()
+    output = capsys.readouterr().out
+
+    assert "Deployable: payload" in output
+    assert "Ejection Event: Payload release" in output
+    assert "Ejection Delta V: 1.500 m/s" in output
+    assert "Rocket Loaded Mass: 4.000 kg" in output
+
+    _payload("ballast").info()
+
+    assert "Ejection Event: None, it is never released" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("build", [lambda: _two_stage_vehicle()[0], _payload_named])
+def test_all_info_prints_the_summary_and_then_everything_about_the_rocket(
+    build, capsys, monkeypatch
+):
+    part = build()
+    part.info()
+    summary = capsys.readouterr().out
+    monkeypatch.setattr(Rocket, "all_info", lambda self: print("the rocket"))
+
+    part.all_info()
+
+    assert capsys.readouterr().out == summary + "the rocket\n"
+
+
+def test_stage_repr_names_the_stage():
+    booster, _ = _two_stage_vehicle()
+
+    assert repr(booster) == f"Stage(name={booster.name!r})"
+
+
 def test_vehicle_prints_every_stage_and_deployable(capsys):
     booster, sustainer = _two_stage_vehicle()
     sustainer.rocket.add_deployable(
-        _payload("payload", ejection=at_time(3.0, name="Payload release")), 1.0
+        _payload("payload", ejection=Event.at_time(3.0, name="Payload release")), 1.0
     )
     booster.rocket.add_deployable(_payload("ballast", mass=2.0), 0.5)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
@@ -1212,7 +1399,7 @@ def test_stage_spans_and_deployable_positions_follow_each_stage_position():
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     stage_spans, deployable_positions = vehicle.plots._stage_and_deployable_positions(
-        vehicle.stages, vehicle.deployables
+        vehicle.stages
     )
 
     assert stage_spans == [
@@ -1233,9 +1420,9 @@ def test_vehicle_takes_its_deployables_from_its_stages():
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     assert vehicle.deployables == [payload, probe]
-    assert vehicle._carrier(payload) is booster
-    assert vehicle._carrier(probe) is sustainer
-    assert vehicle._deployable_origin(probe) == pytest.approx(sustainer.position + 2.0)
+    assert vehicle._axial_positions["probe"] == pytest.approx(
+        sustainer.position - booster.position + 2.0
+    )
 
 
 def test_one_deployable_aboard_two_vehicles_is_kept_by_each():
@@ -1252,8 +1439,8 @@ def test_one_deployable_aboard_two_vehicles_is_kept_by_each():
     vehicle_2 = MultiStageRocket([second])
 
     assert vehicle_1.configuration("carrier").total_mass(0) == pytest.approx(mass)
-    assert vehicle_1._deployable_origin(payload) == pytest.approx(0.5)
-    assert vehicle_2._deployable_origin(payload) == pytest.approx(1.5)
+    assert vehicle_1._axial_positions["payload"] == pytest.approx(0.5)
+    assert vehicle_2._axial_positions["payload"] == pytest.approx(1.5)
 
 
 @pytest.mark.parametrize("name", ["sustainer", "payload"])
@@ -1343,10 +1530,130 @@ def _rocket_with_every_part():
     return rocket
 
 
+# How build_flight_rocket, in rocketpy.rocket.multistage._helpers, gives the
+# Rocket of a configuration each attribute a Rocket keeps. "given" ones are
+# worked out there and given to the Rocket, "carried" ones are the stages'
+# parts added to it, and "derived" ones the Rocket works out itself from the
+# others.
+PART_RULES = {
+    # Given: the sums of every stage and payload aboard
+    "mass": "given: structure of the firing stage, full mass of the others",
+    "center_of_mass_without_motor": "given: center of that mass",
+    "I_11_without_motor": "given: parallel axis theorem, each part about its CoM",
+    "I_22_without_motor": "given: as I_11",
+    "I_33_without_motor": "given: summed",
+    "I_12_without_motor": "given: summed, the stages share one axis",
+    "I_13_without_motor": "given: summed, the stages share one axis",
+    "I_23_without_motor": "given: summed, the stages share one axis",
+    "radius": "given: the largest stage's",
+    "coordinate_system_orientation": "given: the bottom stage's",
+    "_length": "given: a lone stage's own, otherwise None",
+    "_power_off_drag_7d": "given: as set, else a lone stage's own, else the stages' drag summed",
+    "_power_on_drag_7d": "given: as _power_off_drag_7d",
+    # Carried: the stages' own parts
+    "motor": "carried: the firing stage's, an EmptyMotor while none fires",
+    "motor_position": "carried: the firing stage's",
+    "aerodynamic_surfaces": "carried: every stage's at its place, or a full_body",
+    "rail_buttons": "carried: the lowest stage that has any",
+    "parachutes": "carried: a lone stage's only",
+    "sensors": "carried: every stage's, at its place",
+    "sensors_by_name": "carried: with the sensors",
+    "_sensor_events": "carried: with the sensors",
+    "_controllers": "carried: every stage's",
+    "_continuous_controllers": "carried: every stage's",
+    "effectors": "carried: every stage's, at its place, see effector rule",
+    "cm_eccentricity_x": "carried: lone stage's, else mass-weighted",
+    "cm_eccentricity_y": "carried: as cm_eccentricity_x",
+    "cp_eccentricity_x": "carried: one offset from the center line, else raise",
+    "cp_eccentricity_y": "carried: as cp_eccentricity_x",
+    "thrust_eccentricity_x": "carried: the firing stage's, about the vehicle's cm",
+    "thrust_eccentricity_y": "carried: as thrust_eccentricity_x",
+    "stability_phase": "carried: the bottom stage's",
+    "deployables": "given: none, the payloads aboard count in its mass",
+    # Derived by the Rocket from the above
+    **dict.fromkeys(
+        (
+            "I_11",
+            "I_22",
+            "I_33",
+            "I_12",
+            "I_13",
+            "I_23",
+            "dry_I_11",
+            "dry_I_22",
+            "dry_I_33",
+            "dry_I_12",
+            "dry_I_13",
+            "dry_I_23",
+            "area",
+            "_csys",
+            "center_of_dry_mass_position",
+            "center_of_mass",
+            "center_of_propellant_position",
+            "com_to_cdm_function",
+            "dry_mass",
+            "total_mass",
+            "total_mass_flow_rate",
+            "reduced_mass",
+            "structural_mass_ratio",
+            "thrust_to_weight",
+            "motor_center_of_dry_mass_position",
+            "motor_center_of_mass_position",
+            "nozzle_position",
+            "nozzle_exit",
+            "nozzle_gyration_tensor",
+            "nozzle_to_cdm",
+            "power_off_drag_by_mach",
+            "power_on_drag_by_mach",
+            "surfaces_cp_to_cdm",
+            "_surfaces_at_center_of_dry_mass",
+            "_effector_points",
+            "_force_effectors",
+            "_thrust_effectors",
+            "_aerodynamic_center",
+            "_aerodynamic_center_yaw",
+            "_aerodynamic_center_stamp",
+            "_lever_arms_stamp",
+            "_margins_stamp",
+            "_total_lift_coeff_der",
+            "_total_side_coeff_der",
+            "_static_margin",
+            "_static_margin_yaw",
+            "_stability_margin",
+            "_stability_margin_yaw",
+            "_stability_selection",
+            "_noticed_configurations",
+            "_is_axisymmetric",
+            "_is_incidence_linear",
+            "_uses_rate_coefficients",
+            "_is_point_mass",
+            "_aerodynamics_overwritten",
+            "plots",
+            "prints",
+        ),
+        "derived",
+    ),
+}
+
+# The attributes a PointMassRocket keeps on top of a Rocket's. A configuration flies
+# as a PointMassRocket when each of its stages is one.
+POINT_MASS_RULES = {
+    "weathercock_coeff": "given: the bottom stage's",
+    **dict.fromkeys(
+        (
+            "_center_of_mass_without_motor_pointmass",
+            "_center_of_dry_mass_position",
+            "_center_of_mass",
+        ),
+        "derived",
+    ),
+}
+
+
 def test_every_part_of_a_rocket_has_a_composition_rule():
-    # When Rocket gains an attribute, decide how a group of stages gets it in
-    # rocketpy.rocket.multistage.composition.PART_RULES, so that no new part
-    # is ever left behind when stages fly together.
+    # When Rocket gains an attribute, decide how build_flight_rocket gives it
+    # to a configuration of stages, and add it to PART_RULES, so that no new
+    # part is ever left behind when stages fly together.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         rocket = _rocket_with_every_part()

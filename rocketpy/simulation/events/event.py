@@ -40,6 +40,12 @@ class Event:
     ``context.commands``: start a new flight phase, change the equations of
     motion, add other events or end the flight.
 
+    For the common moments of a flight there are ready-made events, built
+    with :meth:`Event.at_time`, :meth:`Event.at_altitude`,
+    :meth:`Event.at_apogee` and :meth:`Event.after_burnout`. Each fires once,
+    at the exact moment its condition is met. In a flight that starts after
+    that moment, it fires at the first step.
+
     See :ref:`eventusage` for a full guide with runnable examples.
 
     Attributes
@@ -879,3 +885,150 @@ class Event:
             self.__validate_context_function(
                 config["derivative_function"], "derivative_function"
             )
+
+    # Ready-made events for the common moments of a flight
+
+    @classmethod
+    def at_time(cls, time, callback=None, name="At time"):
+        """Build an Event that fires at a given time of the flight.
+
+        Parameters
+        ----------
+        time : float
+            Time of the flight, in seconds. In a Mission, it is the mission
+            time, counted from liftoff.
+        callback : callable, optional
+            ``callback(context)``, run when the event fires. Default is None,
+            and the event then only marks the moment.
+        name : str, optional
+            The Event's name. Default is "At time".
+
+        Returns
+        -------
+        rocketpy.Event
+        """
+
+        def time_past_target(context):
+            return context.time - time
+
+        return cls._ready_made(
+            lambda context: time_past_target(context) >= 0,
+            time_past_target,
+            callback,
+            name,
+        )
+
+    @classmethod
+    def at_altitude(cls, height, callback=None, name="At altitude"):
+        """Build an Event that fires when the rocket climbs to ``height``
+        meters above ground level. It does not fire if the rocket never gets
+        that high.
+
+        Parameters
+        ----------
+        height : float
+            Height above ground level, in meters.
+        callback : callable, optional
+            ``callback(context)``, run when the event fires. Default is None,
+            and the event then only marks the moment.
+        name : str, optional
+            The Event's name. Default is "At altitude".
+
+        Returns
+        -------
+        rocketpy.Event
+        """
+
+        def height_past_target(context):
+            return context.height_agl - height
+
+        return cls._ready_made(
+            lambda context: height_past_target(context) >= 0,
+            height_past_target,
+            callback,
+            name,
+        )
+
+    @classmethod
+    def at_apogee(cls, callback=None, name="At apogee"):
+        """Build an Event that fires at apogee, the highest point of the
+        flight, found exactly.
+
+        Parameters
+        ----------
+        callback : callable, optional
+            ``callback(context)``, run when the event fires. Default is None,
+            and the event then only marks the moment.
+        name : str, optional
+            The Event's name. Default is "At apogee".
+
+        Returns
+        -------
+        rocketpy.Event
+        """
+
+        def vertical_speed(context):
+            return context.state.vz
+
+        return cls._ready_made(
+            lambda context: vertical_speed(context) <= 0 and context.height_agl > 0,
+            vertical_speed,
+            callback,
+            name,
+        )
+
+    @classmethod
+    def after_burnout(cls, delay, callback=None, name="After burnout"):
+        """Build an Event that fires ``delay`` seconds after the motor burns
+        out.
+
+        The motor is the one of the rocket flying at that moment,
+        ``context.rocket.motor``. In a Mission it depends on where the Event
+        is given. As a stage's ``separation``, it is the stage's own motor,
+        so the Event cannot fire before that stage has ignited. As a stage's
+        ``ignition`` or a payload's ``ejection``, it is the motor of the
+        bottom stage of what is flying at that moment, or the one that fired
+        last while it coasts unlit.
+
+        Parameters
+        ----------
+        delay : float
+            Seconds after the motor's ``burn_out_time``. ``0`` fires at
+            burnout.
+        callback : callable, optional
+            ``callback(context)``, run when the event fires. Default is None,
+            and the event then only marks the moment.
+        name : str, optional
+            The Event's name. Default is "After burnout".
+
+        Returns
+        -------
+        rocketpy.Event
+        """
+
+        def time_past_target(context):
+            return context.time - (context.rocket.motor.burn_out_time + delay)
+
+        event = cls._ready_made(
+            lambda context: time_past_target(context) >= 0,
+            time_past_target,
+            callback,
+            name,
+        )
+        # Read by Mission. As a stage's separation, the Event counts from the
+        # burnout of that stage's own motor, not of the one below it.
+        event.waits_for_own_burnout = True
+        return event
+
+    @classmethod
+    def _ready_made(cls, trigger, exact_time_function, callback, name):
+        """Build an Event that fires once, at the exact moment
+        ``exact_time_function`` crosses zero. With no ``callback`` it only
+        marks the moment."""
+        return cls(
+            callback or (lambda _context: None),
+            trigger=trigger,
+            exact_time_function=exact_time_function,
+            trigger_only_once=True,
+            name=name,
+        )

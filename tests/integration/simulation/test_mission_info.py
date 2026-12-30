@@ -1,8 +1,8 @@
 import matplotlib.pyplot as plt
 
-from rocketpy import Rocket
+from rocketpy import Event, Rocket
 from rocketpy.motors.point_mass_motor import PointMassMotor
-from rocketpy.rocket.multistage import MultiStageRocket, Stage, after_burnout
+from rocketpy.rocket.multistage import MultiStageRocket, Stage
 from rocketpy.simulation.mission import Mission
 
 
@@ -38,7 +38,7 @@ def test_mission_info_prints_the_summary_and_all_info_adds_every_plot(
             Stage(
                 "booster",
                 _stage_rocket(0.1, 10.0, 0.0, thrust=400),
-                separation=after_burnout(0.5),
+                separation=Event.after_burnout(0.5),
             ),
             Stage("sustainer", _stage_rocket(0.08, 5.0, 2.0, thrust=200)),
         ]

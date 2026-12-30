@@ -3,6 +3,7 @@
 import math
 from numbers import Real
 
+from rocketpy.prints.stage_prints import _StagePrints
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events import Event
 
@@ -24,7 +25,7 @@ class Stage:
         vehicle's, in meters.
     Stage.separation : Event or None
         When this stage separates from the stages above it. None for a
-        stage that never separates, such as the top stage.
+        stage that never separates.
     Stage.separation_delta_v : float
         Speed, in m/s, at which this stage and the rest of the vehicle
         push apart when it separates.
@@ -58,15 +59,16 @@ class Stage:
             aerodynamic surfaces and its parachutes. The stage flies alone
             as this Rocket. While stacked with other stages, the vehicle's
             aerodynamics are the sum of every stage's surfaces and drag;
-            ``MultiStageRocket.set_aerodynamics`` sets others for any group
+            ``MultiStageRocket.set_aerodynamics`` sets others for any configuration
             of stages, this one alone included. Its parachutes can only open
             once the stage flies alone.
         position : int, float, optional
             Where the origin of the stage's own coordinate system sits along
             the vehicle, in meters, in the coordinate system of the vehicle:
             the same kind of number ``Rocket.add_motor`` or
-            ``Rocket.add_nose`` take. Every stage must use the same
-            ``coordinate_system_orientation``, which is also the vehicle's.
+            ``Rocket.add_nose`` take. The vehicle's coordinate system has the
+            ``coordinate_system_orientation`` of its first stage's Rocket,
+            whichever one this stage's Rocket uses.
             For example, with every rocket's origin at its own tail and
             ``tail_to_nose``, a sustainer on a 1.5 m booster with a 0.1 m
             adapter between them has ``position=1.6``. Default 0: the stage's
@@ -74,13 +76,19 @@ class Stage:
             its parts where they sit in the full vehicle.
         separation : Event, optional
             When this stage separates from the stages above it. Use one of
-            the ready-made Events, such as ``after_burnout(0.5)`` (half a
-            second after this stage's motor burns out) or
-            ``at_altitude(3000)``, or any other rocketpy Event. If the Event
-            has a callback, it runs at the moment of the separation. If the
-            Event never fires, the stage stays attached until the vehicle
-            lands, and Mission warns. Default None: the stage never
-            separates, which is what the top stage needs.
+            the ready-made Events, such as ``Event.after_burnout(0.5)`` (half
+            a second after this stage's motor burns out) or
+            ``Event.at_altitude(3000)``, or any other rocketpy Event. The Event
+            can fire while stages below this one are still attached. The vehicle
+            then splits above this stage into two parts that both fly on,
+            the lower one as it was. If the Event has a callback, it runs at
+            the moment of the separation. An Event without a
+            ``sampling_rate`` needs an ``exact_time_function`` to fire at the
+            exact moment its condition is met. If the Event never fires, the stage stays
+            attached until the vehicle lands, and Mission warns. Default
+            None: the stage never separates. The top stage of a vehicle has
+            nothing above it to separate from, so its separation is never
+            used.
         separation_delta_v : int, float, optional
             Speed, in m/s, at which this stage and the rest of the vehicle
             push apart at the separation, along the vehicle's axis: the
@@ -91,9 +99,11 @@ class Stage:
             with no push.
         ignition : Event, optional
             When this stage's motor ignites, for an upper stage that coasts
-            unlit after the stage below separates, e.g. ``at_time(12)`` or
-            ``at_apogee()``. Until then the stage flies at its full mass
-            with no thrust. If the Event never fires, the stage lands
+            unlit after the stage below separates, e.g. ``Event.at_time(12)``
+            or ``Event.at_apogee()``. Until then the stage flies at its full mass
+            with no thrust. An Event without a ``sampling_rate`` needs an
+            ``exact_time_function`` to fire at the exact moment its
+            condition is met. If the Event never fires, the stage lands
             unlit, and Mission warns. Cannot be used on the first stage,
             which ignites at liftoff. Default None: the stage ignites
             ``ignition_delay`` seconds after the stage below separates.
@@ -129,7 +139,7 @@ class Stage:
             raise TypeError(
                 f"Stage '{name}': separation must be a rocketpy Event or None, "
                 f"got {separation!r}. For a delay after burnout, use "
-                f"after_burnout({separation!r})."
+                f"Event.after_burnout({separation!r})."
             )
         self.separation = separation
         if ignition is not None and not isinstance(ignition, Event):
@@ -170,10 +180,33 @@ class Stage:
             )
         self.position = position
         # Set by Mission on its own copy of a stage that ignites later than
-        # its motor's own t=0: the motor, time-shifted to mission time, and
-        # the mission time of its ignition.
+        # its motor's own t=0, to the motor time-shifted to mission time
         self._shifted_motor = None
-        self._ignition_time = 0.0
+
+        self.prints = _StagePrints(self)
+
+    def __repr__(self):
+        return f"Stage(name={self.name!r})"
+
+    def info(self):
+        """Prints out a summary of the data available about the Stage.
+
+        Returns
+        -------
+        None
+        """
+        self.prints.all()
+
+    def all_info(self):
+        """Prints out all data and graphs available about the Stage. That
+        is its own summary and then everything about its Rocket.
+
+        Returns
+        -------
+        None
+        """
+        self.info()
+        self.rocket.all_info()
 
     @property
     def _motor(self):

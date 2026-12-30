@@ -4,6 +4,7 @@ import math
 import warnings
 from numbers import Real
 
+from rocketpy.prints.deployable_prints import _DeployablePrints
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.events import Event
 from rocketpy.tools import from_hex_decode, to_hex_encode
@@ -52,9 +53,13 @@ class Deployable:
             ignites at the ejection.
         ejection : Event, optional
             When the deployable is ejected. Use one of the ready-made
-            Events, such as ``at_apogee()`` or ``at_altitude(3000)``, or any
-            other rocketpy Event. If the Event has a callback, it runs at
-            the moment of the ejection. If the Event never fires, the
+            Events, such as ``Event.at_apogee()`` or
+            ``Event.at_altitude(3000)``, or any other rocketpy Event. If the
+            Event has a callback, it runs at
+            the moment of the ejection. An Event without a
+            ``sampling_rate`` needs an ``exact_time_function`` to fire at
+            the exact moment its condition is met. If the Event never
+            fires, the
             deployable lands aboard, and Mission warns. Default None: the
             deployable is never released and stays aboard as mass.
         ejection_delta_v : int, float, optional
@@ -85,7 +90,8 @@ class Deployable:
         if ejection is not None and not isinstance(ejection, Event):
             raise TypeError(
                 f"Deployable '{name}': ejection must be a rocketpy Event or None, "
-                f"got {ejection!r}. For an ejection at apogee, use at_apogee()."
+                f"got {ejection!r}. For an ejection at apogee, use "
+                "Event.at_apogee()."
             )
         if (
             isinstance(ejection_delta_v, bool)
@@ -101,8 +107,30 @@ class Deployable:
         self.ejection = ejection
         self.ejection_delta_v = ejection_delta_v
 
+        self.prints = _DeployablePrints(self)
+
     def __repr__(self):
         return f"Deployable(name={self.name!r})"
+
+    def info(self):
+        """Prints out a summary of the data available about the Deployable.
+
+        Returns
+        -------
+        None
+        """
+        self.prints.all()
+
+    def all_info(self):
+        """Prints out all data and graphs available about the Deployable. That
+        is its own summary and then everything about its Rocket.
+
+        Returns
+        -------
+        None
+        """
+        self.info()
+        self.rocket.all_info()
 
     def to_dict(self, **kwargs):
         """Return the deployable as a dictionary, to save it with the rocket

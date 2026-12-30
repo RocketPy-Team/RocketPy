@@ -6,17 +6,10 @@ import pytest
 from matplotlib.colors import to_hex
 from matplotlib.markers import MarkerStyle
 
-from rocketpy import Environment
+from rocketpy import Environment, Event
 from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.plots.mission_plots import _distinct_labels
-from rocketpy.rocket.multistage import (
-    Deployable,
-    MultiStageRocket,
-    Stage,
-    at_altitude,
-    at_apogee,
-    at_time,
-)
+from rocketpy.rocket.multistage import Deployable, MultiStageRocket, Stage
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import Mission
 from tests.unit.simulation.test_mission import (
@@ -50,7 +43,7 @@ def test_both_trajectory_plots_share_a_view_and_name_every_flight(
     # trajectories_3d and trajectory_events draw the same flights, so
     # they look from the same angle, and each has a legend that tells every
     # flight apart: the sustainer's unlit coast and its burn share a name.
-    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    booster, sustainer = _two_stage_vehicle_igniting_on(Event.at_time(2.5))
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
     views, labels = [], []
@@ -264,8 +257,8 @@ def test_trajectory_events_plot_marks_each_event_on_the_body_it_names(
     ]
     plt.close("all")
 
-    sustainer_alone = mission.flights_by_body["sustainer"][-1]
-    booster_alone = mission.flights_by_body["booster"][-1]
+    sustainer_alone = mission.flights_of("sustainer")[-1]
+    booster_alone = mission.flights_of("booster")[-1]
     checked = 0
     for time, name in mission.timeline:
         if time <= sustainer_alone.t_initial:
@@ -298,13 +291,13 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
         )
 
     booster.rocket.add_deployable(
-        Deployable("p", rocket=payload_rocket(), ejection=at_apogee()), 1.0
+        Deployable("p", rocket=payload_rocket(), ejection=Event.at_apogee()), 1.0
     )
     booster.rocket.add_deployable(
         Deployable(
             "carrier+p",
             rocket=payload_rocket(),
-            ejection=at_altitude(5.0),
+            ejection=Event.at_altitude(5.0),
             ejection_delta_v=5.0,
         ),
         0.8,
@@ -382,7 +375,7 @@ def test_trajectory_events_plot_runs_for_the_degenerate_single_flight_case(
 def test_timeline_plot_names_every_flight_apart(example_plain_env):
     # The sustainer's unlit coast and its burn share a name; the timeline's
     # legend tells them apart the way both 3D trajectory plots do.
-    booster, sustainer = _two_stage_vehicle_igniting_on(at_time(2.5))
+    booster, sustainer = _two_stage_vehicle_igniting_on(Event.at_time(2.5))
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
     mission.plots.timeline(filename=None)
