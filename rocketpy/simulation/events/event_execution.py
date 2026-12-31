@@ -161,9 +161,12 @@ def run_step_events(flight, phase, phase_index):
     if found_inside and len(moments) > 1:
         moments.sort(key=itemgetter(0, 1, 2))
 
-    # 2. What happened inside the step, in time order, up to a cut
+    # 2. What happened inside the step, in time order, up to a cut. What
+    # happened at the moment of the cut still runs
     ran = set()
     for time, kind, _, item, found in moments:
+        if flight.t < end and time > flight.t:
+            break
         if kind == 0:
             # A sampling time: ``item`` is its events, ``found`` the state
             refresh_event_kwargs(sampled_context, time, found)
@@ -181,8 +184,6 @@ def run_step_events(flight, phase, phase_index):
                     call_event(flight, event, sampled_context, phase, phase_index)
         elif _fire_checked_event(flight, item, found, phase, phase_index):
             ran.add(item)
-        if flight.t < end:
-            break
 
     if flight.t < end:
         # The step was cut, so the checks made at its old end are of a moment

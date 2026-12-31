@@ -137,3 +137,25 @@ def test_a_factory_runs_the_callback_it_is_given(example_plain_env):
 
 def test_a_factory_takes_the_name_it_is_given():
     assert Event.at_time(2.0, name="booster separation").name == "booster separation"
+
+
+@pytest.mark.parametrize("height", [2.0, 8.0, 12.0])
+def test_two_events_on_the_same_altitude_fire_together(example_plain_env, height):
+    """Two Events on the same altitude fire at the same time, though the first
+    one ends the Flight there."""
+    first = Event.at_altitude(
+        height, callback=lambda context: context.commands.terminate_flight()
+    )
+    second = Event.at_altitude(height)
+
+    Flight(
+        rocket=_rocket(),
+        environment=example_plain_env,
+        rail_length=1.0,
+        inclination=90,
+        heading=0,
+        custom_events=[first, second],
+    )
+
+    assert len(first.triggered_times) == 1
+    assert second.triggered_times == first.triggered_times

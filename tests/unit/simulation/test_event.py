@@ -2093,6 +2093,29 @@ def test_a_sampled_event_does_not_run_past_an_event_found_before_it():
     assert calls == [1.1, 1.2, 1.3, 1.4, ("Ends at 1.45", 1.45)]
 
 
+def test_an_event_found_at_the_moment_of_a_cut_still_runs():
+    """Two events found at the same exact time inside a step both run there,
+    though the first one ends the flight. An event found later does not run."""
+    calls = []
+    first = _ends_the_flight_at(1.5, calls)
+    # Its trigger is no longer true at the exact time itself, as happens with
+    # the rounding of a time found numerically
+    second = Event(
+        lambda context: calls.append((context.event.name, round(context.time, 9))),
+        trigger=lambda context: context.time > 1.5,
+        exact_time_function=lambda context: context.time - 1.5,
+        name="Second",
+    )
+    late = _ends_the_flight_at(1.8, calls)
+
+    flight = _run_a_step([first, second, late])
+
+    assert calls == [("Ends at 1.5", 1.5), ("Second", 1.5)]
+    assert flight.t == pytest.approx(1.5)
+    assert second.triggered_times == first.triggered_times
+    assert late.triggered_times == []
+
+
 @pytest.mark.parametrize("how", ["enable_event", "add_event"])
 def test_an_event_turned_on_inside_a_step_ends_the_step_there(how):
     """So it is checked from that moment on, not from the end of the step."""
