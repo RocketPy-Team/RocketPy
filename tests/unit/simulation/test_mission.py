@@ -133,6 +133,44 @@ def test_mission_releases_the_payload_of_a_plain_rocket(example_plain_env):
     )
 
 
+def test_a_part_that_splits_close_to_the_rail_does_not_go_back_on_it(
+    example_plain_env,
+):
+    """The rocket leaves a 1 m rail and drops its payload 2 cm above it. Its
+    own Flight then starts lower than the rail's length, and off the rail."""
+    rocket = _rocket_carrying_a_payload(Event.at_altitude(1.02))
+
+    mission = _mission(rocket, example_plain_env, max_time=1)
+
+    climb, coast = mission.flights_of("rocket")
+    assert climb.out_of_rail_time < climb.t_final
+    assert coast.solution[0][3] - example_plain_env.elevation < 1.0
+    assert coast.out_of_rail_time == coast.t_initial == climb.t_final
+
+
+def test_control_inputs_are_kept_through_an_ejection(example_plain_env):
+    """Air brakes opened to 0.6 before a payload leaves are still at 0.6 in
+    the first instant of the Flight that follows."""
+
+    def open_the_brakes(context):
+        if context.time >= 2.1:
+            context.controls.air_brakes.deployment_level = 0.6
+
+    rocket = _rocket_carrying_a_payload(Event.at_time(4.0))
+    rocket.add_air_brakes(
+        drag_coefficient_curve=lambda deployment_level, mach: 0.5 * deployment_level,
+        controller_function=open_the_brakes,
+        sampling_rate=10,
+    )
+
+    mission = _mission(rocket, example_plain_env, max_time=5)
+
+    with_payload, alone = mission.flights_of("rocket")
+    for flight, row in ((with_payload, -1), (alone, 0)):
+        levels = flight.solution.controls.air_brakes.deployment_level
+        assert levels[row, 1] == 0.6
+
+
 def test_a_flight_warns_that_it_keeps_a_releasable_payload_aboard(
     example_plain_env,
 ):
