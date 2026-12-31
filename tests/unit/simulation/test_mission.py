@@ -1842,6 +1842,23 @@ def test_deployables_whose_events_fire_together_eject_at_the_same_instant(
     assert payload_a_start[3] == pytest.approx(payload_b_start[3])
 
 
+@pytest.mark.parametrize("height", [2.0, 8.0, 12.0])
+def test_deployables_on_the_same_altitude_eject_at_the_same_instant(
+    example_plain_env, height
+):
+    vehicle, _ = _carrier_with_two_deployables(
+        Event.at_altitude(height), Event.at_altitude(height)
+    )
+
+    mission = _mission(vehicle, example_plain_env)
+
+    event_times = dict((name, t) for t, name in mission.timeline)
+    assert event_times["ejection:payload_a"] == event_times["ejection:payload_b"]
+    # No short flight of the carrier with payload_b alone aboard.
+    assert len(mission.flights_of("carrier")) == 2
+    assert len(mission.flights) == 4
+
+
 def test_the_warning_names_every_event_that_never_fired(example_plain_env):
     vehicle, _ = _carrier_with_two_deployables(
         Event.at_altitude(1.0e6), Event.at_altitude(2.0e6)
