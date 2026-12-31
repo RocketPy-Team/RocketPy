@@ -136,6 +136,9 @@ Here is an image showing the different positions that must be specified:
   - **Tail** position is relative to the point belonging to the tail which is
     highest in the rocket coordinate system (i.e. the point closest to the nose
     cone).
+  - **Body tube** position is relative to the point belonging to the tube which
+    is highest in the rocket coordinate system (i.e. the point closest to the
+    nose cone).
 
 With the position known, adding the aerodynamic surfaces and motor to the rocket
 is done using the ``add`` methods. These methods take several parameters, but 

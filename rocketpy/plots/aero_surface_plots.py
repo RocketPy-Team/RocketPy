@@ -1063,6 +1063,57 @@ class _TailPlots(_BarrowmanSurfacePlots):
         pass
 
 
+class _BodyTubePlots(_BarrowmanSurfacePlots):
+    """Class that contains all body tube plots."""
+
+    def draw(self, *, filename=None):
+        """Draw the side view of the tube, with its center line and the point
+        its force is applied at.
+
+        Parameters
+        ----------
+        filename : str | None, optional
+            The path the plot should be saved to. By default None, in which case
+            the plot will be shown instead of saved. Supported file endings are:
+            eps, jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg, svgz, tif, tiff
+            and webp (these are the formats supported by matplotlib).
+
+        Returns
+        -------
+        None
+        """
+        length, radius = self.aero_surface.length, self.aero_surface.radius
+
+        _, ax = plt.subplots()
+        ax.set_aspect("equal")
+        ax.set_facecolor("#EEEEEE")
+        ax.grid(True, linestyle="--", linewidth=0.5)
+
+        ax.plot(
+            [0, length, length, 0, 0],
+            [radius, radius, -radius, -radius, radius],
+            linestyle="-",
+            color="#A60628",
+        )
+        ax.plot(
+            [0, length],
+            [0, 0],
+            linestyle="--",
+            color="#7A68A6",
+            linewidth=1.5,
+            label="Center Line",
+        )
+        cp_plot = (self.aero_surface.cpz, 0)
+        ax.scatter(*cp_plot, label="Center Of Pressure", color="red", s=100, zorder=10)
+        ax.scatter(*cp_plot, facecolors="none", edgecolors="red", s=500, zorder=10)
+
+        ax.set_xlabel("Length (m)")
+        ax.set_ylabel("Radius (m)")
+        ax.set_title("Body Tube")
+        ax.legend(bbox_to_anchor=(1, -0.2))
+        show_or_save_plot(filename)
+
+
 class _ControlFinsPlots(_GenericSurfacePlots):
     """Plots of a set of control fins: the fins' effectiveness, then the
     generic coefficients."""

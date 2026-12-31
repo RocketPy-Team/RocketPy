@@ -8,6 +8,7 @@ AeroSurface Classes
    AeroSurface
    NoseCone
    Tail
+   BodyTube
    Fins
    TrapezoidalFins
    EllipticalFins

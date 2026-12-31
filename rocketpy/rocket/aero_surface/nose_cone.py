@@ -52,6 +52,11 @@ class NoseCone(_BarrowmanSurface):
         Factor that controls the bluntness of the shape for a power series
         nose cone. Must be between 0 and 1. It is ignored when other nose
         cone types are used.
+    NoseCone.planform_area : float
+        Area of the nose cone seen from the side, in square meters.
+    NoseCone.planform_centroid : float
+        Distance from the tip of the nose cone to the centroid of its
+        side-view area, in meters.
     NoseCone.name : string
         Nose cone name. Has no impact in simulation, as it is only used to
         display data in a more organized matter.
@@ -497,6 +502,20 @@ class NoseCone(_BarrowmanSurface):
 
         # Evaluate final geometry parameters
         self.shape_vec = [nosecone_x, nosecone_y]
+        # Side-view area of the outline and the distance from the tip to its
+        # centroid, for the body lift: sums over the strips between the points
+        # of the outline, each one a trapezoid
+        widths = np.diff(nosecone_x)
+        x_front, x_back = nosecone_x[:-1], nosecone_x[1:]
+        y_front, y_back = nosecone_y[:-1], nosecone_y[1:]
+        areas = (y_front + y_back) * widths
+        moments = (
+            (x_front * (2 * y_front + y_back) + x_back * (y_front + 2 * y_back))
+            * widths
+            / 3
+        )
+        self.planform_area = float(areas.sum())
+        self.planform_centroid = float(moments.sum() / areas.sum())
         if abs(nosecone_x[-1] - self.length) >= 0.001:  # 1 millimeter
             self._length = nosecone_x[-1]
             warnings.warn(

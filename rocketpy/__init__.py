@@ -42,6 +42,7 @@ from .rocket import (
     AeroCoefficient,
     AeroSurface,
     AirBrakes,
+    BodyTube,
     Components,
     ControlFins,
     EllipticalFin,
@@ -74,6 +75,7 @@ from .simulation import (
 from .stochastic import (
     CustomSampler,
     StochasticAirBrakes,
+    StochasticBodyTube,
     StochasticEllipticalFins,
     StochasticEnvironment,
     StochasticFlight,

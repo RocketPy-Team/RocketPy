@@ -8,6 +8,7 @@ associated with each input parameter.
 from .custom_sampler import CustomSampler
 from .stochastic_aero_surfaces import (
     StochasticAirBrakes,
+    StochasticBodyTube,
     StochasticEllipticalFins,
     StochasticFreeFormFins,
     StochasticNoseCone,
