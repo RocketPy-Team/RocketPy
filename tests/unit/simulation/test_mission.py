@@ -659,7 +659,7 @@ def test_deployable_ejects_when_its_event_fires(example_plain_env):
     # Ejection on a condition that is not apogee: the payload leaves as the
     # carrier climbs through 20 m above ground, located exactly.
     vehicle, _, _ = _single_stage_with_deployable_vehicle(
-        ejection=Event.at_altitude(20.0)
+        ejection=Event.at_altitude_agl(20.0)
     )
 
     mission = Mission(
@@ -683,7 +683,7 @@ def test_a_deployable_never_ejected_lands_aboard_with_a_warning(example_plain_en
     # Never reaching the altitude of the ejection is a result, not an input
     # error: the payload lands aboard its carrier.
     vehicle, _, _ = _single_stage_with_deployable_vehicle(
-        ejection=Event.at_altitude(1.0e6)
+        ejection=Event.at_altitude_agl(1.0e6)
     )
 
     with pytest.warns(UserWarning, match="payload.*ejection.*never fired.*landed"):
@@ -1614,7 +1614,7 @@ def test_stage_separates_when_its_event_fires(example_plain_env):
     # the stack climbs through 8 m above ground (its apogee is about 12.8 m),
     # located exactly.
     booster, sustainer = _two_stage_vehicle()
-    booster.separation = Event.at_altitude(8.0)
+    booster.separation = Event.at_altitude_agl(8.0)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     mission = Mission(
@@ -1657,7 +1657,7 @@ def test_a_stage_never_separated_lands_with_the_stack_and_a_warning(
     example_plain_env,
 ):
     booster, sustainer = _two_stage_vehicle()
-    booster.separation = Event.at_altitude(1.0e6)
+    booster.separation = Event.at_altitude_agl(1.0e6)
     vehicle = MultiStageRocket(stages=[booster, sustainer])
 
     with pytest.warns(UserWarning, match="booster.*separation.*never fired"):
@@ -1786,7 +1786,7 @@ def test_an_ejection_that_fires_first_beats_a_pending_separation(
                 power_on_drag=0.5,
                 center_of_mass_without_motor=0.0,
             ),
-            ejection=Event.at_altitude(5.0),
+            ejection=Event.at_altitude_agl(5.0),
         ),
         1.5,
     )
@@ -1806,7 +1806,7 @@ def test_an_ejection_that_fires_first_beats_a_pending_separation(
 
 def test_two_deployables_eject_on_their_own_events_in_order(example_plain_env):
     vehicle, _ = _carrier_with_two_deployables(
-        Event.at_altitude(10.0), Event.at_apogee()
+        Event.at_altitude_agl(10.0), Event.at_apogee()
     )
 
     mission = _mission(vehicle, example_plain_env)
@@ -1844,7 +1844,7 @@ def test_deployables_whose_events_fire_together_eject_at_the_same_instant(
 
 def test_the_warning_names_every_event_that_never_fired(example_plain_env):
     vehicle, _ = _carrier_with_two_deployables(
-        Event.at_altitude(1.0e6), Event.at_altitude(2.0e6)
+        Event.at_altitude_agl(1.0e6), Event.at_altitude_agl(2.0e6)
     )
 
     with pytest.warns(UserWarning, match="payload_a.*payload_b.*never"):
@@ -1881,7 +1881,7 @@ def test_stage_ignites_when_its_ignition_event_fires(example_plain_env):
     "make_ignition",
     [
         lambda callback: Event.at_time(1.0, callback),
-        lambda callback: Event.at_altitude(1.0, callback),
+        lambda callback: Event.at_altitude_agl(1.0, callback),
     ],
     ids=["at_time", "at_altitude"],
 )

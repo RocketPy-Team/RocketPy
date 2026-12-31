@@ -297,7 +297,7 @@ def test_an_apogee_is_drawn_on_the_flight_that_reached_it(example_plain_env):
         Deployable(
             "carrier+p",
             rocket=payload_rocket(),
-            ejection=Event.at_altitude(5.0),
+            ejection=Event.at_altitude_agl(5.0),
             ejection_delta_v=5.0,
         ),
         0.8,
