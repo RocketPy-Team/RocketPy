@@ -35,6 +35,11 @@ class _RocketPrints:
         """
         print("\nInertia Details\n")
         print(f"Rocket Mass: {self.rocket.mass:.3f} kg (without motor)")
+        for deployable, position in getattr(self.rocket, "deployables", ()):
+            print(
+                f"Payload Aboard: {deployable.name}, "
+                f"{deployable.rocket.total_mass(0):.3f} kg at {position:.3f} m"
+            )
         print(f"Rocket Dry Mass: {self.rocket.dry_mass:.3f} kg (with unloaded motor)")
         print(f"Rocket Loaded Mass: {self.rocket.total_mass(0):.3f} kg")
         print(f"Rocket Structural Mass Ratio: {self.rocket.structural_mass_ratio:.3f}")

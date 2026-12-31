@@ -1469,3 +1469,52 @@ def body_derivatives_to_wind(body):
         if first in body or second in body:
             wind[name] = body.get(first, 0.0) + sign * body.get(second, 0.0)
     return wind
+
+
+def inertia_about_center_of_mass(rocket):
+    """(I_11, I_22, I_33, I_12, I_13, I_23) of ``rocket`` at its own t=0,
+    about its center of mass. ``Rocket.I_11`` and ``I_22`` are about its
+    center of dry mass, which differs from its center of mass while it
+    carries propellant. A point mass rocket has none."""
+    if rocket._is_point_mass:
+        return (0.0,) * 6
+    mass = rocket.total_mass(0)
+    shift = mass * (rocket.center_of_mass(0) - rocket.center_of_dry_mass_position) ** 2
+    return (
+        rocket.I_11(0) - shift,
+        rocket.I_22(0) - shift,
+        rocket.I_33(0),
+        rocket.I_12(0),
+        rocket.I_13(0),
+        rocket.I_23(0),
+    )
+
+
+def combine_mass_properties(pieces):
+    """Mass, center of mass and inertia tensor of bodies on one axis.
+
+    Parameters
+    ----------
+    pieces : iterable of (mass, center_of_mass, inertia)
+        Each body's mass, its center of mass along the shared axis, and its
+        (I_11, I_22, I_33, I_12, I_13, I_23) about that center. A body taken
+        away is given with a negative mass and a negative inertia.
+
+    Returns
+    -------
+    tuple
+        (mass, center_of_mass, inertia), the inertia about that center of
+        mass. I_11 and I_22 move by the parallel axis theorem; the others
+        add up, since every body sits on the same axis.
+    """
+    pieces = list(pieces)
+    mass = sum(piece_mass for piece_mass, _, _ in pieces)
+    center = sum(piece_mass * center for piece_mass, center, _ in pieces) / mass
+    inertia = [0.0] * 6
+    for piece_mass, piece_center, own in pieces:
+        distance = center - piece_center
+        inertia[0] += own[0] + piece_mass * distance**2
+        inertia[1] += own[1] + piece_mass * distance**2
+        for index in range(2, 6):
+            inertia[index] += own[index]
+    return mass, center, tuple(inertia)
