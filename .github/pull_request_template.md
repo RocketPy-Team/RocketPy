@@ -15,7 +15,7 @@
 
 - [ ] Tests for the changes have been added (if needed)
 - [ ] Docs have been reviewed and added / updated
-- [ ] Lint (`black rocketpy/ tests/`) has passed locally 
+- [ ] Lint (`make format` and `make lint`) has passed locally 
 - [ ] All tests (`pytest tests -m slow --runslow`) have passed locally
 - `CHANGELOG.md` — no action needed; an LLM workflow auto-updates it after merge
 

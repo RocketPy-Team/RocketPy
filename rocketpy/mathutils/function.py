@@ -18,8 +18,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import integrate, optimize
 
-from rocketpy.mathutils._calc import build_interpolation_evaluator
 from rocketpy.mathutils import _regular_grid
+from rocketpy.mathutils._calc import build_interpolation_evaluator
 from rocketpy.plots.plot_helpers import show_or_save_plot
 from rocketpy.tools import deprecated, from_hex_decode, to_hex_encode
 
@@ -320,6 +320,7 @@ class Function:  # pylint: disable=too-many-public-methods
 
         # Handle scalar (constant) source
         if isinstance(source, NUMERICAL_TYPES):
+            source = complex(source) if np.iscomplexobj(source) else float(source)
             self._source_type = SourceType.SCALAR
             self._scalar_value = source
             self.__dom_dim__ = 1
@@ -3033,7 +3034,7 @@ class Function:  # pylint: disable=too-many-public-methods
                     + self.get_value_opt(x - dx)
                 ) / dx**2
 
-    def differentiate_complex_step(self, x, dx=1e-200, order=1):
+    def differentiate_complex_step(self, x, dx=1e-20, order=1):
         """Differentiate a Function object at a given point using the complex
         step method. This method can be faster than ``Function.differentiate``
         since it requires only one evaluation of the function.
@@ -3055,7 +3056,7 @@ class Function:  # pylint: disable=too-many-public-methods
             Real scalar point at which to differentiate. This method supports
             1-D Functions only.
         dx : float, optional
-            Step size to use for numerical differentiation, by default 1e-200.
+            Step size to use for numerical differentiation, by default 1e-20.
         order : int, optional
             Order of differentiation, by default 1. Right now, only first order
             derivative is supported.
@@ -3070,7 +3071,7 @@ class Function:  # pylint: disable=too-many-public-methods
         [1] https://mdolab.engin.umich.edu/wiki/guide-complex-step-derivative-approximation
         """
         if order == 1:
-            return float(self.get_value_opt(x + dx * 1j).imag / dx)
+            return float(self.get_value_opt(float(x) + dx * 1j).imag) / float(dx)
         else:  # pragma: no cover
             raise NotImplementedError(
                 "Only 1st order derivatives are supported yet. Set order=1."
@@ -3182,6 +3183,8 @@ class Function:  # pylint: disable=too-many-public-methods
         datapoints : int, optional
             The number of points in which the integral will be evaluated for
             plotting it, which draws lines between each evaluated point.
+            If None and the Function is given by a dataset, the integral is
+            evaluated at the points of the dataset and is linear between them.
             The default value is 100.
 
         Returns
@@ -3203,7 +3206,13 @@ class Function:  # pylint: disable=too-many-public-methods
             lower = self.source[0, 0] if lower is None else lower
             upper = self.source[-1, 0] if upper is None else upper
 
-            x_data = np.linspace(lower, upper, datapoints)
+            if datapoints is None:
+                x = self.source[:, 0]
+                x_data = np.unique(
+                    np.concatenate(([lower], x[(x > lower) & (x < upper)], [upper]))
+                )
+            else:
+                x_data = np.linspace(lower, upper, datapoints)
 
             if self.__dom_dim__ == 1:
                 y_data = self._evaluator.definite_integral(lower, x_data)
@@ -3217,6 +3226,7 @@ class Function:  # pylint: disable=too-many-public-methods
                 y_data,
                 inputs=self.__inputs__,
                 outputs=[o + " Integral" for o in self.__outputs__],
+                interpolation="linear" if datapoints is None else None,
             )
         else:
             lower = 0 if lower is None else lower
@@ -3601,7 +3611,7 @@ class Function:  # pylint: disable=too-many-public-methods
 
     @staticmethod
     def __scalar_operand_value(var):
-        return var.item() if isinstance(var, np.ndarray) else var
+        return var.item() if isinstance(var, (np.ndarray, np.generic)) else var
 
     @staticmethod
     def __is_vector_argument(var):
@@ -3701,11 +3711,21 @@ class Function:  # pylint: disable=too-many-public-methods
                         "must be greater than or equal to the number of columns."
                     )
 
+            finite_rows = np.isfinite(source).all(axis=1)
+            if not finite_rows.all():
+                row = int(np.argmin(finite_rows))
+                raise ValueError(
+                    "Source must contain only finite values, "
+                    f"got {source[row].tolist()} at row index {row}."
+                )
+
             return source, inputs, outputs
 
         if isinstance(source, NUMERICAL_TYPES):
             # Return scalar directly — set_source will handle it as SCALAR
             scalar = complex(source) if np.iscomplexobj(source) else float(source)
+            if not np.isfinite(scalar):
+                raise ValueError("Source must be a finite number.")
             return scalar, inputs, outputs
 
         # If source is a callable function

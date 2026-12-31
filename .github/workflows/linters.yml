@@ -1,22 +1,15 @@
 name: Linters
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "**.py"
-      - "**.ipynb"
-      - ".github/**"
-      - "pyproject.toml"
-      - "requirements*"
-      - ".pylintrc"
+  # Pull requests get here through ci.yml, which also holds their path filter.
+  workflow_call:
 
 jobs:
   lint:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.10"]
+        python-version: ["3.11"]
     steps:
     - uses: actions/checkout@main
     - name: Set up Python ${{ matrix.python-version }}

@@ -4,6 +4,7 @@ import json
 import os
 import pathlib
 import types
+import xml.etree.ElementTree as ET
 from collections import namedtuple
 from unittest.mock import patch
 
@@ -14,9 +15,7 @@ import pytest
 from rocketpy.simulation import MonteCarlo
 from rocketpy.simulation import monte_carlo as mc_module
 from rocketpy.stochastic import StochasticFlight
-from rocketpy.simulation.monte_carlo import (
-    _refuse_logs_this_run_cannot_write,
-)
+from rocketpy.simulation.monte_carlo import _refuse_logs_this_run_cannot_write
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -238,10 +237,17 @@ def test_estimate_confidence_interval_raises_type_error_for_invalid_statistic():
         ({"batch_size": 0}, "batch_size"),
         ({"batch_size": -5}, "batch_size"),
         ({"max_simulations": 0}, "max_simulations"),
+        ({"max_simulations": 1}, "max_simulations"),
+        ({"min_simulations": 1}, "min_simulations"),
+        ({"min_simulations": 0}, "min_simulations"),
+        ({"min_simulations": 2.5}, "min_simulations"),
+        ({"min_simulations": "20"}, "min_simulations"),
         ({"tolerance": 0}, "tolerance"),
         ({"tolerance": -1.0}, "tolerance"),
+        ({"tolerance": float("nan")}, "tolerance"),
         ({"target_confidence": 1.5}, "target_confidence"),
         ({"target_confidence": 0}, "target_confidence"),
+        ({"random_seed": -1}, "random_seed"),
     ],
 )
 def test_simulate_convergence_validates_inputs(kwargs, match):
@@ -251,6 +257,20 @@ def test_simulate_convergence_validates_inputs(kwargs, match):
     mc = MockMonteCarlo()
     with pytest.raises(ValueError, match=match):
         mc.simulate_convergence(**kwargs)
+
+
+@pytest.mark.parametrize("tolerance", [np.float32(0.5), np.int64(1)])
+def test_simulate_convergence_accepts_numpy_numeric_tolerance(tolerance):
+    """NumPy numeric scalars are real numbers, not validation failures."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=tolerance,
+        max_simulations=20,
+        batch_size=20,
+        min_simulations=2,
+    )
+    assert history == [0.1]
 
 
 # --- CSV and JSON export/import tests ---
@@ -525,6 +545,58 @@ def test_set_num_of_loaded_sims_json(tmp_path):
     assert mc.num_of_loaded_sims == 3
 
 
+@pytest.mark.parametrize(
+    "extension, content",
+    [
+        (
+            "txt",
+            '{"index": 0, "apogee": 1.0}\n\n{"index": 1, "apogee": 2.0}\n\n',
+        ),
+        ("csv", "index,apogee\n0,1.0\n\n1,2.0\n\n"),
+    ],
+    ids=["jsonl", "csv"],
+)
+def test_set_num_of_loaded_sims_skips_blank_lines(tmp_path, extension, content):
+    """Tests that blank lines of an outputs log are not counted as simulations,
+    so that num_of_loaded_sims matches the rows read into outputs_log."""
+    mc = MockMonteCarloWithLogs()
+    filepath = tmp_path / f"outputs.{extension}"
+    filepath.write_text(content, encoding="utf-8")
+
+    mc._output_file = str(filepath)
+    mc.set_outputs_log()
+    mc.set_num_of_loaded_sims()
+
+    assert len(mc.outputs_log) == 2
+    assert mc.num_of_loaded_sims == 2
+
+
+def test_simulate_convergence_runs_after_a_log_with_blank_lines(tmp_path):
+    """Tests that blank lines in a loaded outputs log do not use up the
+    simulation budget of simulate_convergence."""
+    (tmp_path / "study.outputs.txt").write_text(
+        '{"index": 0, "apogee": 1.0}\n\n{"index": 1, "apogee": 2.0}\n\n',
+        encoding="utf-8",
+    )
+
+    def simulate(**kwargs):
+        raise RuntimeError("simulate called")
+
+    mc = MonteCarlo.__new__(MonteCarlo)
+    mc.filename = tmp_path / "study"
+    mc.simulate = simulate
+
+    with pytest.raises(RuntimeError, match="simulate called"):
+        mc.simulate_convergence(
+            target_attribute="apogee",
+            tolerance=1e-9,
+            max_simulations=4,
+            batch_size=2,
+            min_simulations=2,
+        )
+    assert mc.num_of_loaded_sims == 2
+
+
 # --- Adaptive Monte Carlo convergence (PR #922) ---
 
 _CI = namedtuple("_CI", ["low", "high"])
@@ -541,6 +613,8 @@ class ConvergenceMockMonteCarlo(MonteCarlo):
         self.filename = pathlib.Path("dummy_mc")
         self._width_model = width_model
         self.simulate_calls = 0
+        self.estimate_calls = []
+        self.results = {}
 
     def import_outputs(self, *args, **kwargs):  # no-op, avoids file I/O
         pass
@@ -549,9 +623,14 @@ class ConvergenceMockMonteCarlo(MonteCarlo):
         # pylint: disable=arguments-differ
         self.simulate_calls += 1
         self.num_of_loaded_sims = number_of_simulations
+        self.results["apogee_time"] = [0.0] * number_of_simulations
+        self.results["max_speed"] = [0.0] * number_of_simulations
+        self.results["single_point"] = [0.0] * number_of_simulations
+        self.results["empty_attribute"] = [0.0] * number_of_simulations
 
     def estimate_confidence_interval(self, attribute, confidence_level=0.95, **kwargs):
         # pylint: disable=arguments-differ,unused-argument
+        self.estimate_calls.append(self.num_of_loaded_sims)
         width = self._width_model(self.num_of_loaded_sims)
         return _CI(low=0.0, high=width)
 
@@ -573,6 +652,200 @@ def test_simulate_convergence_stops_early_when_tolerance_met():
     assert len(history) == 2  # stopped after the second batch
     assert mc.num_of_loaded_sims == 100
     assert mc.num_of_loaded_sims < 1000  # did not exhaust the simulation budget
+
+
+@pytest.mark.parametrize(
+    "random_seed, error",
+    [
+        (-1, ValueError),
+        (1.5, TypeError),
+        (True, TypeError),
+        ("42", TypeError),
+        (np.random.default_rng(42), TypeError),
+    ],
+)
+def test_simulate_convergence_refuses_a_bad_seed_with_nothing_to_run(
+    random_seed, error
+):
+    """A bad seed is refused even when the logs already hold every simulation."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+    mc.num_of_loaded_sims = 50
+    mc.results = {"apogee_time": [0.0] * 50}
+
+    with pytest.raises(error, match="random_seed"):
+        mc.simulate_convergence(max_simulations=50, random_seed=random_seed)
+    assert mc.simulate_calls == 0
+
+
+@pytest.mark.parametrize("loaded", [50, 60])
+def test_simulate_convergence_runs_nothing_when_the_study_is_complete(loaded):
+    """A finished study with no recorded seed warns and returns no widths."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+    mc.num_of_loaded_sims = loaded
+    mc.results = {"apogee_time": [0.0] * loaded}
+
+    with pytest.warns(UserWarning, match="nothing was run") as caught:
+        history = mc.simulate_convergence(max_simulations=50, random_seed=7)
+    assert caught[0].filename == __file__  # names the caller
+
+    assert isinstance(history, list) and not history
+    assert mc.simulate_calls == 0
+
+
+@pytest.mark.parametrize(
+    "rows, ordered",
+    [
+        ([{"index": 2}, {"index": 0}, {"index": 1}], True),
+        ([{"index": 2}, {"x": 0}, {"index": 1}], False),
+        ([{"index": 2}, {"index": True}, {"index": 1}], False),
+        ([{"index": 2}, {"index": 1.0}, {"index": 1}], False),
+        ({}, False),
+    ],
+)
+def test_logs_are_ordered_only_when_every_row_records_an_index(rows, ordered):
+    """Rows are sorted by index if all of them carry an integer one."""
+    result = mc_module._in_simulation_order(rows)
+
+    if ordered:
+        assert [row["index"] for row in result] == [0, 1, 2]
+    else:
+        assert result is rows
+
+
+def test_simulate_convergence_never_estimates_from_a_single_result():
+    """A fresh study with batch_size=1 must wait for its second result.
+
+    ``scipy.stats.bootstrap`` needs two or more observations, so the first
+    batch of a one-row-per-batch study could not be summarised (#1229).
+    """
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=4,
+        batch_size=1,
+        min_simulations=2,
+    )
+
+    assert mc.simulate_calls == 4
+    assert mc.estimate_calls == [2, 3, 4]  # never a lone observation
+    assert len(history) == 3
+
+
+def test_simulate_convergence_accepts_the_smallest_budget():
+    """max_simulations=2 is the smallest budget that yields one width."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 10.0)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=2,
+        batch_size=1,
+        min_simulations=2,
+    )
+
+    assert mc.simulate_calls == 2
+    assert mc.estimate_calls == [2]
+    assert len(history) == 1
+
+
+def test_simulate_convergence_waits_for_the_minimum_number_of_results():
+    """A loose tolerance must wait for ``min_simulations`` results."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)  # always inside tolerance
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=10,
+        batch_size=1,
+        min_simulations=5,
+    )
+
+    assert mc.simulate_calls == 5
+    assert mc.num_of_loaded_sims == 5
+    assert mc.estimate_calls == [2, 3, 4, 5]
+    assert history == [0.1] * 4
+
+
+def test_simulate_convergence_stops_at_the_floor_of_a_single_batch():
+    """A batch that meets the floor exactly must be allowed to stop the study."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=10,
+        batch_size=5,
+        min_simulations=5,
+    )
+
+    assert mc.simulate_calls == 1
+    assert mc.num_of_loaded_sims == 5
+    assert history == [0.1]
+
+
+def test_simulate_convergence_warns_when_the_budget_is_below_the_minimum():
+    """A budget below min_simulations can never stop on the tolerance."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+
+    with pytest.warns(UserWarning, match="min_simulations") as caught:
+        history = mc.simulate_convergence(
+            target_attribute="apogee_time",
+            tolerance=0.5,
+            max_simulations=10,
+            batch_size=5,
+            min_simulations=20,
+        )
+
+    assert caught[0].filename == __file__  # names the caller
+    assert mc.num_of_loaded_sims == 10
+    assert len(history) == 2
+
+
+def test_simulate_convergence_defaults_to_twenty_minimum_simulations():
+    """The default floor is 20, not 2: a loose tolerance waits for 20 values."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=50,
+        batch_size=1,
+    )
+
+    assert mc.simulate_calls == 20
+    assert len(history) == 19
+
+
+def test_simulate_convergence_counts_target_values_not_log_rows():
+    """Rows from another collector must not satisfy the target floor."""
+    mc = ConvergenceMockMonteCarlo(width_model=lambda n: 0.1)
+    mc.num_of_loaded_sims = 4
+    mc.results = {"apogee_time": [0.0] * 2}
+
+    def simulate(number_of_simulations, append=True, **kwargs):
+        # pylint: disable=unused-argument
+        mc.simulate_calls += 1
+        mc.num_of_loaded_sims = number_of_simulations
+        mc.results.setdefault("other", []).extend(
+            [0.0] * (number_of_simulations - len(mc.results.get("other", [])))
+        )
+        mc.results["apogee_time"] = [0.0] * 2
+
+    mc.simulate = simulate
+    history = mc.simulate_convergence(
+        target_attribute="apogee_time",
+        tolerance=0.5,
+        max_simulations=10,
+        batch_size=1,
+        min_simulations=5,
+    )
+
+    # Log rows pass the floor at 5, but the target attribute still has two
+    # values, so the tolerance must not stop the study before max_simulations.
+    assert mc.num_of_loaded_sims == 10
+    assert len(history) == 6
 
 
 def test_simulate_convergence_runs_until_max_when_not_converging():
@@ -1240,3 +1513,97 @@ def test_a_torn_outputs_write_rolls_both_files_back(tmp_path):
         json.loads(row)  # every surviving row must still parse
     assert [json.loads(row)["index"] for row in errors] == [2]
     assert mc.num_of_loaded_sims == 2
+
+
+def _read_kml_ellipses(path):
+    """Maps the name of each ellipse to its line color and mean latitude."""
+    ns = {"k": "http://www.opengis.net/kml/2.2"}
+    root = ET.parse(path).getroot()
+    colors = {
+        f"#{style.get('id')}": style.find("k:LineStyle/k:color", ns).text
+        for style in root.iter(f"{{{ns['k']}}}Style")
+        if style.find("k:LineStyle/k:color", ns) is not None
+    }
+    ellipses = {}
+    for placemark in root.iter(f"{{{ns['k']}}}Placemark"):
+        if placemark.find("k:MultiGeometry", ns) is None:
+            continue
+        points = placemark.find(".//k:coordinates", ns).text.split()
+        assert points[0] == points[-1], "a KML ring ends on its first point"
+        ellipses[placemark.find("k:name", ns).text] = (
+            colors[placemark.find("k:styleUrl", ns).text],
+            np.mean([float(point.split(",")[1]) for point in points]),
+        )
+    return ellipses
+
+
+@pytest.mark.parametrize(
+    "export_type, exported",
+    [
+        ("impact", ("Impact",)),
+        ("apogee", ("Apogee",)),
+        ("all", ("Impact", "Apogee")),
+    ],
+)
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_export_ellipses_to_kml_labels_each_set(tmp_path, export_type, exported):
+    """Each ellipse has the name, the color and the position of its own set."""
+    mc = MockMonteCarlo()
+    # The impact points are north of the origin and the apogee points south.
+    mc.results = {
+        "x_impact": [0, 100, 200, 100],
+        "y_impact": [5000, 5100, 5000, 4900],
+        "apogee_x": [0, 100, 200, 100],
+        "apogee_y": [-5000, -5100, -5000, -4900],
+    }
+
+    mc.export_ellipses_to_kml(
+        str(tmp_path / "ellipses.kml"),
+        origin_lat=0,
+        origin_lon=0,
+        type=export_type,
+        colors=("ff111111", "ff222222"),
+    )
+
+    ellipses = _read_kml_ellipses(tmp_path / "ellipses.kml")
+    assert list(ellipses) == [
+        f"{name} Ellipse {i}" for name in exported for i in (1, 2, 3)
+    ]
+    for name, (color, latitude) in ellipses.items():
+        if name.startswith("Impact"):
+            assert color == "ff111111"
+            assert latitude > 0
+        else:
+            assert color == "ff222222"
+            assert latitude < 0
+
+
+@pytest.mark.parametrize("missing", ["impact", "apogee"])
+def test_export_ellipses_to_kml_without_data(tmp_path, missing):
+    """The export fails when a requested set is not in the results."""
+    mc = MockMonteCarlo()
+    mc.results = {"x_impact": [0, 1, 2], "y_impact": [0, 2, 1]}
+    if missing == "impact":
+        mc.results = {"apogee_x": [0, 1, 2], "apogee_y": [0, 2, 1]}
+
+    with pytest.raises(KeyError, match=f"No {missing} data found.*not exported"):
+        mc.export_ellipses_to_kml(str(tmp_path / "ellipses.kml"), 0, 0)
+    assert not (tmp_path / "ellipses.kml").exists()
+
+
+@pytest.mark.parametrize("export_type", ["impact", "apogee"])
+def test_export_ellipses_to_kml_needs_two_points(tmp_path, export_type):
+    """One simulation has no covariance, so there is no ellipse to export."""
+    mc = MockMonteCarlo()
+    mc.results = {
+        "x_impact": [0],
+        "y_impact": [5000],
+        "apogee_x": [0],
+        "apogee_y": [-5000],
+    }
+
+    with pytest.raises(ValueError, match=f"two {export_type} points"):
+        mc.export_ellipses_to_kml(
+            str(tmp_path / "ellipses.kml"), 0, 0, type=export_type
+        )
+    assert not (tmp_path / "ellipses.kml").exists()

@@ -37,11 +37,19 @@ To get weather data from the GFS forecast, available online, we run the followin
           (tomorrow.year, tomorrow.month, tomorrow.day, 12)
       )  # Hour given in UTC time
 
+.. code-block:: python
+
       env.set_atmospheric_model(type="Forecast", file="GFS")
-      env.max_expected_height = 8000
+
+.. note::
+
+    This line is not executed in the documentation build, since it downloads
+    live data. The results below use the standard atmosphere, which is the
+    default, so yours will differ.
 
 .. jupyter-execute::
 
+      env.max_expected_height = 8000
       env.info()
 
 Creating a Motor

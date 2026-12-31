@@ -126,6 +126,31 @@ def test_validator_rejects_dropped_entry():
     assert uc.validate_llm_block(old, new, 500) is not None
 
 
+def test_validator_rejects_dropped_breaking_changes():
+    # The PR is also linked under Fixed, so its link survives there.
+    old = block_with_breaking_change()
+    new = add_fixed_entry(old).replace(BREAKING_SECTION, "")
+    assert uc.validate_llm_block(old, new, 500) is not None
+
+
+def test_validator_rejects_entry_moved_to_another_subsection():
+    old = block_with_breaking_change()
+    new = add_fixed_entry(old).replace("### Breaking changes", "### Changed")
+    assert uc.validate_llm_block(old, new, 500) is not None
+
+
+def test_validator_accepts_new_entry_next_to_breaking_changes():
+    old = block_with_breaking_change()
+    assert uc.validate_llm_block(old, add_fixed_entry(old), 500) is None
+
+
+def test_fallback_update_keeps_breaking_changes_first():
+    old = "## [Unreleased] - yyyy-mm-dd\n\n" + BREAKING_SECTION
+    updated = uc.fallback_update(old, "ENH: new thing", 500, "")
+    assert BREAKING_SECTION in updated
+    assert updated.index("### Breaking changes") < updated.index("### Added")
+
+
 def test_validator_rejects_missing_new_ref():
     _, block, _ = uc.split_changelog(SAMPLE)
     assert uc.validate_llm_block(block, block, 500) is not None  # no new ref at all
@@ -149,6 +174,24 @@ def test_validator_rejects_runaway_growth():
         + ("x" * (uc.MAX_BLOCK_GROWTH + 50))
     )
     assert uc.validate_llm_block(block, huge, 500) is not None
+
+
+BREAKING_SECTION = (
+    "### Breaking changes\n\n"
+    "- Results change. [#200](https://github.com/RocketPy-Team/RocketPy/pull/200)\n\n"
+)
+
+
+def block_with_breaking_change():
+    return (
+        "## [Unreleased] - yyyy-mm-dd\n\n" + BREAKING_SECTION + "### Fixed\n\n"
+        "- BUG: old [#200](https://github.com/RocketPy-Team/RocketPy/pull/200)\n\n"
+    )
+
+
+def add_fixed_entry(block):
+    entry = "- BUG: x [#500](https://github.com/RocketPy-Team/RocketPy/pull/500)\n"
+    return block.replace("### Fixed\n\n", "### Fixed\n\n" + entry)
 
 
 def block_with_entry():

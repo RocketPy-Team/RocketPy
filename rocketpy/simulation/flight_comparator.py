@@ -85,6 +85,11 @@ class FlightComparator:
         self.flight = flight
         self.data_sources = {}  # The format is {'Source Name': {'variable': Function}}
 
+    @property
+    def _elevation(self):
+        """Launch site elevation, or zero for a Flight-like object without env."""
+        return getattr(getattr(self.flight, "env", None), "elevation", 0)
+
     def add_data(self, label, data_dict):  # pylint: disable=too-many-statements
         """
         Add an external dataset to the comparator.
@@ -103,11 +108,18 @@ class FlightComparator:
 
             If a Flight object is provided, standard Flight attributes such as
             'z', 'vz', 'x', 'y', 'speed', 'vx', 'vy', 'ax', 'ay', 'az', 'acceleration'
-            will be registered automatically when available.
+            will be registered automatically when available, and so will 'altitude'.
 
             If a FlightDataImporter object is provided, all flight attributes will be
-            registered automatically. In both cases, 'altitude' will be aliased to 'z'
-            if present.
+            registered automatically.
+
+            If a dict or a FlightDataImporter has 'z' but not 'altitude', the latter
+            is calculated with the elevation of the reference flight.
+
+        Notes
+        -----
+        As in the Flight class, 'z' is the height above sea level and 'altitude'
+        is the height above ground level, both in meters.
         """
 
         if isinstance(data_dict, dict) and not data_dict:
@@ -122,8 +134,13 @@ class FlightComparator:
                     processed_data[key] = value
                 elif isinstance(value, (tuple, list)) and len(value) == 2:
                     time_arr, data_arr = value
+                    t_vals = np.asarray(time_arr, dtype=float)
+                    y_vals = np.asarray(data_arr, dtype=float)
+                    keep = np.isfinite(t_vals) & np.isfinite(y_vals)
+                    if not keep.any():
+                        continue
                     processed_data[key] = Function(
-                        np.column_stack((time_arr, data_arr)),
+                        np.column_stack((t_vals[keep], y_vals[keep])),
                         inputs="Time (s)",
                         outputs=key,
                         interpolation="linear",
@@ -139,6 +156,7 @@ class FlightComparator:
             external_flight = data_dict
             candidate_vars = [
                 "z",
+                "altitude",
                 "vz",
                 "x",
                 "y",
@@ -156,10 +174,6 @@ class FlightComparator:
                     if isinstance(value, Function):
                         processed_data[var] = value
 
-            # Provide 'altitude' alias for convenience if 'z' exists
-            if "z" in processed_data and "altitude" not in processed_data:
-                processed_data["altitude"] = processed_data["z"]
-
             if not processed_data:
                 warnings.warn(
                     f"No comparable variables found when using Flight "
@@ -171,6 +185,7 @@ class FlightComparator:
             importer = data_dict
             candidate_vars = [
                 "z",
+                "altitude",
                 "vz",
                 "x",
                 "y",
@@ -188,10 +203,6 @@ class FlightComparator:
                     if isinstance(value, Function):
                         processed_data[var] = value
 
-            # Provide 'altitude' alias for convenience if 'z' exists
-            if "z" in processed_data and "altitude" not in processed_data:
-                processed_data["altitude"] = processed_data["z"]
-
             if not processed_data:
                 warnings.warn(
                     f"No comparable variables found when using FlightDataImporter "
@@ -203,6 +214,10 @@ class FlightComparator:
                 f"Data source '{label}' not recognized. Expected a dict, Flight, "
                 "or FlightDataImporter object."
             )
+
+        # z is above sea level, while altitude is above ground level
+        if "z" in processed_data and "altitude" not in processed_data:
+            processed_data["altitude"] = processed_data["z"] - self._elevation
 
         if label in self.data_sources:
             warnings.warn(f"Data source '{label}' already exists. Overwriting.")
@@ -534,7 +549,9 @@ class FlightComparator:
 
     def compare_key_events(self):  # pylint: disable=too-many-statements
         """
-        Compare critical flight events across all data sources.
+        Compare critical flight events across all data sources. The apogee
+        altitude is above sea level, and its error percentage is relative to the
+        apogee above ground level.
 
         Returns
         -------
@@ -550,10 +567,16 @@ class FlightComparator:
         altitude_cache = {}
         for label, dataset in self.data_sources.items():
             if "altitude" in dataset or "z" in dataset:
-                alt_func = dataset.get("altitude", dataset.get("z"))
-                altitude_cache[label] = alt_func(t_grid)
+                # Flight.apogee is above sea level, like z
+                if "z" in dataset:
+                    altitude_cache[label] = dataset["z"](t_grid)
+                else:
+                    altitude_cache[label] = (
+                        dataset["altitude"](t_grid) + self._elevation
+                    )
         # 1. Compare Apogee Altitude
         rocketpy_apogee = self.flight.apogee
+        rocketpy_apogee_agl = rocketpy_apogee - self._elevation
         apogee_results = {"RocketPy": rocketpy_apogee}
 
         for label, dataset in self.data_sources.items():
@@ -562,7 +585,9 @@ class FlightComparator:
                 ext_apogee = np.max(altitudes)
                 error = ext_apogee - rocketpy_apogee
                 rel_error = (
-                    (error / rocketpy_apogee) * 100 if rocketpy_apogee != 0 else np.inf
+                    (error / rocketpy_apogee_agl) * 100
+                    if rocketpy_apogee_agl != 0
+                    else np.inf
                 )
 
                 apogee_results[label] = {
@@ -759,6 +784,10 @@ class FlightComparator:
                 "\nNote: Values marked with * are approximations "
                 "(e.g., speed from vz only)"
             )
+            print(
+                "Note: Apogee Altitude is above sea level, and its error (%) is "
+                "relative to the apogee above ground level"
+            )
         except (KeyError, AttributeError, ValueError) as exc:
             print(
                 "Could not generate key events table. "
@@ -889,7 +918,9 @@ class FlightComparator:
         axis_labels = {"x": "X - East (m)", "y": "Y - North (m)", "z": "Z - Up (m)"}
         ax.set_xlabel(axis_labels.get(axis1, f"{axis1} (m)"))
         ax.set_ylabel(axis_labels.get(axis2, f"{axis2} (m)"))
-        ax.scatter(0, 0, color="black", s=10, marker="o")
+        # Launch point, with z above sea level
+        launch_height = self._elevation if axis2 == "z" else 0
+        ax.scatter(0, launch_height, color="black", s=10, marker="o")
         ax.grid(True)
 
         # Add legend

@@ -112,9 +112,15 @@ of tomorrow:
 | Now we set the atmospheric model to be used:
 
 
-.. jupyter-execute::
+.. code-block:: python
 
     env.set_atmospheric_model(type="Forecast", file="GFS")
+
+.. note::
+
+    This line is not executed in the documentation build, since it downloads
+    live data. The results below use the standard atmosphere, which is the
+    default, so yours will differ.
 
 .. seealso::
 

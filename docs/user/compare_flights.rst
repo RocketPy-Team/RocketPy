@@ -15,7 +15,6 @@ We will start by importing the necessary classes and modules:
 
       from rocketpy.plots.compare import CompareFlights
       from rocketpy import Environment, Flight, Rocket, SolidMotor
-      from datetime import datetime, timedelta
 
 
 Create Environment, Motor and Rocket
@@ -26,9 +25,8 @@ This is done following the same steps as in the :ref:`firstsimulation` example.
 
 .. jupyter-execute::
 
-      tomorrow = datetime.now() + timedelta(days=1)
-      env = Environment(latitude=-23, longitude=-49, date=tomorrow)
-      env.set_atmospheric_model(type="Forecast", file="GFS")
+      env = Environment(latitude=-23, longitude=-49)
+      env.set_atmospheric_model(type="standard_atmosphere")
 
       cesaroni_motor = SolidMotor(
           thrust_source="../data/motors/cesaroni/Cesaroni_M1670.eng",

@@ -39,10 +39,11 @@ the ensemble stays the same if the launch date is changed later.
 
 .. note::
 
-    Every profile is cut to the pressure range shared by all of them, and below
-    that range the value at its bottom is used. Start all profiles at the same
-    pressure, at or below the ground level of the launch site, so the values
-    near the ground are the ones you gave.
+    Every profile is cut to the pressure range shared by all of them; below
+    that range, pressure and temperature are extrapolated hydrostatically while
+    wind is held at its bottom value. Start all profiles at the same pressure,
+    at or below the ground level of the launch site, so the values near the
+    ground are the ones you gave.
 
 .. code-block:: python
 

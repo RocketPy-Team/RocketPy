@@ -11,9 +11,9 @@ Design
 * The LLM only ever sees and rewrites the ``[Unreleased]`` block. Everything
   else in the file (released versions) is preserved byte-for-byte.
 * The LLM's output is validated before use: every ``[#N](url)`` link that
-  existed in ``[Unreleased]`` must survive, the new PR must be referenced
-  exactly once, no released ``## [vX]`` header may leak in, and the block may
-  not grow unreasonably. If validation fails -- or the API key is missing, or
+  existed in ``[Unreleased]`` must survive in its subsection, the new PR must
+  be referenced exactly once, no released ``## [vX]`` header may leak in, and
+  the block may not grow unreasonably. If validation fails -- or the API key is missing, or
   the request errors -- we fall back to a deterministic insert that detects an
   existing conventional prefix (so we never produce ``ENH: BUG: ...``) and skips
   duplicates.
@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 
 REPO = "RocketPy-Team/RocketPy"
 PULL_URL = f"https://github.com/{REPO}/pull"
@@ -50,6 +51,7 @@ MAX_BLOCK_GROWTH = 800
 MAX_BODY_CHARS = 4000
 
 SUBSECTION_ORDER = [
+    "### Breaking changes",
     "### Added",
     "### Changed",
     "### Deprecated",
@@ -99,9 +101,16 @@ def already_present(block: str, number: str | int) -> bool:
     return re.search(pattern, block) is not None
 
 
-def existing_links(block: str) -> set[str]:
-    """Set of normalized ``#N -> url`` link tokens present in a block."""
-    return {f"{m.group(1)}|{m.group(2)}" for m in LINK_RE.finditer(block)}
+def existing_links(block: str) -> Counter[str]:
+    """Count the links of each subsection, since a PR under "Breaking changes"
+    is usually linked in another subsection too."""
+    links = Counter()
+    section = ""
+    for line in block.splitlines():
+        if line.startswith("### "):
+            section = line.strip()
+        links.update(f"{section}|{m.group(2)}" for m in LINK_RE.finditer(line))
+    return links
 
 
 def detect_prefix(title: str) -> str | None:
@@ -193,7 +202,7 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
 
     missing = existing_links(old_block) - existing_links(new_block)
     if missing:
-        return f"dropped {len(missing)} existing link(s): {sorted(missing)}"
+        return f"dropped or moved {missing.total()} existing link(s): {sorted(missing)}"
 
     new_refs = sum(
         1
@@ -240,9 +249,11 @@ section (e.g. "## [v1.13.0]").
 2. Preserve every existing entry and its "[#N](url)" links verbatim. You may \
 reorder within a subsection, and you may append this PR's link to a closely \
 related existing entry INSTEAD of adding a new bullet, but you must NEVER delete \
-an existing entry or any existing link.
+an existing entry or any existing link, nor move one to another subsection.
 3. The new PR must be referenced exactly once, as \
 "[#<number>](https://github.com/RocketPy-Team/RocketPy/pull/<number>)".
+4. Maintainers write "### Breaking changes" by hand. If it is present, keep it \
+first and verbatim, and record the new PR in one of the other subsections.
 
 Formatting rules:
 - Subsections, in this order, present only when non-empty: "### Added" (new \

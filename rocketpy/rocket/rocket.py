@@ -3,8 +3,8 @@ import logging
 import math
 import numbers
 import warnings
-from contextlib import contextmanager
 from collections.abc import Iterable
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -228,8 +228,10 @@ class Rocket:
         coefficient: the force acts along the rocket's centerline.
     Rocket.power_off_drag_by_mach : Function
         Rocket's drag coefficient with motor off as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_off_drag``.
     Rocket.power_on_drag_by_mach : Function
         Rocket's drag coefficient with motor on as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_on_drag``.
     Rocket.rail_buttons : RailButtons
         RailButtons object containing the rail buttons information.
     Rocket.motor : Motor
@@ -399,13 +401,17 @@ class Rocket:
         # radius/mass, and any length-3 or length-6 sequence (tuple, list or
         # numpy array) for inertia, matching the permissive behavior of earlier
         # versions (numpy inputs are common when computing inertia tensors).
-        if not isinstance(radius, numbers.Real) or radius <= 0:
+        if (
+            not isinstance(radius, numbers.Real)
+            or not math.isfinite(radius)
+            or radius <= 0
+        ):
             raise InvalidParameterError(
-                f"Rocket radius must be a positive number, got {radius!r}."
+                f"Rocket radius must be a positive finite number, got {radius!r}."
             )
-        if not isinstance(mass, numbers.Real) or mass <= 0:
+        if not isinstance(mass, numbers.Real) or not math.isfinite(mass) or mass <= 0:
             raise InvalidParameterError(
-                f"Rocket mass must be a positive number, got {mass!r}."
+                f"Rocket mass must be a positive finite number, got {mass!r}."
             )
         try:
             inertia_length = len(inertia)
@@ -416,6 +422,17 @@ class Rocket:
                 "Inertia must be a length-3 (I_11, I_22, I_33) or length-6 "
                 "(I_11, I_22, I_33, I_12, I_13, I_23) sequence, "
                 f"got {inertia!r}."
+            )
+        unwrapped_inertia = tuple(
+            v.item() if isinstance(v, np.ndarray) and v.ndim == 0 else v
+            for v in inertia
+        )
+        if not all(
+            isinstance(value, numbers.Real) and math.isfinite(value)
+            for value in unwrapped_inertia
+        ):
+            raise InvalidInertiaError(
+                f"Inertia components must be finite real numbers, got {inertia!r}."
             )
 
         # Define rocket inertia attributes in SI units
@@ -2047,10 +2064,15 @@ class Rocket:
         -----
         1. For a rocket with ``coordinate_system_orientation="tail_to_nose"``,
         `center_of_mass` plus the `com_to_cdm_function` is equal to
-        `center_of_dry_mass_position` at every time step. With
-        ``"nose_to_tail"``, `center_of_mass` minus it is.
-        2. The `com_to_cdm_function` is a function of time and will usually
-        already be discretized.
+        `center_of_dry_mass_position`. With ``"nose_to_tail"``,
+        `center_of_mass` minus it is. This is exact at the times stored in
+        the function and, between them, holds to within the error of a
+        straight line drawn from one stored time to the next.
+        2. The function is stored as a table of values over the time in which
+        the propellant mass changes (the burn and the flow of each tank). It
+        is constant before and after that time. The stored times are those of
+        the thrust curve and of the propellant and tank data, plus 1000 evenly
+        spaced ones that keep it accurate where those data are sparse.
 
         Returns
         -------
@@ -2067,6 +2089,30 @@ class Rocket:
             )
             * self.motor.propellant_mass
             / self.total_mass
+        )
+        # Sampled with straight lines between points, so ignition and burnout
+        # give no acceleration spike. The even grid is needed because the offset
+        # curves between two points even when the propellant mass does not.
+        functions = [
+            self.motor.thrust,
+            self.motor.propellant_mass,
+            self.center_of_propellant_position,
+        ]
+        times = list(self.motor.burn_time)
+        if hasattr(self.motor, "solid"):  # the grain of a hybrid motor
+            functions.append(self.motor.solid.propellant_mass)
+        for positioned_tank in getattr(self.motor, "positioned_tanks", []):
+            tank = positioned_tank["tank"]
+            times.extend(tank.flux_time)
+            functions.append(tank.fluid_mass)
+        for function in functions:
+            if function.is_array_source():
+                times.extend(function.x_array)
+        times = np.union1d(times, np.linspace(min(times), max(times), 1000))
+        self.com_to_cdm_function = Function(
+            np.column_stack([times, self.com_to_cdm_function(times)]),
+            interpolation="linear",
+            extrapolation="constant",
         )
         self.com_to_cdm_function.set_inputs("Time (s)")
         self.com_to_cdm_function.set_outputs("Z Coordinate COM to CDM (m)")
@@ -3738,6 +3784,8 @@ class Rocket:
         lower_button_position,
         angular_position=45,
         radius=None,
+        button_height=None,
+        name="Rail Buttons",
     ):
         """Adds rail buttons to the rocket, allowing for the calculation of
         forces exerted by them when the rocket is sliding in the launch rail.
@@ -3764,6 +3812,13 @@ class Rocket:
             4 fins. See :ref:`Angular Position Inputs <angular_position>`
         radius : int, float, optional
             Fuselage radius where the rail buttons are located.
+        button_height : int, float, optional
+            Height (standoff distance) of the rail buttons from the rocket body
+            surface to the rail contact point, in meters. Used to calculate the
+            bending moments at the attachment points, which are reported as zero
+            when it is None. Default is None.
+        name : str, optional
+            Name of the rail buttons. Default is "Rail Buttons".
 
         See Also
         --------
@@ -3779,6 +3834,8 @@ class Rocket:
         rail_buttons = RailButtons(
             buttons_distance=buttons_distance,
             angular_position=angular_position,
+            button_height=button_height,
+            name=name,
             rocket_radius=radius,
         )
         self.rail_buttons = Components()
@@ -4118,6 +4175,8 @@ class Rocket:
                 lower_button_position=position[2],
                 angular_position=button.angular_position,
                 radius=button.rocket_radius,
+                button_height=button.button_height,
+                name=button.name,
             )
 
         for parachute in data["parachutes"]:

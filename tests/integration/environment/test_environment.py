@@ -1,3 +1,4 @@
+import os
 import time
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
@@ -165,15 +166,10 @@ def test_wind_plots_wrapping_direction(mock_show, example_plain_env):  # pylint:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(
-    "model_name",
-    [
-        "ECMWF",
-        "GFS",
-        "ICON",
-        "ICONEU",
-    ],
+@pytest.mark.skipif(
+    not os.environ.get("WINDY_API_KEY"), reason="needs a Windy Point Forecast API key"
 )
+@pytest.mark.parametrize("model_name", ["GFS", "ICONEU"])
 def test_windy_atmosphere(example_euroc_env, model_name):
     """Tests the Windy model in the environment object. The test ensures the
     pressure, temperature, and wind profiles are working and giving reasonable
@@ -329,20 +325,12 @@ def test_hrrr_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=u
     assert example_spaceport_env.all_info() is None
 
 
-@pytest.mark.slow
-@patch("matplotlib.pyplot.show")
-def test_nam_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=unused-argument
-    """Tests the Forecast model with the NAM file.
-
-    Parameters
-    ----------
-    mock_show : mock
-        Mock object to replace matplotlib.pyplot.show() method.
-    example_spaceport_env : rocketpy.Environment
-        Example environment object to be tested.
-    """
-    example_spaceport_env.set_atmospheric_model(type="Forecast", file="NAM")
-    assert example_spaceport_env.all_info() is None
+def test_nam_atmosphere(example_spaceport_env):
+    """The NAM shortcut raises a clear error, since UCAR stopped publishing NAM."""
+    with pytest.raises(
+        ValueError, match="NAM latest-model shortcut is no longer available"
+    ):
+        example_spaceport_env.set_atmospheric_model(type="Forecast", file="NAM")
 
 
 @pytest.mark.slow

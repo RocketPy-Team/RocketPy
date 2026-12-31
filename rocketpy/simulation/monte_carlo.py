@@ -40,8 +40,6 @@ from rocketpy.tools import (
     import_optional_dependency,
 )
 
-# TODO: Create evolution plots to analyze convergence
-
 
 # simulate() writes one JSON object per line and reads that same shape back, so
 # this is the only format it can both resume from and overwrite safely.
@@ -65,6 +63,38 @@ _SIMULATION_SEED_KEY = "seed"
 _ROW_METADATA = frozenset((_SIMULATION_INDEX_KEY, _SIMULATION_SEED_KEY))
 
 
+def _validate_convergence_inputs(
+    batch_size, max_simulations, tolerance, target_confidence, min_simulations
+):
+    # Validate inputs up-front. Without this, a non-positive batch_size makes
+    # the loop run zero new simulations every iteration and spin forever.
+    if not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
+        raise ValueError(
+            f"'batch_size' must be a positive integer, got {batch_size!r}."
+        )
+    if not isinstance(max_simulations, (int, np.integer)) or max_simulations < 2:
+        raise ValueError(
+            "'max_simulations' must be an integer of at least 2 to estimate "
+            f"a confidence interval, got {max_simulations!r}."
+        )
+    if not isinstance(min_simulations, (int, np.integer)) or min_simulations < 2:
+        raise ValueError(
+            "'min_simulations' must be an integer of at least 2, got "
+            f"{min_simulations!r}."
+        )
+    if (
+        not isinstance(tolerance, Real)
+        or isinstance(tolerance, bool)
+        or not tolerance > 0
+    ):
+        raise ValueError(f"'tolerance' must be a positive number, got {tolerance!r}.")
+    if not 0 < target_confidence < 1:
+        raise ValueError(
+            "'target_confidence' must be between 0 and 1 (exclusive), got "
+            f"{target_confidence!r}."
+        )
+
+
 def _study_seed(random_seed):
     """Validate a study seed before opening or truncating any logs."""
     if random_seed is None:
@@ -77,6 +107,25 @@ def _study_seed(random_seed):
     if random_seed < 0:
         raise ValueError("random_seed must be a non-negative integer")
     return int(random_seed)
+
+
+def _in_simulation_order(rows):
+    """``rows`` by simulation index when every row records one: parallel
+    workers write them as they finish. Otherwise in the order given."""
+    if isinstance(rows, list) and all(
+        isinstance(row, dict)
+        and isinstance(row.get(_SIMULATION_INDEX_KEY), int)
+        and not isinstance(row.get(_SIMULATION_INDEX_KEY), bool)
+        for row in rows
+    ):
+        return sorted(rows, key=lambda row: row[_SIMULATION_INDEX_KEY])
+    return rows
+
+
+def _bootstrap_seed(study_seed):
+    """32-bit seed, as SciPy requires, spawned off the study seed so no
+    simulation's ``[seed, index]`` stream shares it."""
+    return int(np.random.SeedSequence(study_seed, spawn_key=(0,)).generate_state(1)[0])
 
 
 def _checkpoint_rows(path):
@@ -111,6 +160,43 @@ def _caller_stacklevel():
     while frame is not None and frame.f_code.co_filename.startswith(_PACKAGE_DIR):
         frame, level = frame.f_back, level + 1
     return level
+
+
+def _warn_budget_below_minimum(max_simulations, min_simulations):
+    """Warn when a study that will run cannot reach its tolerance floor."""
+    if max_simulations >= min_simulations:
+        return
+    warnings.warn(
+        f"max_simulations ({max_simulations}) is below min_simulations "
+        f"({min_simulations}): the study can never stop on the tolerance "
+        "and will run its full budget.",
+        UserWarning,
+        stacklevel=_caller_stacklevel(),
+    )
+
+
+def _check_finished_or_warn_budget(
+    study, max_simulations, min_simulations, random_seed
+):
+    """Handle a finished study, or warn when a run cannot reach the floor."""
+    if study.num_of_loaded_sims >= max_simulations:
+        # A finished study runs no batch, so simulate() never compares the
+        # requested seed with the one recorded in the logs.
+        input_file = getattr(study, "_input_file", None)
+        if (
+            random_seed is not None
+            and input_file is not None
+            and os.path.exists(input_file)
+        ):
+            _checkpoint_seed(_checkpoint_rows(input_file), random_seed)
+        warnings.warn(
+            f"The logs already hold {study.num_of_loaded_sims} simulations, at "
+            f"least max_simulations={max_simulations}, so nothing was run and "
+            "no confidence interval width was computed.",
+            stacklevel=_caller_stacklevel(),
+        )
+    else:
+        _warn_budget_below_minimum(max_simulations, min_simulations)
 
 
 def _log_stamp(*paths):
@@ -249,9 +335,11 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         A dictionary whose keys are the names of the additional
         exported variables and the values are callback functions.
     inputs_log : list
-        List of dictionaries with the inputs used in each simulation.
+        List of dictionaries with the inputs used in each simulation, in
+        simulation order when every row records its index.
     outputs_log : list
-        List of dictionaries with the outputs of each simulation.
+        List of dictionaries with the outputs of each simulation, in
+        simulation order when every row records its index.
     errors_log : list
         List of dictionaries with the errors of each simulation.
     num_of_loaded_sims : int
@@ -278,6 +366,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         The total CPU time spent running the simulation, excluding the time
         spent waiting for I/O operations or other processes to complete.
     """
+
+    # Settled by simulate. None until then, so that a class overriding simulate
+    # can still run simulate_convergence.
+    __study_seed = None
 
     def __init__(
         self,
@@ -955,6 +1047,7 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         parallel=False,
         n_workers=None,
         *,
+        min_simulations=20,
         random_seed=None,
     ):
         """Run Monte Carlo simulations in batches until the confidence interval
@@ -968,49 +1061,64 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         target_confidence : float, optional
             The confidence level for the interval (between 0 and 1). Default is 0.95.
         tolerance : float, optional
-            The desired width of the confidence interval in seconds, meters, or other units. Default is 0.5.
+            The desired width of the confidence interval in seconds, meters, or other units.
+            The width is only accepted once the study holds at least
+            ``min_simulations`` results. Default is 0.5.
         max_simulations : int, optional
-            The maximum number of simulations to run to avoid infinite loops. Default is 1000.
+            The maximum number of simulations to run to avoid infinite loops. Must
+            be at least 2, since a confidence interval cannot be estimated from a
+            single observation. Default is 1000.
         batch_size : int, optional
             The number of simulations to run in each batch. Default is 50.
         parallel : bool, optional
             Whether to run simulations in parallel. Default is False.
         n_workers : int, optional
             The number of worker processes to use if running in parallel. Default is None.
+        min_simulations : int, optional
+            The study does not stop on the tolerance before it holds this many
+            simulations. Must be an integer of at least 2. Default is 20.
         random_seed : int, optional
             Non-negative study seed passed to every batch. If omitted, an existing
             study keeps its recorded seed; a new study generates and prints one.
+            The bootstrap behind each width is seeded from it too, so the same
+            study run again with the same seed stops after the same batch,
+            in parallel or not. Runs with the same seed draw a common prefix of
+            one stream of samples; where the study stops can still depend on
+            ``batch_size``.
 
         Returns
         -------
         confidence_interval_history : list of float
-            History of confidence interval widths, one value per batch of simulations.
-            The last element corresponds to the width when the simulation stopped for
-            either meeting the tolerance or reaching the maximum number of simulations.
+            History of confidence interval widths, one value per batch that leaves
+            two or more results. A confidence interval cannot be estimated from a
+            single observation, so a fresh study with ``batch_size=1`` has one
+            entry fewer than batches run, and a ``max_simulations`` of 2 has one
+            entry in all. A study stops early only after at least
+            ``min_simulations`` results, so a shorter budget produces one entry
+            per batch that leaves two or more results. The last element
+            corresponds to the width when the simulation stopped for either
+            meeting the tolerance, reaching the maximum number of simulations,
+            or being NaN, which stops the study at any size. Empty, with a
+            warning, when the logs already hold at least
+            ``max_simulations`` rows: nothing runs. A ``random_seed`` different
+            from the seed they record raises ``ValueError``.
         """
 
-        # Validate inputs up-front. Without this, a non-positive batch_size makes
-        # the loop run zero new simulations every iteration and spin forever.
-        if not isinstance(batch_size, (int, np.integer)) or batch_size <= 0:
-            raise ValueError(
-                f"'batch_size' must be a positive integer, got {batch_size!r}."
-            )
-        if not isinstance(max_simulations, (int, np.integer)) or max_simulations <= 0:
-            raise ValueError(
-                f"'max_simulations' must be a positive integer, got "
-                f"{max_simulations!r}."
-            )
-        if not isinstance(tolerance, (int, float)) or tolerance <= 0:
-            raise ValueError(
-                f"'tolerance' must be a positive number, got {tolerance!r}."
-            )
-        if not 0 < target_confidence < 1:
-            raise ValueError(
-                "'target_confidence' must be between 0 and 1 (exclusive), got "
-                f"{target_confidence!r}."
-            )
+        _validate_convergence_inputs(
+            batch_size,
+            max_simulations,
+            tolerance,
+            target_confidence,
+            min_simulations,
+        )
+        # Here as well as in simulate, which a finished study never reaches.
+        if random_seed is not None:
+            _study_seed(random_seed)
 
         self.import_outputs(self.filename.with_suffix(".outputs.txt"))
+        _check_finished_or_warn_budget(
+            self, max_simulations, min_simulations, random_seed
+        )
         confidence_interval_history = []
 
         while self.num_of_loaded_sims < max_simulations:
@@ -1025,11 +1133,18 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 random_seed=random_seed,
             )
 
-            self.import_outputs(self.filename.with_suffix(".outputs.txt"))
+            # scipy.stats.bootstrap needs two or more observations of the target
+            # attribute, so the first batch of a fresh study with batch_size=1
+            # cannot be summarised yet. Count values, not log rows: a collector
+            # added later leaves the requested attribute with fewer values.
+            target_count = len(self.results.get(target_attribute, ()))
+            if target_count < 2:
+                continue
 
             ci = self.estimate_confidence_interval(
                 attribute=target_attribute,
                 confidence_level=target_confidence,
+                random_state=_bootstrap_seed(self.__study_seed),
             )
 
             width = float(ci.high - ci.low)
@@ -1047,7 +1162,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
                 )
                 break
 
-            if width <= tolerance:
+            # The tolerance is only meaningful once the study holds enough
+            # values of the target attribute: a width computed from a handful
+            # of them is noise that a loose tolerance would read as convergence.
+            if width <= tolerance and target_count >= min_simulations:
                 break
 
         return confidence_interval_history
@@ -1524,24 +1642,26 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
     def set_inputs_log(self):
         """
         Sets inputs_log from a file into an attribute for easy access.
-        Supports .txt (JSONL), .csv, and .json file formats.
+        Supports .txt (JSONL), .csv, and .json file formats. When every row
+        records a simulation index, the rows are sorted by it.
 
         Returns
         -------
         None
         """
-        self.inputs_log = self._read_log_file(self.input_file)
+        self.inputs_log = _in_simulation_order(self._read_log_file(self.input_file))
 
     def set_outputs_log(self):
         """
         Sets outputs_log from a file into an attribute for easy access.
-        Supports .txt (JSONL), .csv, and .json file formats.
+        Supports .txt (JSONL), .csv, and .json file formats. When every row
+        records a simulation index, the rows are sorted by it.
 
         Returns
         -------
         None
         """
-        self.outputs_log = self._read_log_file(self.output_file)
+        self.outputs_log = _in_simulation_order(self._read_log_file(self.output_file))
 
     def set_errors_log(self):
         """
@@ -1565,11 +1685,12 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         """
         fmt = self._detect_file_format(self.output_file)
         with open(self.output_file, mode="r", encoding="utf-8") as outputs:
+            # Blank lines are skipped, as in _read_log_file
             if fmt == "jsonl":
-                self.num_of_loaded_sims = sum(1 for _ in outputs)
+                self.num_of_loaded_sims = sum(1 for line in outputs if line.strip())
             elif fmt == "csv":
-                # Subtract 1 for the header row
-                self.num_of_loaded_sims = max(0, sum(1 for _ in outputs) - 1)
+                # DictReader consumes the header row and skips blank rows
+                self.num_of_loaded_sims = sum(1 for _ in csv.DictReader(outputs))
             elif fmt == "json":
                 content = outputs.read().strip()
                 if content:
@@ -1750,8 +1871,8 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
     def export_ellipses_to_kml(  # pylint: disable=too-many-statements
         self,
         filename,
-        origin_lat,
-        origin_lon,
+        origin_lat=None,
+        origin_lon=None,
         type="all",  # TODO: Don't use "type" as a parameter name, it's a reserved word  # pylint: disable=redefined-builtin
         resolution=100,
         colors=("ffff0000", "ff00ff00"),  # impact, apogee
@@ -1764,10 +1885,18 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         ----------
         filename : str
             Name to the KML exported file.
-        origin_lat : float
-            Latitude coordinate of Ellipses' geometric center, in degrees.
-        origin_lon : float
-            Longitude coordinate of Ellipses' geometric center, in degrees.
+        origin_lat : float, optional
+            Latitude coordinate of Ellipses' geometric center, in degrees. If
+            ``None``, defaults to the ``Environment``'s own latitude (not a
+            center declared in ``StochasticEnvironment``; pass other centers
+            explicitly). Must be provided together with ``origin_lon`` or
+            omitted together.
+        origin_lon : float, optional
+            Longitude coordinate of Ellipses' geometric center, in degrees. If
+            ``None``, defaults to the ``Environment``'s own longitude (not a
+            center declared in ``StochasticEnvironment``; pass other centers
+            explicitly). Must be provided together with ``origin_lat`` or
+            omitted together.
         type : str, optional
             Type of ellipses to be exported. Options are: 'all', 'impact' and
             'apogee'. Default is 'all', it exports both apogee and impact ellipses.
@@ -1785,6 +1914,15 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
         -------
         None
 
+        Raises
+        ------
+        KeyError
+            If a requested set is not in the results.
+        ValueError
+            If ``type`` is invalid, if only one of ``origin_lat`` and
+            ``origin_lon`` is given, or if a requested set has fewer than two
+            points.
+
         Notes
         -----
         - For further understanding on .kml files, see the official documentation:\
@@ -1795,68 +1933,67 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             different location. However, this approach is not accurate for\
             large distances offsets, as the atmospheric conditions may change.
         """
-        # TODO: The lat and lon should be optional arguments, we can get it from the env
         # Retrieve monte carlo data por apogee and impact XY position
         if type not in ["all", "impact", "apogee"]:
             raise ValueError("Invalid type. Options are 'all', 'impact' and 'apogee'")
 
-        apogee_x = np.array([])
-        apogee_y = np.array([])
-        impact_x = np.array([])
-        impact_y = np.array([])
+        if (origin_lat is None) != (origin_lon is None):
+            raise ValueError(
+                "Both origin_lat and origin_lon must be provided, or neither."
+            )
+        if origin_lat is None and origin_lon is None:
+            origin_lat = self.environment._nominal("latitude")
+            origin_lon = self.environment._nominal("longitude")
+
+        # The set that is not exported gets no ellipses.
+        ellipses_data = {"n_impact": [], "n_apogee": []}
         if type in ["all", "apogee"]:
             try:
-                apogee_x = np.array(self.results["apogee_x"])
-                apogee_y = np.array(self.results["apogee_y"])
+                ellipses_data["apogee_x"] = np.array(self.results["apogee_x"])
+                ellipses_data["apogee_y"] = np.array(self.results["apogee_y"])
             except KeyError as e:
-                raise KeyError("No apogee data found. Skipping apogee ellipses.") from e
+                raise KeyError(
+                    "No apogee data found. The ellipses were not exported."
+                ) from e
+            ellipses_data["n_apogee"] = [1, 2, 3]
 
         if type in ["all", "impact"]:
             try:
-                impact_x = np.array(self.results["x_impact"])
-                impact_y = np.array(self.results["y_impact"])
+                ellipses_data["impact_x"] = np.array(self.results["x_impact"])
+                ellipses_data["impact_y"] = np.array(self.results["y_impact"])
             except KeyError as e:
-                raise KeyError("No impact data found. Skipping impact ellipses.") from e
+                raise KeyError(
+                    "No impact data found. The ellipses were not exported."
+                ) from e
+            ellipses_data["n_impact"] = [1, 2, 3]
 
-        apogee_ellipses, impact_ellipses = generate_monte_carlo_ellipses(
-            impact_x,
-            impact_y,
-            apogee_x,
-            apogee_y,
+        for name in ("apogee", "impact"):
+            # The covariance of fewer than two points is nan.
+            if ellipses_data[f"n_{name}"] and len(ellipses_data[f"{name}_x"]) < 2:
+                raise ValueError(
+                    f"At least two {name} points are needed to export the ellipses."
+                )
+
+        impact_ellipses, apogee_ellipses = generate_monte_carlo_ellipses(
+            **ellipses_data
         )
-
-        outputs = []
-
-        if type in ["all", "impact"]:
-            outputs.extend(
-                generate_monte_carlo_ellipses_coordinates(
-                    impact_ellipses, origin_lat, origin_lon, resolution=resolution
-                )
-            )
-
-        if type in ["all", "apogee"]:
-            outputs.extend(
-                generate_monte_carlo_ellipses_coordinates(
-                    apogee_ellipses, origin_lat, origin_lon, resolution=resolution
-                )
-            )
-
-        if all(isinstance(output, list) for output in outputs):
-            kml_data = [
-                [(coord[1], coord[0]) for coord in output] for output in outputs
-            ]
-        else:
-            raise ValueError("Each element in outputs must be a list")
 
         kml = simplekml.Kml()
 
-        for i, points in enumerate(kml_data):
-            if i < len(impact_ellipses):
-                name = f"Impact Ellipse {i + 1}"
-                ellipse_color = colors[0]  # default is blue
-            else:
-                name = f"Apogee Ellipse {i + 1 - len(impact_ellipses)}"
-                ellipse_color = colors[1]  # default is green
+        ellipses_to_export = [
+            (f"{label} Ellipse {i}", color, ellipse)
+            for label, color, ellipses in (
+                ("Impact", colors[0], impact_ellipses),  # default is blue
+                ("Apogee", colors[1], apogee_ellipses),  # default is green
+            )
+            for i, ellipse in enumerate(ellipses, start=1)
+        ]
+        for name, ellipse_color, ellipse in ellipses_to_export:
+            coordinates = generate_monte_carlo_ellipses_coordinates(
+                [ellipse], origin_lat, origin_lon, resolution=resolution
+            )[0]
+            points = [(lon, lat) for lat, lon in coordinates]
+            points += points[:1]  # a KML ring ends on its first point
 
             mult_ell = kml.newmultigeometry(name=name)
             mult_ell.newpolygon(

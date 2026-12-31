@@ -2,6 +2,7 @@
 
 import warnings
 from copy import deepcopy
+from math import isclose
 
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.mathutils.vector_matrix import Vector
@@ -33,7 +34,7 @@ from .stochastic_aero_surfaces import (
     StochasticTail,
     StochasticTrapezoidalFins,
 )
-from .stochastic_model import StochasticModel
+from .stochastic_model import _OMITTED, StochasticModel
 from .stochastic_parachute import StochasticParachute
 from .stochastic_solid_motor import StochasticSolidMotor
 
@@ -199,6 +200,18 @@ class StochasticRocket(StochasticModel):
             center_of_mass_without_motor=center_of_mass_without_motor,
             coordinate_system_orientation=None,
         )
+        # Kept from here on, as the nominal value of any other input is
+        for name in self._ECCENTRICITIES:
+            self._nominal(name)
+
+    _ECCENTRICITIES = (
+        "cp_eccentricity_x",
+        "cp_eccentricity_y",
+        "thrust_eccentricity_x",
+        "thrust_eccentricity_y",
+        "cm_eccentricity_x",
+        "cm_eccentricity_y",
+    )
 
     # Nested stochastic objects, in spawn order. A collection's stream is
     # addressed by where its name falls in the two tuples read end to end, so
@@ -210,6 +223,34 @@ class StochasticRocket(StochasticModel):
     def _stochastic_collections(cls):
         """The names of every attribute holding nested stochastic objects."""
         return cls._POSITIONED_COLLECTIONS + cls._PLAIN_COLLECTIONS
+
+    def _validate_new_component(self, component):
+        """Reject a stochastic wrapper that is already on this rocket.
+
+        Stored twice, both entries draw in turn from one generator instead
+        of independently (and a parachute's pressure-noise seed, derived
+        from the wrapper seed and name, is identical), and a positioned
+        wrapper keeps only its second position. Two components need two
+        wrappers; wrapping the same deterministic object twice is fine.
+        Sharing a wrapper between rockets is not enforced here.
+
+        Raises
+        ------
+        StochasticValueError
+            If the wrapper is already stored on this rocket.
+        """
+        stored = []
+        for name in self._POSITIONED_COLLECTIONS:
+            stored.extend(entry.component for entry in getattr(self, name))
+        for name in self._PLAIN_COLLECTIONS:
+            stored.extend(getattr(self, name))
+        if any(component is other for other in stored):
+            raise StochasticValueError(
+                "This stochastic component is already added to the rocket. "
+                "One stochastic wrapper belongs to one component: create a "
+                "separate wrapper for the second component instead of "
+                "adding the same wrapper twice."
+            )
 
     def _set_stochastic(self, seed=None):
         """Set the stochastic attributes for Components, positions and
@@ -276,18 +317,22 @@ class StochasticRocket(StochasticModel):
         Parameters
         ----------
         motor : StochasticMotor or Motor
-            The motor to be added to the stochastic rocket.
+            The motor to be added to the stochastic rocket. Only
+            ``SolidMotor`` and ``GenericMotor`` are supported directly. For other
+            motor types, build an approximate ``GenericMotor`` from the thrust
+            curve and chamber geometry as a workaround.
         position : tuple, list, int, float, optional
             The position of the motor.
-        """
-        # checks if there is a motor already
-        if len(self.motors) > 0:
-            warnings.warn(
-                "Only one motor can be added to the stochastic rocket. "
-                "The previous motor will be replaced."
-            )
-            self.motors = Components()
 
+        Raises
+        ------
+        StochasticTypeError
+            If ``motor`` is not a supported motor type, or ``position`` has an
+            invalid type.
+        StochasticValueError
+            If ``position`` is invalid, or the input rocket has no motor to
+            take the nominal position from.
+        """
         # checks if input is a Motor
         if not isinstance(motor, (Motor, StochasticMotorModel)):
             raise StochasticTypeError("`motor` must be a StochasticMotor or Motor type")
@@ -297,8 +342,24 @@ class StochasticRocket(StochasticModel):
                 motor = StochasticSolidMotor(solid_motor=motor)
             elif isinstance(motor, GenericMotor):
                 motor = StochasticGenericMotor(generic_motor=motor)
+            else:
+                raise StochasticTypeError(
+                    f"`motor` of type {type(motor).__name__} is not supported by "
+                    "StochasticRocket; the supported motor types are SolidMotor "
+                    "and GenericMotor. As a workaround, build an approximate "
+                    "GenericMotor from its thrust curve and chamber geometry."
+                )
+        validated_position = self._validate_position(motor, position)
+        # reset only after the input is accepted, so a rejected add_motor keeps
+        # the motor that was already present
+        if len(self.motors) > 0:
+            warnings.warn(
+                "Only one motor can be added to the stochastic rocket. "
+                "The previous motor will be replaced."
+            )
+            self.motors = Components()
         self.__components_map[motor] = position
-        self.motors.add(motor, self._validate_position(motor, position))
+        self.motors.add(motor, validated_position)
 
     def _add_surfaces(self, surfaces, positions, type_, stochastic_type, error_message):
         """Adds a stochastic aerodynamic surface to the stochastic rocket. If
@@ -327,6 +388,7 @@ class StochasticRocket(StochasticModel):
             # parameter after their own surface (`nosecone`, `tail`, ...), so
             # there is no one keyword that reaches all of them.
             surfaces = stochastic_type(surfaces)
+        self._validate_new_component(surfaces)
         self.__components_map[surfaces] = positions
         self.aerodynamic_surfaces.add(
             surfaces, self._validate_position(surfaces, positions)
@@ -341,6 +403,11 @@ class StochasticRocket(StochasticModel):
             The nose cone to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the nose cone.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             surfaces=nose,
@@ -359,6 +426,11 @@ class StochasticRocket(StochasticModel):
             The trapezoidal fins to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the trapezoidal fins.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             fins,
@@ -377,6 +449,11 @@ class StochasticRocket(StochasticModel):
             The elliptical fins to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the elliptical fins.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             fins,
@@ -395,6 +472,11 @@ class StochasticRocket(StochasticModel):
             The free form fins to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the free form fins.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             fins,
@@ -413,6 +495,11 @@ class StochasticRocket(StochasticModel):
             The tail to be added to the stochastic rocket.
         position : tuple, list, int, float, optional
             The position of the tail.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         self._add_surfaces(
             tail,
@@ -429,6 +516,11 @@ class StochasticRocket(StochasticModel):
         ----------
         parachute : StochasticParachute or Parachute
             The parachute to be added to the stochastic rocket.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         # checks if input is a StochasticParachute type
         if not isinstance(parachute, (Parachute, StochasticParachute)):
@@ -437,6 +529,7 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(parachute, Parachute):
             parachute = StochasticParachute(parachute=parachute)
+        self._validate_new_component(parachute)
         self.parachutes.append(parachute)
 
     def set_rail_buttons(
@@ -445,6 +538,10 @@ class StochasticRocket(StochasticModel):
         lower_button_position=None,
     ):
         """Sets the rail buttons of the stochastic rocket.
+
+        Like ``Rocket.set_rail_buttons``, this is a setter: calling it
+        again replaces the previous buttons, so the same wrapper can be
+        set again to move them.
 
         Parameters
         ----------
@@ -459,10 +556,10 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(rail_buttons, RailButtons):
             rail_buttons = StochasticRailButtons(rail_buttons=rail_buttons)
+        position = self._validate_position(rail_buttons, lower_button_position)
         self.__components_map[rail_buttons] = lower_button_position
-        self.rail_buttons.add(
-            rail_buttons, self._validate_position(rail_buttons, lower_button_position)
-        )
+        self.rail_buttons = Components()
+        self.rail_buttons.add(rail_buttons, position)
 
     def add_air_brakes(self, air_brakes, controller):
         """Adds an air brake to the stochastic rocket.
@@ -478,6 +575,11 @@ class StochasticRocket(StochasticModel):
             copy of each controller of the rocket, so this one is only added
             when it is not already among them, as for air brakes that are not
             on the rocket.
+
+        Raises
+        ------
+        StochasticValueError
+            If the same stochastic wrapper is already added to the rocket.
         """
         if not isinstance(air_brakes, (AirBrakes, StochasticAirBrakes)):
             raise StochasticTypeError(
@@ -485,32 +587,32 @@ class StochasticRocket(StochasticModel):
             )
         if isinstance(air_brakes, AirBrakes):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
-
+        self._validate_new_component(air_brakes)
         self.air_brakes.append(air_brakes)
         if controller is not None:
             self._air_brake_controllers.append(controller)
 
-    def add_cp_eccentricity(self, x=None, y=None):
+    def add_cp_eccentricity(self, x=_OMITTED, y=_OMITTED):
         """Moves line of action of aerodynamic forces to simulate an
         eccentricity in the position of the center of pressure relative
         to the center of dry mass of the rocket.
 
         Parameters
         ----------
-        x : tuple, list, int, float, optional
+        x : tuple, list, int, float, None, optional
             Distance in meters by which the CP is to be translated in
             the x direction relative to the center of dry mass axial line.
             The x axis is defined according to the body axes coordinate system.
-        y : tuple, list, int, float, optional
+        y : tuple, list, int, float, None, optional
             Distance in meters by which the CP is to be translated in
             the y direction relative to the center of dry mass axial line.
             The y axis is defined according to the body axes coordinate system.
 
 
         Calling this again replaces what was configured before. An axis left
-        out keeps the setting it already had, since ``None`` is what an omitted
-        argument arrives as and cannot be told apart from one written by hand.
-        Taking an axis away again is not supported (#1171).
+        out keeps the setting it already had, while passing ``None`` removes
+        it, so that axis is no longer randomized and stays at the value of the
+        deterministic rocket.
 
         Returns
         -------
@@ -525,18 +627,18 @@ class StochasticRocket(StochasticModel):
         )
         return self
 
-    def add_thrust_eccentricity(self, x=None, y=None):
+    def add_thrust_eccentricity(self, x=_OMITTED, y=_OMITTED):
         """Moves line of action of thrust forces to simulate a
         misalignment of the thrust vector and the center of dry mass.
 
         Parameters
         ----------
-        x : tuple, list, int, float, optional
+        x : tuple, list, int, float, None, optional
             Distance in meters by which the line of action of the
             thrust force is to be translated in the x direction
             relative to the center of dry mass axial line. The x axis
             is defined according to the body axes coordinate system.
-        y : tuple, list, int, float, optional
+        y : tuple, list, int, float, None, optional
             Distance in meters by which the line of action of the
             thrust force is to be translated in the y direction
             relative to the center of dry mass axial line. The y axis
@@ -544,9 +646,9 @@ class StochasticRocket(StochasticModel):
 
 
         Calling this again replaces what was configured before. An axis left
-        out keeps the setting it already had, since ``None`` is what an omitted
-        argument arrives as and cannot be told apart from one written by hand.
-        Taking an axis away again is not supported (#1171).
+        out keeps the setting it already had, while passing ``None`` removes
+        it, so that axis is no longer randomized and stays at the value of the
+        deterministic rocket.
 
         Returns
         -------
@@ -676,10 +778,10 @@ class StochasticRocket(StochasticModel):
         )
         # special case for motor stochastic model
         if isinstance(validated_object, (StochasticMotorModel)):
-            if isinstance(self.obj.motor, EmptyMotor):
-                raise StochasticValueError(error_msg)
 
             def get_motor_position(self_object, _):
+                if isinstance(self_object.motor, EmptyMotor):
+                    raise StochasticValueError(error_msg)
                 return self_object.motor_position
 
             return get_motor_position
@@ -778,8 +880,11 @@ class StochasticRocket(StochasticModel):
         lower_button_position_rnd = self._randomize_position(
             component_stochastic_rail_buttons.position
         )
+        if isinstance(lower_button_position_rnd, Vector):
+            lower_button_position_rnd = lower_button_position_rnd.z
         upper_button_position_rnd = (
-            rail_buttons.buttons_distance + lower_button_position_rnd
+            abs(rail_buttons.buttons_distance) * self.obj._csys
+            + lower_button_position_rnd
         )
         self.last_rnd_dict["rail_buttons"].append(stochastic_rail_buttons.last_rnd_dict)
         self.last_rnd_dict["rail_buttons"][-1]["lower_button_position"] = (
@@ -822,6 +927,24 @@ class StochasticRocket(StochasticModel):
         y_rnd = drawn_once(eccentricity + "_y", stochastic_y)
         return x_rnd, y_rnd
 
+    def _set_eccentricities(self, rocket):
+        """Sets the eccentricities of a sampled rocket. One that was not declared
+        keeps the input rocket's value, and nothing is drawn for it."""
+        for kind in ("cp_eccentricity", "thrust_eccentricity"):
+            if hasattr(self, f"{kind}_x"):
+                self._create_eccentricities(
+                    getattr(self, f"{kind}_x"), getattr(self, f"{kind}_y"), kind
+                )
+        for name in self._ECCENTRICITIES:
+            if name not in self.last_rnd_dict:
+                self.last_rnd_dict[name] = self._nominal(name)
+
+        values = [self.last_rnd_dict[name] for name in self._ECCENTRICITIES]
+        # CM first: it also sets the CP and thrust eccentricities, to -x and -y
+        rocket.add_cm_eccentricity(*values[4:])
+        rocket.add_cp_eccentricity(*values[:2])
+        rocket.add_thrust_eccentricity(*values[2:4])
+
     def create_object(self):
         """Creates and returns a Rocket object from the randomly generated input
         arguments.
@@ -855,22 +978,7 @@ class StochasticRocket(StochasticModel):
         rocket.power_on_drag_7d *= generated_dict["power_on_drag_factor"]
         rocket.stability_phase = self.obj.stability_phase
 
-        if hasattr(self, "cp_eccentricity_x") and hasattr(self, "cp_eccentricity_y"):
-            cp_ecc_x, cp_ecc_y = self._create_eccentricities(
-                self.cp_eccentricity_x,
-                self.cp_eccentricity_y,
-                "cp_eccentricity",
-            )
-            rocket.add_cp_eccentricity(cp_ecc_x, cp_ecc_y)
-        if hasattr(self, "thrust_eccentricity_x") and hasattr(
-            self, "thrust_eccentricity_y"
-        ):
-            thrust_ecc_x, thrust_ecc_y = self._create_eccentricities(
-                self.thrust_eccentricity_x,
-                self.thrust_eccentricity_y,
-                "thrust_eccentricity",
-            )
-            rocket.add_thrust_eccentricity(thrust_ecc_x, thrust_ecc_y)
+        self._set_eccentricities(rocket)
 
         for component_motor in self.motors:
             motor, position_rnd = self._create_motor(component_motor)
@@ -937,10 +1045,17 @@ class StochasticRocket(StochasticModel):
                 lower_button_position_rnd,
                 upper_button_position_rnd,
             ) = self._create_rail_buttons(component_rail_buttons)
+            # Buttons on the body follow its sampled radius
+            radius = component_rail_buttons.component.obj.rocket_radius
+            if radius is not None and isclose(radius, self._nominal("radius")):
+                radius = None
             rocket.set_rail_buttons(
                 upper_button_position=upper_button_position_rnd,
                 lower_button_position=lower_button_position_rnd,
                 angular_position=rail_buttons.angular_position,
+                radius=radius,
+                button_height=rail_buttons.button_height,
+                name=rail_buttons.name,
             )
 
         for parachute in self.parachutes:

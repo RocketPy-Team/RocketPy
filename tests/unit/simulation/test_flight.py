@@ -1738,3 +1738,65 @@ def test_time_trigger_after_rail_exit_still_deploys(
     assert [(round(t, 6), p.name) for t, p in flight.parachute_events] == [
         (1.0, "early")
     ]
+
+
+def test_atol_given_as_numpy_array(calisto, example_plain_env):
+    """An absolute tolerance per state variable must give the same flight
+    whether it is a list or a NumPy array."""
+    options = {"rail_length": 5.2, "terminate_on_apogee": True, "max_time": 1}
+
+    from_list = Flight(calisto, example_plain_env, atol=13 * [1e-6], **options)
+    from_array = Flight(calisto, example_plain_env, atol=np.full(13, 1e-6), **options)
+
+    np.testing.assert_array_equal(from_array.atol, from_list.atol)
+    np.testing.assert_array_equal(from_array.solution, from_list.solution)
+
+
+@pytest.mark.parametrize(
+    "atol",
+    [
+        0,
+        0.0,
+        13 * [0],
+        np.zeros(13),
+        2 * [0] + 11 * [1e-3],
+        np.array(2 * [0] + 11 * [1e-3]),
+    ],
+)
+def test_atol_of_zero_for_a_state_that_starts_at_zero_is_refused(
+    calisto, example_plain_env, atol
+):
+    """A state variable that starts at zero, as x and y do at launch, has no
+    tolerance at all if its absolute tolerance is zero too. LSODA fails on the
+    first step then and RK45 never finishes it."""
+    with pytest.raises(ValueError, match="atol"):
+        Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
+
+
+@pytest.mark.parametrize("ode_solver", ["LSODA", "RK45"])
+def test_atol_of_zero_is_accepted_if_no_state_starts_at_zero(
+    calisto, example_plain_env, ode_solver
+):
+    """The relative tolerance is enough for a flight that starts from a state
+    without zeros."""
+    initial_solution = [0, 10, 10, 500, 1, 1, 80, 0.99, 0.05, 0.05, 0.05]
+    initial_solution += [0.01, 0.01, 0.01]
+
+    flight = Flight(
+        calisto,
+        example_plain_env,
+        rail_length=5.2,
+        initial_solution=initial_solution,
+        max_time=0.5,
+        atol=13 * [0],
+        ode_solver=ode_solver,
+    )
+
+    assert flight.t_final == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("atol", [[], 5 * [0]])
+def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, atol):
+    """The message must name the length, not the zeros."""
+    with pytest.raises(ValueError, match="wrong shape"):
+        Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)

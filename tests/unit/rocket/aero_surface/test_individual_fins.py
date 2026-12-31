@@ -731,3 +731,16 @@ def test_changing_the_cant_angle_rebuilds_nothing(calisto_trapezoidal_fin):
     ):
         fin.cant_angle = 2.0
     assert fin.cant_angle == 2.0
+
+
+def test_trapezoidal_fins_invalid_airfoil_unit():
+    """Ensure an invalid airfoil angle unit raises ValueError."""
+    with pytest.raises(ValueError):
+        TrapezoidalFins(
+            n=4,
+            root_chord=0.12,
+            tip_chord=0.04,
+            span=0.1,
+            rocket_radius=0.0635,
+            airfoil=("data/airfoils/e473-10e6-degrees.csv", "deg"),
+        )

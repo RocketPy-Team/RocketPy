@@ -101,10 +101,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         Maximum time step to use during numerical integration in seconds.
     Flight.min_time_step : int, float
         Minimum time step to use during numerical integration in seconds.
-    Flight.rtol : int, float
+    Flight.rtol : int, float, array
         Maximum relative error tolerance to be tolerated in the
         numerical integration scheme.
-    Flight.atol : int, float
+    Flight.atol : int, float, array
         Maximum absolute error tolerance to be tolerated in the
         integration scheme.
     Flight.time_overshoot : bool, optional
@@ -649,10 +649,12 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             Maximum relative error tolerance to be tolerated in the
             integration scheme. Can be given as array for each
             state space variable. Default is 1e-6.
-        atol : float, optional
+        atol : float, array, optional
             Maximum absolute error tolerance to be tolerated in the
             integration scheme. Can be given as array for each
-            state space variable. Default is 6*[1e-3] + 4*[1e-6] + 3*[1e-3].
+            state space variable. A ValueError is raised if it is zero for a
+            variable that is zero at the start of the flight, as most are at
+            launch. Default is 6*[1e-3] + 4*[1e-6] + 3*[1e-3].
         time_overshoot : bool, optional
             If True, decouples ODE time step from parachute and controller
             trigger functions sampling rate. The time steps can overshoot the
@@ -709,7 +711,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.max_time_step = max_time_step
         self.min_time_step = min_time_step
         self.rtol = rtol
-        self.atol = atol or 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3]
+        self.atol = 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3] if atol is None else atol
         self.initial_solution = initial_solution
         self._initial_solution_given = initial_solution is not None
         self.time_overshoot = time_overshoot
@@ -733,6 +735,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.__init_solution_monitors()
         self.__init_equations_of_motion()
         self.__init_solver_monitors()
+        self.__validate_atol()
 
         # Simulate flight
         self.rocket.warn_if_unstable()
@@ -958,6 +961,28 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.t, *self.y_sol = self.solution.raw_row(-1)
 
         self.__set_ode_solver(self.ode_solver)
+
+    def __validate_atol(self):
+        """Refuse an absolute tolerance of zero for a state variable that is
+        zero at the start of the flight. The relative tolerance gives such a
+        variable no tolerance either: LSODA fails on the first step and RK45
+        never finishes it.
+
+        Raises
+        ------
+        ValueError
+            If a state variable starts at zero and its absolute tolerance is
+            zero.
+        """
+        atol = np.asarray(self.atol)
+        initial_state = np.asarray(self.y_sol)
+        if atol.ndim > 0 and atol.shape != initial_state.shape:
+            return  # The solver reports the wrong shape.
+        if np.any((atol == 0) & (initial_state == 0)):
+            raise ValueError(
+                "The absolute tolerance (atol) must not be zero for a state "
+                "variable that is zero at the start of the flight."
+            )
 
     def __init_flight_state(self):
         """Initialize flight state variables."""
@@ -1511,7 +1536,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @funcify_method("Time (s)", "Z (m)", "spline", "constant")
     def z(self):
-        """Rocket z position relative to the launch pad as a Function of
+        """Rocket z position (height above sea level) as a Function of
         time."""
         return self.solution["z"]
 
