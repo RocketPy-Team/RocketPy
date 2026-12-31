@@ -528,8 +528,19 @@ def u_dot(flight, t, u, controls, *, post_processing=False, conditions=None):
             motor.thrust.get_value_opt(t) + motor.pressure_thrust(pressure),
             0,
         )
+    elif t <= motor.burn_start_time:
+        # Motor not lit yet: all the propellant is there and none of it flows
+        # Inertias
+        motor_I_33_at_t = motor.I_33.get_value_opt(t)
+        motor_I_11_at_t = motor.I_11.get_value_opt(t)
+        motor_I_33_derivative_at_t, motor_I_11_derivative_at_t = 0, 0
+        # Mass
+        mass_flow_rate_at_t = 0
+        propellant_mass_at_t = motor.propellant_mass.get_value_opt(t)
+        # thrust
+        net_thrust = 0
     else:
-        # Motor stopped
+        # Motor burned out
         # Inertias
         (
             motor_I_33_at_t,
