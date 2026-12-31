@@ -180,7 +180,9 @@ class FlightDataImporter:
         files = [
             join(path, f)
             for f in listdir(path)
-            if f.lower().endswith(SUPPORTED_EXTENSIONS) and isfile(join(path, f))
+            if f.lower().endswith(SUPPORTED_EXTENSIONS)
+            and not f.startswith("._")  # binary files created by macOS
+            and isfile(join(path, f))
         ]
         if not files:
             logger.warning("No .csv or .txt files were found in '%s'.", path)

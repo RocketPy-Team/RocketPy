@@ -203,6 +203,7 @@ def test_flight_importer_second_read_keeps_first_file(tmp_path):
         ("README.md", b"# Launch day\nNotes, with a comma\n"),
         (".DS_Store", b"\x00\x00\x00\x01Bud1\x00\xff\xfe"),
         ("plot.png", b"\x89PNG\r\n\x1a\n"),
+        ("._altimeter.csv", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X\x00\xb0"),
     ],
 )
 def test_flight_importer_folder_ignores_other_files(tmp_path, name, content):
