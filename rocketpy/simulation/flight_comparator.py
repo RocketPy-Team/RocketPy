@@ -214,6 +214,7 @@ class FlightComparator:
                 f"Data source '{label}' not recognized. Expected a dict, Flight, "
                 "or FlightDataImporter object."
             )
+            return
 
         # z is above sea level, while altitude is above ground level
         if "z" in processed_data and "altitude" not in processed_data:
@@ -551,7 +552,8 @@ class FlightComparator:
         """
         Compare critical flight events across all data sources. The apogee
         altitude is above sea level, and its error percentage is relative to the
-        apogee above ground level.
+        apogee above ground level. The impact velocity is the vertical speed at
+        the last sample of each source.
 
         Returns
         -------
@@ -664,13 +666,17 @@ class FlightComparator:
         results["Max Velocity (m/s)"] = max_vel_results
 
         # 4. Compare Impact Velocity
-        rocketpy_impact_vel = self.flight.impact_velocity
+        # Flight.impact_velocity is vz at impact, which is negative
+        rocketpy_impact_vel = abs(self.flight.impact_velocity)
         impact_vel_results = {"RocketPy": rocketpy_impact_vel}
 
         for label, dataset in self.data_sources.items():
-            if "speed" in dataset:
-                speed_func = dataset["speed"]
-                ext_impact_vel = abs(speed_func(t_grid[-1]))
+            variable = "vz" if "vz" in dataset else "speed"
+            if variable in dataset:
+                func = dataset[variable]
+                # A log rarely ends at the same time as the reference flight
+                t_last = func.x_final if func.is_array_source() else self.flight.t_final
+                ext_impact_vel = abs(func(t_last))
                 error = ext_impact_vel - rocketpy_impact_vel
                 rel_error = (
                     (error / rocketpy_impact_vel) * 100
@@ -682,23 +688,8 @@ class FlightComparator:
                     "value": ext_impact_vel,
                     "error": error,
                     "error_percentage": rel_error,
-                    "approximation": False,
-                }
-            elif "vz" in dataset:
-                vz_func = dataset["vz"]
-                ext_impact_vel = abs(vz_func(t_grid[-1]))
-                error = ext_impact_vel - rocketpy_impact_vel
-                rel_error = (
-                    (error / rocketpy_impact_vel) * 100
-                    if rocketpy_impact_vel != 0
-                    else np.inf
-                )
-
-                impact_vel_results[label] = {
-                    "value": ext_impact_vel,
-                    "error": error,
-                    "error_percentage": rel_error,
-                    "approximation": True,
+                    # speed also includes the horizontal velocity
+                    "approximation": variable == "speed",
                 }
 
         results["Impact Velocity (m/s)"] = impact_vel_results
@@ -782,7 +773,7 @@ class FlightComparator:
             print("\n" + self._format_key_events_table(events_results))
             print(
                 "\nNote: Values marked with * are approximations "
-                "(e.g., speed from vz only)"
+                "(e.g., max velocity from vz only, or impact velocity from speed)"
             )
             print(
                 "Note: Apogee Altitude is above sea level, and its error (%) is "

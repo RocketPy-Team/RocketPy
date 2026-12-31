@@ -644,6 +644,70 @@ def test_compare_key_events_flight_like_object_without_env():
     assert apogee["Log"]["value"] == pytest.approx(100, abs=1)
 
 
+def _impact_velocity_of(data):
+    """Compare a source to a flight that lands at 5 m/s after 10 s."""
+    flight = SimpleNamespace(
+        t_final=10, apogee=100, apogee_time=4, max_speed=50, impact_velocity=-5
+    )
+    comparator = FlightComparator(flight)
+    comparator.add_data("Log", data)
+    return comparator.compare_key_events()["Impact Velocity (m/s)"]
+
+
+@pytest.mark.parametrize(
+    "variable, last_value, approximation", [("vz", -5, False), ("speed", 5, True)]
+)
+@pytest.mark.parametrize("t_last", [8, 10, 12])
+def test_impact_velocity_is_read_at_the_last_sample(
+    variable, last_value, approximation, t_last
+):
+    """A source that lands at the same speed used to get an error of -200 %, and
+    was read at the end of the reference flight instead of its own.
+    """
+    impact = _impact_velocity_of(
+        {
+            variable: Function(
+                [(0, 0), (4, 50), (t_last, last_value)], extrapolation="zero"
+            )
+        }
+    )
+
+    assert impact["RocketPy"] == 5
+    assert impact["Log"] == {
+        "value": pytest.approx(5),
+        "error": pytest.approx(0),
+        "error_percentage": pytest.approx(0),
+        "approximation": approximation,
+    }
+
+
+def test_impact_velocity_ignores_the_horizontal_velocity():
+    """The impact velocity of the reference is vertical, so vz comes first."""
+    impact = _impact_velocity_of(
+        {"speed": ([0, 10], [0, 13]), "vz": ([0, 10], [0, -5])}
+    )
+
+    assert impact["Log"]["value"] == pytest.approx(5)
+
+
+def test_impact_velocity_of_a_source_without_samples():
+    """A callable has no last sample, so it is read when the reference lands."""
+    impact = _impact_velocity_of({"vz": Function(lambda t: -0.6 * t)})
+
+    assert impact["Log"]["value"] == pytest.approx(6)
+
+
+def test_an_unsupported_object_does_not_erase_the_stored_data(flight_calisto):
+    """It used to store an empty source under the same label."""
+    comparator = FlightComparator(flight_calisto)
+    comparator.add_data("Log", {"z": ([0, 1], [0, 10])})
+
+    with pytest.warns(UserWarning, match="not recognized"):
+        comparator.add_data("Log", "not a data source")
+
+    assert "z" in comparator.data_sources["Log"]
+
+
 def test_apogee_error_percentage_is_relative_to_ground_level(flight_calisto_robust):
     """Test that the launch site elevation does not shrink the apogee error."""
     flight = flight_calisto_robust  # launched 1400 m above sea level
