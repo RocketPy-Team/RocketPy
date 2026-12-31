@@ -229,8 +229,8 @@ def test_apogee_by_mass_with_cm_eccentricity(
 def test_apogee_by_mass_with_controller_holding_rocket_parts(
     calisto_robust, example_plain_env
 ):
-    """A controller that reaches a sensor and the air brakes through a closure
-    reads and moves those of the simulated rocket.
+    """A controller that reaches a sensor through a closure reads the one of
+    the simulated rocket, and it moves the air brakes it is given.
 
     Parameters
     ----------
@@ -243,12 +243,12 @@ def test_apogee_by_mass_with_controller_holding_rocket_parts(
     def controller(time, sampling_rate, state, history, observed, brakes):
         # pylint: disable=unused-argument
         above_1500_m = time > 4 and barometer.measurement < pressure_at_1500_m
-        air_brakes.deployment_level = 1 if above_1500_m else 0
+        brakes.deployment_level = 1 if above_1500_m else 0
 
     pressure_at_1500_m = example_plain_env.pressure(1500)
     barometer = Barometer(sampling_rate=50)
     calisto_robust.add_sensor(barometer, position=0)
-    air_brakes = calisto_robust.add_air_brakes(
+    calisto_robust.add_air_brakes(
         drag_coefficient_curve=lambda deployment, mach: 1.5 * deployment,
         controller_function=controller,
         sampling_rate=10,
@@ -681,15 +681,10 @@ def test_fin_flutter_analysis_does_not_warn_for_rounding_differences():
 
 def test_calculate_stall_wind_velocity_returns_value(flight_calisto_custom_wind):
     """Regression: the stall wind velocity must be returned (it was previously
-    only logged at INFO level and the method returned None, losing the value).
-    The Flight method and the utilities function must agree."""
-    with pytest.warns(DeprecationWarning):
-        w_v = flight_calisto_custom_wind.calculate_stall_wind_velocity(5)
+    only logged at INFO level and the method returned None, losing the value)."""
+    w_v = utilities.calculate_stall_wind_velocity(flight_calisto_custom_wind, 5)
     assert isinstance(w_v, float)
     assert w_v > 0
-    assert utilities.calculate_stall_wind_velocity(
-        flight_calisto_custom_wind, 5
-    ) == pytest.approx(w_v)
 
 
 def test_fin_flutter_analysis_with_prints(flight_calisto_custom_wind):
@@ -907,6 +902,39 @@ def test_load_from_rpy(mock_show):  # pylint: disable=unused-argument
     )
     assert loaded_flight.info() is None
     assert loaded_flight.all_info() is None
+
+
+def test_rpy_round_trip(flight_calisto_robust, tmp_path):
+    """Tests that a flight saved with the current .rpy format loads back with
+    its trajectory, its key flight events and its derived quantities intact.
+
+    Parameters
+    ----------
+    flight_calisto_robust : Flight
+        A Flight object with a rocket with fins, created in the conftest.py
+        file.
+    tmp_path : pathlib.Path
+        Pytest fixture providing a temporary directory for the saved file.
+    """
+    file = tmp_path / "round_trip.rpy"
+    utilities.save_to_rpy(flight_calisto_robust, str(file))
+    loaded = utilities.load_from_rpy(str(file))
+
+    assert np.allclose(
+        loaded.solution.canonical_array,
+        flight_calisto_robust.solution.canonical_array,
+    )
+    assert loaded.apogee == pytest.approx(flight_calisto_robust.apogee)
+    assert loaded.t_final == pytest.approx(flight_calisto_robust.t_final)
+
+    # Derived quantities survive the round trip as evaluable, tabulated
+    # Functions rather than callables that would raise on use.
+    for name in ("ax", "ay", "az", "net_thrust"):
+        original = getattr(flight_calisto_robust, name)
+        restored = getattr(loaded, name)
+        assert restored(flight_calisto_robust.apogee_time) == pytest.approx(
+            original(flight_calisto_robust.apogee_time)
+        )
 
 
 def test_opening_shock_coefficient_default_is_1_5():

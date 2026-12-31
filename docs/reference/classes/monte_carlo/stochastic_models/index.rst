@@ -21,6 +21,7 @@ input parameters, enabling robust Monte Carlo simulations.
    stochastic_elliptical_fins
    stochastic_free_form_fins
    stochastic_tail
+   stochastic_air_brakes
    stochastic_rail_buttons
    stochastic_rocket
    stochastic_parachute

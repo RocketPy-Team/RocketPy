@@ -52,6 +52,8 @@ Attention: The newest changes should be on top -->
 
 ### Changed
 
+- ENH: `cl` of an aerodynamic surface (nose cones, fins, tails and generic surfaces) is now its roll moment coefficient. What `surface.cl(alpha, mach)` used to return is the normal force coefficient, now `surface.cN(alpha, 0, mach, 0, 0, 0, 0)`; `surface.cL` is the lift coefficient in the wind frame. The name was reused, so no warning can be given: update code that calls `cl` for the lift. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
+- ENH: a table of two or more inputs whose points form a complete grid is now interpolated linearly on that grid by default, where it used `shepard`. This holds for `Function` and for every coefficient given as such a table, and changes the values between the points and outside the grid, where the table now extends its edge cells in a straight line without bound. Pass `interpolation="shepard"` to get the previous values, or `extrapolation="constant"` to keep the values outside the grid within the data. Coefficients given to a `GenericSurface` already hold their edge values. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
 - CI: run the changelog workflow on pushes to develop [#1381](https://github.com/RocketPy-Team/RocketPy/pull/1381)
 - CI: sum up the pull request checks in a single required check [#1401](https://github.com/RocketPy-Team/RocketPy/pull/1401)
 - MNT: bring master back into develop [#1400](https://github.com/RocketPy-Team/RocketPy/pull/1400)
@@ -66,6 +68,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: Flight results change for any flight with propellant and a side load, such as a crosswind. In the default `standard` equations of motion, the aerodynamic moments are now taken about the center of mass of the rocket with its propellant, where they were taken about its center of dry mass. The drag given to `Rocket` now acts along the rocket axis only, so the drag force carries the cosine of the total angle of attack. [#1064](https://github.com/RocketPy-Team/RocketPy/pull/1064)
 - BUG: Validate airfoil angle units in fin and stochastic models [#1339](https://github.com/RocketPy-Team/RocketPy/pull/1339)
 - BUG: Extrapolate atmospheric profiles below lowest weather level [#1368](https://github.com/RocketPy-Team/RocketPy/pull/1368)
 - BUG: Keep the contents of a `LevelBasedTank` at their initial and final states outside `flux_time` instead of dropping them to zero, and make `net_mass_flow_rate` zero there in `LevelBasedTank`, `MassBasedTank` and `UllageBasedTank` [#1366](https://github.com/RocketPy-Team/RocketPy/pull/1366)

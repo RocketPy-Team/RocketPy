@@ -5,7 +5,10 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from rocketpy import Event, Flight, GenericSurface
 from rocketpy._encoders import RocketPyDecoder, RocketPyEncoder
+from rocketpy.rocket.multistage import Deployable
+from rocketpy.rocket.rocket import Rocket
 from rocketpy.tools import from_hex_decode
 
 
@@ -368,6 +371,69 @@ def test_encoder_no_pickle(parachute_name, request):
         from_hex_decode(trigger_loaded)
 
 
+def test_a_loaded_flight_keeps_the_surfaces_its_events_switched(
+    calisto_robust, example_plain_env
+):
+    """The surfaces an event switched on or off are saved with the flight, so
+    a loaded flight answers ``is_active`` as the flight that was flown."""
+    rocket = calisto_robust
+    area, length = rocket.area, 2 * rocket.radius
+    fairing = GenericSurface(area, length, {"cA": 0.3}, name="Fairing")
+    brake = GenericSurface(area, length, {"cA": 5.0}, name="Brake", active=False)
+    # Not side by side in the rocket's list, so the order is put to the test
+    rocket.add_surfaces(fairing, 0.0)
+    rocket.add_surfaces(GenericSurface(area, length, {"cA": 0.1}, name="Probe"), 0.2)
+    rocket.add_surfaces(brake, 0.0)
+
+    def switch(context):
+        context.event.commands.deactivate_surface(fairing)
+        context.event.commands.activate_surface(brake)
+
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        terminate_on_apogee=True,
+        custom_events=[
+            Event(switch, trigger=8.0, sampling_rate=100, trigger_only_once=True)
+        ],
+    )
+
+    saved = json.dumps(flight, cls=RocketPyEncoder)
+    loaded = json.loads(saved, cls=RocketPyDecoder, resimulate=False)
+
+    by_name = {
+        surface.name: surface for surface, _ in loaded.rocket.aerodynamic_surfaces
+    }
+    assert [surface.name for surface, _ in loaded.rocket.aerodynamic_surfaces] == [
+        surface.name for surface, _ in rocket.aerodynamic_surfaces
+    ]
+    for time in (7.0, 9.0):
+        for original in (fairing, brake):
+            assert by_name[original.name].is_active(time, loaded) is (
+                original.is_active(time, flight)
+            )
+    assert by_name["Brake"].is_active(7.0, loaded) is False
+    assert by_name["Brake"].is_active(9.0, loaded) is True
+    assert by_name["Fairing"].is_active(9.0, loaded) is False
+    assert by_name["Probe"].is_active(9.0, loaded) is True
+
+    # Saving the loaded flight keeps them, and a file from before they were
+    # saved loads with none
+    assert (
+        json.loads(json.dumps(loaded, cls=RocketPyEncoder))["surface_switches"]
+        == (json.loads(saved)["surface_switches"])
+    )
+    old_file = json.loads(saved)
+    del old_file["surface_switches"]
+    from_old_file = json.loads(
+        json.dumps(old_file), cls=RocketPyDecoder, resimulate=False
+    )
+    assert from_old_file._surface_switches == {}
+
+
 @pytest.mark.parametrize("resimulate", [False, True])
 def test_point_mass_flight_save_load(flight_3dof_with_weathercock, resimulate):
     """A flight of a point mass rocket and motor can be saved and loaded."""
@@ -385,3 +451,41 @@ def test_point_mass_flight_save_load(flight_3dof_with_weathercock, resimulate):
     assert loaded.apogee_time == pytest.approx(flight.apogee_time, rel=1e-6)
     assert loaded.apogee == pytest.approx(flight.apogee, rel=1e-6)
     assert loaded.t_final == pytest.approx(flight.t_final, rel=1e-3)
+
+
+@pytest.mark.parametrize("allow_pickle", [True, False])
+def test_a_rocket_keeps_its_payloads_through_save_and_load(calisto, allow_pickle):
+    """A payload aboard is saved with the rocket carrying it; its ejection
+    Event is pickled, as a parachute trigger is, and left out without
+    pickling."""
+    payload_rocket = Rocket(
+        radius=0.05,
+        mass=2.0,
+        inertia=(0.1, 0.1, 0.01),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.1,
+    )
+    calisto.add_deployable(
+        Deployable(
+            "payload", payload_rocket, ejection=Event.at_apogee(), ejection_delta_v=2.0
+        ),
+        0.4,
+    )
+
+    if allow_pickle:
+        json_encoded = json.dumps(calisto, cls=RocketPyEncoder)
+    else:
+        with pytest.warns(UserWarning, match="payload.*allow_pickle"):
+            json_encoded = json.dumps(calisto, cls=RocketPyEncoder, allow_pickle=False)
+    loaded = json.loads(json_encoded, cls=RocketPyDecoder)
+
+    ((deployable, position),) = loaded.deployables
+    assert position == 0.4
+    assert deployable.name == "payload"
+    assert deployable.ejection_delta_v == 2.0
+    assert isinstance(deployable.ejection, Event) is allow_pickle
+    for quantity in ("total_mass", "center_of_mass", "I_11", "I_33"):
+        assert getattr(loaded, quantity)(0) == pytest.approx(
+            getattr(calisto, quantity)(0)
+        )

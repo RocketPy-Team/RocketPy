@@ -8,7 +8,7 @@ These strategies do not provide general complex-plane interpolation.
 
 from __future__ import annotations
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 
 import numpy as np
 from numpy.typing import NDArray
@@ -19,7 +19,7 @@ from rocketpy.mathutils._calc._fitting import (
     fit_polynomial,
     fit_spline,
     precompute_cubic_cumulative_integrals,
-    precompute_linear_deriv_integral,
+    precompute_linear_cumulative_integral,
 )
 from rocketpy.mathutils._calc.polation_base import PolationBase
 
@@ -116,7 +116,12 @@ class Linear1DPolation(PolationBase):
         self._x = np.asarray(x, dtype=float)
         self._y = np.asarray(y, dtype=float)
         self._n = self._x.size
-        self._slopes = np.diff(self._y) / np.diff(self._x)
+        # A point given twice is a jump: its segment has no width, so it gets
+        # a slope of zero instead of an undefined one
+        widths = np.diff(self._x)
+        self._slopes = np.divide(
+            np.diff(self._y), widths, out=np.zeros(widths.shape), where=widths != 0
+        )
         self._cum_int = None
 
     def _slopes_at(self, i):
@@ -126,11 +131,9 @@ class Linear1DPolation(PolationBase):
         return self._slopes[i]
 
     def _ensure_integral_cache(self):
-        """Populate linear slopes and cumulative integrals on
-        first integral use.
-        """
+        """Populate the cumulative integrals on first integral use."""
         if self._cum_int is None:
-            _, self._cum_int = precompute_linear_deriv_integral(self._x, self._y)
+            self._cum_int = precompute_linear_cumulative_integral(self._x, self._y)
 
     def evaluate(
         self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
@@ -218,6 +221,81 @@ class Linear1DPolation(PolationBase):
             + self._y[i] * (x - self._x[i])
             + self._slopes[i] * (x - self._x[i]) ** 2 / 2
         )
+
+
+class Previous1DPolation(PolationBase):
+    """1D interpolation that holds each value until the next point, as a
+    sampled signal does. Outside the data it gives the value at the nearest
+    edge."""
+
+    __slots__ = ("_x", "_y", "_last", "_areas")
+
+    def __init__(self, x: NDArray[np.float64], y: NDArray[np.float64]) -> None:
+        """Initialize the Previous1DPolation.
+
+        Parameters
+        ----------
+        x : np.ndarray
+            The x-coordinates of the data points.
+        y : np.ndarray
+            The y-coordinates of the data points.
+        """
+        self._x = np.asarray(x, dtype=float)
+        self._y = np.asarray(y, dtype=float)
+        self._last = self._x.size - 1
+        # Area under the steps from the first point up to each point
+        steps = self._y[:-1] * np.diff(self._x)
+        self._areas = np.concatenate(([0.0], np.cumsum(steps)))
+
+    def _index(self, x, _is_iterable):
+        """Index of the point whose value is held at ``x``."""
+        if _is_iterable is None:
+            _is_iterable = hasattr(x, "__iter__") and np.ndim(x) > 0
+        if not _is_iterable:
+            return min(max(bisect_right(self._x, x.real) - 1, 0), self._last)
+        i = np.searchsorted(self._x, np.real(x), side="right") - 1
+        return np.clip(i, 0, self._last)
+
+    def evaluate(
+        self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
+    ) -> float | NDArray[np.float64]:
+        """Evaluate the held value: the value of the last point at or before
+        ``x``.
+
+        Parameters
+        ----------
+        x : float or np.ndarray
+            The coordinates where the function is to be evaluated.
+        _is_iterable : bool, optional
+            Whether the input is iterable. Default is None.
+
+        Returns
+        -------
+        float or np.ndarray
+            The held values.
+        """
+        return self._y[self._index(x, _is_iterable)]
+
+    def derivative(
+        self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
+    ) -> float | NDArray[np.float64]:
+        """Evaluate the first derivative, zero between the points."""
+        if _is_iterable is None:
+            _is_iterable = hasattr(x, "__iter__") and np.ndim(x) > 0
+        return np.zeros(np.shape(x)) if _is_iterable else 0.0
+
+    def second_derivative(
+        self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
+    ) -> float | NDArray[np.float64]:
+        """Evaluate the second derivative, zero between the points."""
+        return self.derivative(x, _is_iterable)
+
+    def integral(
+        self, x: float | NDArray[np.float64], _is_iterable: bool | None = None
+    ) -> float | NDArray[np.float64]:
+        """Evaluate the antiderivative: the area under the held values."""
+        i = self._index(x, _is_iterable)
+        return self._areas[i] + self._y[i] * (x - self._x[i])
 
 
 class Polynomial1DPolation(PolationBase):

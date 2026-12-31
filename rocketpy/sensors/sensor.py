@@ -1,11 +1,13 @@
 import json
 import logging
-import warnings
 from abc import ABC, abstractmethod
+from copy import deepcopy
 
 import numpy as np
 
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
+
+from ..simulation.events.event import Event
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,12 @@ class Sensor(ABC):
         The stored measured data of the sensor after quantization, noise and
         temperature drift.
     """
+
+    # Whether ``measure`` reads ``u_dot``, the derivative of the state with
+    # respect to time. Working it out takes an evaluation of the equations of
+    # motion at every reading, so a sensor that never reads it sets this to
+    # ``False`` and is given ``u_dot=None`` during a flight.
+    _reads_state_derivative = True
 
     def __init__(
         self,
@@ -130,8 +138,10 @@ class Sensor(ABC):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
+        if sampling_rate is None or sampling_rate <= 0:
+            raise ValueError("Sensor sampling_rate must be a positive number.")
         if isinstance(
             seed, (np.random.Generator, np.random.BitGenerator, np.random.RandomState)
         ):
@@ -140,13 +150,6 @@ class Sensor(ABC):
                 "SeedSequence. Random generator objects are not accepted because "
                 "they cannot be saved."
             )
-        warnings.warn(
-            "The Sensor class (and all its subclasses) is still under "
-            "experimental development. Some features may be changed in future "
-            "versions, although we will try to keep the changes to a minimum.",
-            UserWarning,
-        )
-
         self.sampling_rate = sampling_rate
         self.resolution = resolution
         self.operating_temperature = operating_temperature
@@ -188,11 +191,107 @@ class Sensor(ABC):
     def __call__(self, *args, **kwargs):
         return self.measure(*args, **kwargs)
 
-    def _reset(self, simulated_rocket):
-        """Reset the sensor data for a new simulation."""
-        self._random_walk_drift = (
-            Vector([0, 0, 0]) if isinstance(self._random_walk_drift, Vector) else 0
+    def info(self):
+        """Prints the sensor specifications and a summary of measured data."""
+        self.prints.all()
+
+    def all_info(self):
+        """Prints the sensor specifications and plots all measured data."""
+        self.info()
+        self.plots.all()
+
+    def to_event(self, position, index=0):
+        """Create a simulation event for this sensor.
+
+        Parameters
+        ----------
+        position : Vector
+            The position of the sensor in the rocket frame of reference. This is
+            used to calculate the relative position of the sensor with respect to
+            the rocket's center of mass, which is needed for some sensor
+            measurements (e.g. accelerometers). The position should be given as
+            a Vector object representing the x, y and z coordinates of the
+            sensor in meters.
+        index : int, optional
+            Which of the sensor's positions on the rocket this is, counted
+            from 0 in the order they were added. A sensor added more than once
+            keeps the measurements of each position in its own list of
+            ``measured_data``, at this index. Default is 0.
+
+        Returns
+        -------
+        Event
+            Event object with an always-true trigger that delegates runtime
+            execution to this sensor. Each reading goes into the flight's
+            solution, which keeps it with its other results.
+        """
+
+        def sensor_callback(context):
+            time = context["time"]
+            state = context["canonical_state"]
+            # Asked for only when the sensor reads it: the context works it
+            # out with an evaluation of the equations of motion
+            state_dot = (
+                context["canonical_state_dot"] if self._reads_state_derivative else None
+            )
+            rocket = context["rocket"]
+            environment = context["environment"]
+
+            relative_position = position - rocket._csys * Vector(
+                [0, 0, rocket.center_of_dry_mass_position]
+            )
+            # The list of measured_data this position's measurement goes to
+            self._counter = index
+
+            self.measure(
+                time,
+                u=state,
+                u_dot=state_dot,
+                relative_position=relative_position,
+                environment=environment,
+                gravity=environment.gravity.get_value_opt(state[2]),
+                pressure=environment.pressure,
+                earth_radius=environment.earth_radius,
+                initial_coordinates=(environment.latitude, environment.longitude),
+            )
+            reading = self.measurement
+            if not isinstance(reading, tuple):
+                reading = (reading,)
+            # Kept with the flight's other results, under the name the
+            # flight gives this position
+            context._solution._add_reading(  # pylint: disable=protected-access
+                context["event"]._position_name,  # pylint: disable=protected-access
+                time,
+                {label: value for (label, _), value in zip(self.channels, reading)},
+            )
+
+        return Event(
+            callback=sensor_callback,
+            name=f"{self.name} Measurement",
+            sampling_rate=self.sampling_rate,
+            trigger_only_once=False,
+            priority=1,
+            time_overshootable=True,
         )
+
+    def _detached_copy(self):
+        """Return a copy of the sensor with the same settings, attached to no
+        rocket and holding no measurements."""
+        # The copy starts with these empty, instead of copying the rockets the
+        # sensor is on and what it measured
+        return deepcopy(
+            self,
+            {
+                id(self._attached_rockets): {},
+                id(self.measured_data): [],
+            },
+        )
+
+    def _reset(self, simulated_rocket):
+        """Reset the sensor data for a new simulation: no measurement yet, and
+        the noise drift back at zero."""
+        self._random_walk_drift = self._no_drift()
+        self.measurement = None
         self.measured_data = []
         if self._attached_rockets[simulated_rocket] > 1:
             self.measured_data = [
@@ -201,6 +300,10 @@ class Sensor(ABC):
             self._save_data = self._save_data_multiple
         else:
             self._save_data = self._save_data_single
+
+    def _no_drift(self):
+        """The drift of the random walk before any reading."""
+        return Vector([0, 0, 0]) if isinstance(self._random_walk_drift, Vector) else 0
 
     def _save_data_single(self, data):
         """Save the measured data to the sensor data list for a sensor that is
@@ -319,7 +422,7 @@ class Sensor(ABC):
         }
 
 
-class InertialSensor(Sensor):
+class InertialSensor(Sensor):  # pylint: disable=abstract-method
     """Model of an inertial sensor (accelerometer, gyroscope, magnetometer).
     Inertial sensors measurements are handled as vectors. The measurements are
     affected by the sensor's orientation in the rocket.
@@ -367,7 +470,7 @@ class InertialSensor(Sensor):
         temperature drift.
     """
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments
         self,
         sampling_rate,
         orientation=(0, 0, 0),
@@ -483,7 +586,7 @@ class InertialSensor(Sensor):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
         super().__init__(
             sampling_rate=sampling_rate,
@@ -595,9 +698,15 @@ class InertialSensor(Sensor):
         ) & (self.noise_density * self.sampling_rate**0.5)
 
         # random walk
-        self._random_walk_drift = self._random_walk_drift + Vector(
-            [self._rng.normal(0, self.random_walk_variance[i] ** 0.5) for i in range(3)]
-        ) & (self.random_walk_density / self.sampling_rate**0.5)
+        self._random_walk_drift = self._random_walk_drift + (
+            Vector(
+                [
+                    self._rng.normal(0, self.random_walk_variance[i] ** 0.5)
+                    for i in range(3)
+                ]
+            )
+            & (self.random_walk_density / self.sampling_rate**0.5)
+        )
 
         # add noise
         value += white_noise + self._random_walk_drift + self.constant_bias
@@ -640,7 +749,7 @@ class InertialSensor(Sensor):
         return data
 
 
-class ScalarSensor(Sensor):
+class ScalarSensor(Sensor):  # pylint: disable=abstract-method
     """Model of a scalar sensor (e.g. Barometer). Scalar sensors are used
     to measure a single scalar value. The measurements are not affected by the
     sensor's orientation in the rocket.
@@ -756,7 +865,7 @@ class ScalarSensor(Sensor):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
         super().__init__(
             sampling_rate=sampling_rate,

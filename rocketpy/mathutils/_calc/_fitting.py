@@ -220,8 +220,8 @@ def _pchip_edge_slope(h0, h1, m0, m1):
     return t
 
 
-def precompute_linear_deriv_integral(x, y):
-    """Pre-compute data for analytical linear derivative and integral.
+def precompute_linear_cumulative_integral(x, y):
+    """Pre-compute the cumulative integral of a piecewise-linear table.
 
     Parameters
     ----------
@@ -230,19 +230,16 @@ def precompute_linear_deriv_integral(x, y):
 
     Returns
     -------
-    slopes : ndarray, shape (n-1,)
-        Piecewise-constant derivative values.
     cum_integrals : ndarray, shape (n,)
-        Cumulative trapezoid integral from x[0] to x[i].
+        Cumulative trapezoid integral from x[0] to x[i]. A repeated input is
+        a segment with no width, which adds no area.
     """
-    h = np.diff(x)
-    slopes = np.diff(y) / h
     # Cumulative trapezoid: area of each trapezoid is 0.5*(y[i]+y[i+1])*h[i]
-    trap_areas = 0.5 * (y[:-1] + y[1:]) * h
+    trap_areas = 0.5 * (y[:-1] + y[1:]) * np.diff(x)
     cum_integrals = np.empty(len(x))
     cum_integrals[0] = 0.0
     np.cumsum(trap_areas, out=cum_integrals[1:])
-    return slopes, cum_integrals
+    return cum_integrals
 
 
 def precompute_cubic_cumulative_integrals(x, coeffs):

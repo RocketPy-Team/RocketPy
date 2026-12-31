@@ -12,12 +12,15 @@ AeroSurface Classes
    TrapezoidalFins
    EllipticalFins
    FreeFormFins
+   _BaseFin
    TubeFins
    Fin
    TrapezoidalFin
    EllipticalFin
    FreeFormFin
+   ControlFins
    RailButtons
    AirBrakes
    GenericSurface
    LinearGenericSurface
+   AeroCoefficient

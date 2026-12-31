@@ -1,6 +1,7 @@
 import numpy as np
 
 from ..mathutils.vector_matrix import Matrix
+from ..plots.sensors_plots import _BarometerPlots
 from ..prints.sensors_prints import _SensorPrints
 from ..sensors.sensor import ScalarSensor
 
@@ -47,6 +48,9 @@ class Barometer(ScalarSensor):
     """
 
     units = "Pa"
+    channels = [("pressure", "Pa")]
+
+    _reads_state_derivative = False
 
     def __init__(
         self,
@@ -124,7 +128,7 @@ class Barometer(ScalarSensor):
 
         See Also
         --------
-        TODO link to documentation on noise model
+        :ref:`sensorsusage` : More details on sensor usage.
         """
         super().__init__(
             sampling_rate=sampling_rate,
@@ -142,6 +146,7 @@ class Barometer(ScalarSensor):
             seed=seed,
         )
         self.prints = _SensorPrints(self)
+        self.plots = _BarometerPlots(self)
 
     def measure(self, time, **kwargs):
         """Measures the pressure at barometer location
@@ -155,8 +160,9 @@ class Barometer(ScalarSensor):
 
             - u : np.array
                 State vector of the rocket.
-            - u_dot : np.array
-                Derivative of the state vector of the rocket.
+            - u_dot : np.array or None
+                Derivative of the state vector of the rocket. Not read by this
+                sensor, and ``None`` during a flight.
             - relative_position : np.array
                 Position of the sensor relative to the rocket center of mass.
             - environment : Environment

@@ -5,6 +5,9 @@ of the process-global ``numpy.random``. The seed is private: only
 ``StochasticParachute`` and ``from_dict`` set it, after construction.
 """
 
+import warnings
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -12,27 +15,45 @@ from rocketpy import Parachute
 from rocketpy.stochastic import StochasticParachute
 
 
+class _Check(dict):
+    """A stand-in for the context of a trigger check, which gives the air
+    pressure as ``context.pressure`` and the rest by name."""
+
+    # The pressure of every check is zero, so the pressure the trigger is
+    # given is the noise itself
+    pressure = 0.0
+
+
+_CHECK = _Check(
+    environment=SimpleNamespace(
+        barometric_height=SimpleNamespace(get_value_opt=lambda pressure: 0.0),
+        elevation=0.0,
+    ),
+)
+
+
 def _parachute(seed, noise=(0, 8.3, 0.5), name="main"):
-    parachute = Parachute(
-        name=name,
-        cd_s=10.0,
-        trigger="apogee",
-        sampling_rate=100,
-        noise=noise,
-    )
+    with warnings.catch_warnings():
+        # The noise is deprecated, which is not what these tests are about
+        warnings.simplefilter("ignore", FutureWarning)
+        parachute = Parachute(
+            name=name,
+            cd_s=10.0,
+            trigger="apogee",
+            sampling_rate=100,
+            noise=noise,
+        )
     if seed is not None:
         parachute._set_noise_seed(seed)
     return parachute
 
 
 def _noise_sequence(parachute, n=16):
-    # Include the initial sample stored at construction, then draw from
-    # ``noise_function`` the way Flight does while sampling the trigger.
-    samples = [parachute.noise_signal[0][1]]
+    # Include the initial sample drawn at construction, then the noise each
+    # trigger check adds to the pressure.
+    samples = [parachute._last_noise]
     for _ in range(n):
-        value = parachute.noise_function()
-        parachute.noise_signal.append([0.0, value])
-        samples.append(value)
+        samples.append(parachute._noisy_pressure_and_height(_CHECK)[0])
     return samples
 
 
@@ -70,7 +91,7 @@ def test_seeded_parachute_does_not_consume_global_rng():
 
 def test_zero_noise_still_returns_zero():
     parachute = _parachute(42, noise=(0, 0, 0))
-    assert parachute.noise_function() == 0.0
+    assert _noise_sequence(parachute, n=3) == [0.0] * 4
 
 
 def test_seed_survives_serialization_round_trip():
@@ -102,8 +123,7 @@ def test_seed_is_not_a_constructor_argument():
 def test_set_noise_seed_redraws_the_initial_noise_sample():
     """The sample taken at construction came from an unseeded generator."""
     seeded = _parachute(5)
-    assert seeded.noise_signal[0][1] == _parachute(5).noise_signal[0][1]
-    assert len(seeded.noise_signal) == 1
+    assert seeded._last_noise == _parachute(5)._last_noise
 
 
 def test_stochastic_parachute_threads_seed_into_created_object():
@@ -142,15 +162,7 @@ def _expected_noise(seed, mean, deviation, correlation, n):
 
 @pytest.mark.parametrize("name", ["main", "drogue"])
 def test_stochastic_parachute_noise_follows_the_pinned_seed(name):
-    stochastic = StochasticParachute(
-        Parachute(
-            name=name,
-            cd_s=10.0,
-            trigger="apogee",
-            sampling_rate=100,
-            noise=(0, 8.3, 0.5),
-        )
-    )
+    stochastic = StochasticParachute(_parachute(None, name=name))
     stochastic._set_stochastic(seed=123)
 
     built = stochastic.create_object()
