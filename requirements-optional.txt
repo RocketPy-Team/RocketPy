@@ -11,3 +11,7 @@ contextily>=1.0.0
 pyvista>=0.45
 imageio-ffmpeg>=0.5
 folium>=0.14
+pandas
+openpyxl>=3.1.0
+xlrd>=2.0.1
+pyxlsb>=1.0.10

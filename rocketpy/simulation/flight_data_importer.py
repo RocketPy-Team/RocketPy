@@ -1,14 +1,15 @@
-"""Starts with .csv or .txt file containing the rocket's collected flight data
+"""Starts with a .csv, .txt or Excel file containing the rocket's collected flight data
 and build a rocketpy.Flight object from it.
 """
 
 import logging
 from os import PathLike, fspath, listdir
-from os.path import isfile, join
+from os.path import isfile, join, splitext
 
 import numpy as np
 
 from rocketpy.mathutils import Function
+from rocketpy.tools import import_optional_dependency
 from rocketpy.units import convert_to_base_unit
 
 logger = logging.getLogger(__name__)
@@ -53,12 +54,14 @@ TIME_UNITS = ("s", "min", "h", "d")
 MASS_AND_ANGLE_UNITS = ("mg", "g", "kg", "lb", "rad", "deg", "grad")
 ACCELERATION_ATTRIBUTES = ("acceleration", "ax", "ay", "az")
 
-SUPPORTED_EXTENSIONS = (".csv", ".txt")
+# The package that pandas uses to read each type of Excel file
+EXCEL_ENGINES = {".xlsx": "openpyxl", ".xls": "xlrd", ".xlsb": "pyxlsb"}
+SUPPORTED_EXTENSIONS = (".csv", ".txt", *EXCEL_ENGINES)
 
 
 class FlightDataImporter:
-    """A class used to import flight data from a .csv or .txt file and build an
-    equivalent Flight object.
+    """A class used to import flight data from a .csv, .txt or Excel file and
+    build an equivalent Flight object.
     """
 
     def __init__(
@@ -78,8 +81,12 @@ class FlightDataImporter:
         ----------
         paths : str, os.PathLike, list
             The path to a folder or file, or a list of paths to the files or
-            folders containing the flight data. Only .csv and .txt files are
-            supported, any other file in a folder is ignored.
+            folders containing the flight data. Only .csv, .txt and Excel files
+            (.xlsx, .xls and .xlsb) are supported, any other file in a folder is
+            ignored. Excel files need the optional dependencies installed by
+            ``pip install rocketpy[excel]``. Without them, the Excel files of a
+            folder are ignored with a warning. Only the first sheet is read,
+            with the column names in the first row.
         name : str, optional
             The name of the FlightDataImporter object.
         columns_map : dict, optional
@@ -107,9 +114,11 @@ class FlightDataImporter:
             Defaults to "zero", see rocketpy.mathutils.Function for more
             information.
         delimiter : str, optional
-            The delimiter used in the data file. Defaults to ",".
+            The delimiter used in the data file. Defaults to ",". Not used for
+            Excel files.
         encoding : str, optional
-            The encoding of the data file. Defaults to "utf-8".
+            The encoding of the data file. Defaults to "utf-8". Not used for
+            Excel files.
 
         Raises
         ------
@@ -123,6 +132,10 @@ class FlightDataImporter:
         Try to avoid using forbidden characters in the column names, such as
         parenthesis, brackets, etc. These characters may cause errors when
         accessing the attributes of the Flight object.
+
+        The spaces in the column names are replaced by underscores, so the
+        column "Time (s)" must be called "Time_(s)" in ``columns_map`` and
+        ``units``.
         """
         self.name = name
         self.paths = paths
@@ -160,7 +173,7 @@ class FlightDataImporter:
         return f"FlightDataImporter(name='{self.name}', paths='{self.paths}')"
 
     def __reveal_files(self, path):
-        """Get a list of all the .csv or .txt files in the given path, or simply
+        """Get a list of all the supported files in the given path, or simply
         return the path of the file if it is a file.
 
         Parameters
@@ -171,7 +184,7 @@ class FlightDataImporter:
         Returns
         -------
         list
-            A list of all the .csv or .txt files in the given path.
+            A list of all the supported files in the given path.
         """
         path = fspath(path)
         if path.lower().endswith(SUPPORTED_EXTENSIONS):
@@ -181,26 +194,77 @@ class FlightDataImporter:
             join(path, f)
             for f in listdir(path)
             if f.lower().endswith(SUPPORTED_EXTENSIONS)
-            and not f.startswith("._")  # binary files created by macOS
+            # Files created by macOS ("._") and by Excel for open workbooks ("~$")
+            and not f.startswith(("._", "~$"))
             and isfile(join(path, f))
         ]
         if not files:
-            logger.warning("No .csv or .txt files were found in '%s'.", path)
-        return files
+            logger.warning(
+                "No flight data files (%s) were found in '%s'.",
+                ", ".join(SUPPORTED_EXTENSIONS),
+                path,
+            )
+        return [f for f in files if self.__can_read(f)]
 
-    def __handle_dataset(self, filepath, delimiter, encoding):
-        """Reads the data from the specified file and stores it in the
-        appropriate attributes.
+    @staticmethod
+    def __import_pandas_for_excel(filepath):
+        """Imports pandas and the package it needs to read an Excel file.
 
         Parameters
         ----------
         filepath : str
-            The path to the file we are reading from. This should be either a
-            .csv or .txt file.
+            The path to the Excel file.
+
+        Returns
+        -------
+        tuple
+            The pandas module and the name of the engine that reads the file.
+
+        Raises
+        ------
+        ImportError
+            If pandas or the engine is not installed.
+        """
+        engine = EXCEL_ENGINES[splitext(filepath)[1].lower()]
+        try:
+            pandas = import_optional_dependency("pandas")
+            import_optional_dependency(engine)
+        except ImportError as e:
+            raise ImportError(
+                f"pandas and {engine} are needed to read '{filepath}'. "
+                "Use 'pip install rocketpy[excel]' to install them."
+            ) from e
+        return pandas, engine
+
+    def __can_read(self, filepath):
+        """Checks if a file of a folder can be read. A warning is logged for an
+        Excel file if the optional dependencies are not installed."""
+        if filepath.lower().endswith(tuple(EXCEL_ENGINES)):
+            try:
+                self.__import_pandas_for_excel(filepath)
+            except ImportError as e:
+                logger.warning("File ignored: %s", e)
+                return False
+        return True
+
+    @staticmethod
+    def __read_text_file(filepath, delimiter, encoding):
+        """Reads the column names and the data of a .csv or .txt file.
+
+        Parameters
+        ----------
+        filepath : str
+            The path to the file.
         delimiter : str
-            The delimiter used in the data file.
+            The delimiter used in the file.
         encoding : str
-            The encoding of the data file.
+            The encoding of the file.
+
+        Returns
+        -------
+        tuple
+            The column names, as a tuple of str, and the data, as a 2D
+            numpy.ndarray with one column for each name.
         """
         raw_data = np.genfromtxt(
             filepath,
@@ -210,12 +274,58 @@ class FlightDataImporter:
             names=True,
             deletechars="",
         )
+        names = raw_data.dtype.names
+        return names, raw_data.view((np.float64, len(names)))
+
+    def __read_excel_file(self, filepath):
+        """Reads the column names and the data of the first sheet of an Excel
+        file. As in a text file, blank rows are skipped, cells that are not
+        numbers are nan, and spaces in the names are replaced by underscores.
+
+        Parameters
+        ----------
+        filepath : str
+            The path to the file.
+
+        Returns
+        -------
+        tuple
+            The column names, as a tuple of str, and the data, as a 2D
+            numpy.ndarray with one column for each name.
+        """
+        pandas, engine = self.__import_pandas_for_excel(filepath)
+
+        # Without dtype=object, dates would be converted to large numbers below.
+        # The dates of an .xlsb file are always numbers, a limitation of pyxlsb.
+        sheet = pandas.read_excel(filepath, engine=engine, dtype=object)
+        sheet = sheet.dropna(how="all")
+        data = sheet.apply(pandas.to_numeric, errors="coerce")
+
+        names = tuple(str(name).strip().replace(" ", "_") for name in sheet.columns)
+        return names, data.to_numpy(dtype=np.float64)
+
+    def __handle_dataset(self, filepath, delimiter, encoding):
+        """Reads the data from the specified file and stores it in the
+        appropriate attributes.
+
+        Parameters
+        ----------
+        filepath : str
+            The path to the file we are reading from. This should be a .csv,
+            .txt or Excel file.
+        delimiter : str
+            The delimiter used in the data file.
+        encoding : str
+            The encoding of the data file.
+        """
+        if filepath.lower().endswith(tuple(EXCEL_ENGINES)):
+            names, data = self.__read_excel_file(filepath)
+        else:
+            names, data = self.__read_text_file(filepath, delimiter, encoding)
 
         # Store the original columns and the data
-        self._original_columns[filepath] = raw_data.dtype.names
-        self._data[filepath] = raw_data.view(
-            (np.float64, len(self._original_columns[filepath]))
-        )
+        self._original_columns[filepath] = names
+        self._data[filepath] = data
 
         # Create the columns map if necessary
         if self._columns_map[filepath] is None:
@@ -397,8 +507,12 @@ class FlightDataImporter:
         ----------
         paths : str, os.PathLike, list
             The path to a folder or file, or a list of paths to the files or
-            folders containing the flight data. Only .csv and .txt files are
-            supported, any other file in a folder is ignored.
+            folders containing the flight data. Only .csv, .txt and Excel files
+            (.xlsx, .xls and .xlsb) are supported, any other file in a folder is
+            ignored. Excel files need the optional dependencies installed by
+            ``pip install rocketpy[excel]``. Without them, the Excel files of a
+            folder are ignored with a warning. Only the first sheet is read,
+            with the column names in the first row.
         columns_map : dict, optional
             A dictionary mapping column names to desired column names.
             Defaults to None, which will keep the original column names.
@@ -415,9 +529,11 @@ class FlightDataImporter:
             Defaults to "zero", see rocketpy.mathutils.Function for more
             information.
         delimiter : str, optional
-            The delimiter used in the data file. Defaults to ",".
+            The delimiter used in the data file. Defaults to ",". Not used for
+            Excel files.
         encoding : str, optional
-            The encoding of the data file. Defaults to "utf-8".
+            The encoding of the data file. Defaults to "utf-8". Not used for
+            Excel files.
 
         Returns
         -------
