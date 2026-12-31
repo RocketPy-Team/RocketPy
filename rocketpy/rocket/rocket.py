@@ -626,7 +626,7 @@ class Rocket:
     @power_off_drag_7d.setter
     def power_off_drag_7d(self, coefficient):
         self._power_off_drag_7d = coefficient
-        self.power_off_drag_by_mach = self._drag_by_mach(coefficient, "Power Off")
+        self._power_off_drag_by_mach = self._drag_by_mach(coefficient, "Power Off")
 
     @property
     def power_on_drag_7d(self):
@@ -636,7 +636,7 @@ class Rocket:
     @power_on_drag_7d.setter
     def power_on_drag_7d(self, coefficient):
         self._power_on_drag_7d = coefficient
-        self.power_on_drag_by_mach = self._drag_by_mach(coefficient, "Power On")
+        self._power_on_drag_by_mach = self._drag_by_mach(coefficient, "Power On")
 
     @property
     def power_off_drag(self):
@@ -646,7 +646,7 @@ class Rocket:
         curve to it, in any of the forms accepted by :meth:`__init__`, to
         replace the drag used in the simulation.
         """
-        return self.power_off_drag_by_mach
+        return self._power_off_drag_by_mach
 
     @power_off_drag.setter
     def power_off_drag(self, source):
@@ -660,11 +660,25 @@ class Rocket:
         curve to it, in any of the forms accepted by :meth:`__init__`, to
         replace the drag used in the simulation.
         """
-        return self.power_on_drag_by_mach
+        return self._power_on_drag_by_mach
 
     @power_on_drag.setter
     def power_on_drag(self, source):
         self._set_drag("power_on", source)
+
+    @property
+    def power_off_drag_by_mach(self):
+        """Drag coefficient with the motor off, as a Function of Mach number.
+        It cannot be assigned. Assign the new drag to ``power_off_drag``.
+        """
+        return self._power_off_drag_by_mach
+
+    @property
+    def power_on_drag_by_mach(self):
+        """Drag coefficient with the motor on, as a Function of Mach number.
+        It cannot be assigned. Assign the new drag to ``power_on_drag``.
+        """
+        return self._power_on_drag_by_mach
 
     def _check_missing_components(self):
         """Check if the rocket is missing any essential components and issue a warning.

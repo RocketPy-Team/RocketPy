@@ -1843,9 +1843,9 @@ def test_drag_by_mach_is_read_only():
     """``*_by_mach`` are read-only; the drag is set through ``power_*_drag``."""
     rocket = _drag_test_rocket()
     with pytest.raises(AttributeError):
-        rocket.power_off_drag_by_mach = 0.7
+        setattr(rocket, "power_off_drag_by_mach", 0.7)
     with pytest.raises(AttributeError):
-        rocket.power_on_drag_by_mach = 0.7
+        setattr(rocket, "power_on_drag_by_mach", 0.7)
 
     assert rocket.power_off_drag_7d(*DRAG_QUERY) == pytest.approx(0.5)
     assert rocket.power_on_drag_7d(*DRAG_QUERY) == pytest.approx(0.5)

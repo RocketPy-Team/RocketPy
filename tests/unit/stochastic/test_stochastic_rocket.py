@@ -766,7 +766,7 @@ def test_rejected_air_brakes_add_keeps_the_controller(
         stochastic_calisto.add_air_brakes(brakes, object())
 
     assert stochastic_calisto.air_brakes == [brakes]
-    assert stochastic_calisto.air_brake_controller is controller
+    assert stochastic_calisto._air_brake_controllers == [controller]
 
 
 @pytest.mark.parametrize("declared, expected", [(None, 0.02), ([0.03], 0.03)])

@@ -3071,7 +3071,10 @@ class Function:  # pylint: disable=too-many-public-methods
         [1] https://mdolab.engin.umich.edu/wiki/guide-complex-step-derivative-approximation
         """
         if order == 1:
-            return float(self.get_value_opt(float(x) + dx * 1j).imag) / float(dx)
+            # A NumPy complex number, so a source that compares its input, as in
+            # ``min(x, 0)``, can still be evaluated
+            step = np.complex128(float(x) + dx * 1j)
+            return float(self.get_value_opt(step).imag) / float(dx)
         else:  # pragma: no cover
             raise NotImplementedError(
                 "Only 1st order derivatives are supported yet. Set order=1."
