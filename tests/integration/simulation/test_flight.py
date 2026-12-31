@@ -262,7 +262,7 @@ def test_solid_propulsion_equations_damp_rotation(example_plain_env, calisto_rob
 
     # a coasting state a few seconds after burnout, with a pitch rate added
     t = flight.rocket.motor.burn_out_time + 3.0
-    still = list(flight.solution.at(t).values())[:13]
+    still = list(flight.solution.at(t).values())[1:14]
     pitching = [*still[:10], 2.0, 0.0, 0.0]
     alpha_still = flight.u_dot(t, still)[10]
     alpha_pitching = flight.u_dot(t, pitching)[10]

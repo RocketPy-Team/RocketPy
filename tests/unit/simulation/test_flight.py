@@ -1189,13 +1189,13 @@ def test_max_acceleration_power_off_time_with_controllers(
 def _coasting_state(flight, seconds_after_burnout=3.0):
     """Return ``(t, state)`` a few seconds into the coast of a flown flight."""
     t = flight.rocket.motor.burn_out_time + seconds_after_burnout
-    return t, list(flight.solution.at(t).values())[:13]
+    return t, list(flight.solution.at(t).values())[1:14]
 
 
 def _burning_state(flight, seconds_after_ignition=1.5):
     """Return ``(t, state)`` during the motor burn of a flown flight."""
     t = flight.rocket.motor.burn_start_time + seconds_after_ignition
-    return t, list(flight.solution.at(t).values())[:13]
+    return t, list(flight.solution.at(t).values())[1:14]
 
 
 def _with_rates(state, w1=0.0, w2=0.0, w3=0.0):

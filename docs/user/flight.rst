@@ -433,9 +433,10 @@ instead, as in ``flight.z(10)``.
 The dictionary holds the variables the flight phase at that time calculates,
 so under a parachute it has no moments, angular accelerations or thrust.
 
-``flight.solution.at_index(i)`` gives the states and the control inputs of
-time step ``i``, counted from the start of the flight, or from its end when
-negative: ``flight.solution.at_index(-1)`` is the last one.
+``flight.solution.at_index(i)`` gives the time (as ``"t"``), the states and
+the control inputs of time step ``i``, counted from the start of the flight,
+or from its end when negative: ``flight.solution.at_index(-1)`` is the last
+one.
 
 **The states as a table**
 

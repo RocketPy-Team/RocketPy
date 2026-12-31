@@ -117,6 +117,9 @@ def test_at_index_reads_a_single_row():
 
     assert solution.at_index(-2)["vz"] == 4.0
     assert solution.at_index(0)["z"] == 0.0
+    # the row's time comes first, then the states
+    assert list(solution.at_index(-2))[:4] == ["t", "x", "y", "z"]
+    assert solution.at_index(-2)["t"] == 4.0
     assert solution.at_index(-1) == solution.at_index(5)
     assert solution.at_index(4) == solution.at(4.0)
 
@@ -1044,13 +1047,14 @@ def test_a_whole_state_reads_with_the_extra_one_only_where_it_exists():
     solution = build_three_width_solution()
     parafoil_state = solution.at_index(-1)
     assert parafoil_state["heading"] == 5.0
-    assert len(parafoil_state) == 14  # the 13 canonical states plus the heading
+    # the time, the 13 canonical states and the heading
+    assert len(parafoil_state) == 15
     ascent_state = solution.at_index(0)
     assert "heading" not in ascent_state
-    assert len(ascent_state) == 13
+    assert len(ascent_state) == 14
     descent_state = solution.at_index(2)
     assert "heading" not in descent_state
-    assert len(descent_state) == 13
+    assert len(descent_state) == 14
 
 
 def test_reading_one_value_works_for_every_width():
