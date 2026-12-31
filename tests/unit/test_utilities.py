@@ -229,8 +229,8 @@ def test_apogee_by_mass_with_cm_eccentricity(
 def test_apogee_by_mass_with_controller_holding_rocket_parts(
     calisto_robust, example_plain_env
 ):
-    """A controller that reaches a sensor and the air brakes through a closure
-    reads and moves those of the simulated rocket.
+    """A controller that reaches a sensor through a closure reads the one of
+    the simulated rocket, and it moves the air brakes it is given.
 
     Parameters
     ----------
@@ -243,12 +243,12 @@ def test_apogee_by_mass_with_controller_holding_rocket_parts(
     def controller(time, sampling_rate, state, history, observed, brakes):
         # pylint: disable=unused-argument
         above_1500_m = time > 4 and barometer.measurement < pressure_at_1500_m
-        air_brakes.deployment_level = 1 if above_1500_m else 0
+        brakes.deployment_level = 1 if above_1500_m else 0
 
     pressure_at_1500_m = example_plain_env.pressure(1500)
     barometer = Barometer(sampling_rate=50)
     calisto_robust.add_sensor(barometer, position=0)
-    air_brakes = calisto_robust.add_air_brakes(
+    calisto_robust.add_air_brakes(
         drag_coefficient_curve=lambda deployment, mach: 1.5 * deployment,
         controller_function=controller,
         sampling_rate=10,

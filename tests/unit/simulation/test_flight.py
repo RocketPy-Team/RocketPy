@@ -1798,5 +1798,5 @@ def test_atol_of_zero_is_accepted_if_no_state_starts_at_zero(
 @pytest.mark.parametrize("atol", [[], 5 * [0]])
 def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, atol):
     """The message must name the length, not the zeros."""
-    with pytest.raises(ValueError, match="wrong shape"):
+    with pytest.raises(ValueError, match="atol vector has length"):
         Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
