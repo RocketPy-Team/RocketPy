@@ -29,6 +29,7 @@ from rocketpy.rocket._helpers import (
 from rocketpy.simulation import FlightDataExporter
 from rocketpy.simulation import flight as flight_module
 from rocketpy.simulation.helpers.flight_derivatives import u_dot, u_dot_generalized
+from rocketpy.simulation.helpers.staging import rocket_igniting_at
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -1667,6 +1668,36 @@ def test_solid_propulsion_and_generalized_equations_agree_in_the_burn(
     ]
     assert damping[0] < 0
     assert damping[0] == pytest.approx(damping[1], rel=0.03)
+
+
+def test_solid_propulsion_keeps_the_propellant_before_the_burn_starts(
+    calisto_robust, example_plain_env
+):
+    """A rocket coasting before its motor lights carries all its propellant.
+
+    The solid propulsion equations once took the propellant as gone whenever
+    the motor was not burning. A rocket in the air before its burn start then
+    flew about 3 kg too light, and the drag slowed it 0.45 m/s² more.
+    """
+    rocket = rocket_igniting_at(calisto_robust, 10.0)
+    # in the air at 5 s, 1000 m up and climbing at 150 m/s
+    start = [5.0, 0, 0, 1000.0, 0, 0, 150.0, 1, 0, 0, 0, 0, 0, 0]
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        initial_solution=start,
+        max_time=6.0,
+    )
+    t, state = start[0], start[1:]
+    rotating = _with_rates(state, w1=0.4, w2=-0.3, w3=5.0)
+    assert t < rocket.motor.burn_start_time
+    assert rocket.motor.propellant_mass(t) > 2.9
+
+    for u in (state, rotating):
+        solid = u_dot(flight, t, u, flight._controls)
+        generalized = u_dot_generalized(flight, t, u, flight._controls)
+        assert solid[3:6] == pytest.approx(generalized[3:6], abs=0.02)
 
 
 # Parachute triggers while the rocket is still on the rail
