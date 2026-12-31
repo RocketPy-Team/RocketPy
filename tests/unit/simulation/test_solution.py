@@ -279,6 +279,19 @@ def test_rows_inserted_in_a_step_keep_time_order():
     assert solution.time.tolist() == [0, 1, 2, 3, 4, 5, 5.4, 5.8, 6]
 
 
+def test_two_rows_at_the_same_time_in_a_step_are_stored_once():
+    """Two events of one solver step that happened at the same time share one
+    row. A second row at that time would leave nothing to interpolate
+    between."""
+    solution = build_mixed_solution()
+    solution._append_step(descent_row(6))
+    assert solution._insert_in_step(descent_row(5.4)) == 6
+    assert solution._insert_in_step(descent_row(5.4)) == 6
+    # The row the step started from is kept as well
+    assert solution._insert_in_step(descent_row(5)) == 5
+    assert solution.time.tolist() == [0, 1, 2, 3, 4, 5, 5.4, 6]
+
+
 def test_cutting_a_step_drops_the_rows_inserted_after_the_cut():
     """An event that changes the trajectory ends the step at its time: rows
     other events inserted after it go, rows before it stay."""
