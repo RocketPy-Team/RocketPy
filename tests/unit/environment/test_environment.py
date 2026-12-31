@@ -101,6 +101,34 @@ def test_create_ensemble_exports_and_activates_profiles(tmp_path):
         npt.assert_allclose(dataset.variables["lev"][:], [1013.25, 900, 800])
 
 
+@pytest.mark.parametrize("member", [-1, 2])
+def test_select_ensemble_member_out_of_range(member):
+    """A negative member used to load one counted from the end."""
+    env = Environment(elevation=0)
+    env.create_ensemble(_user_defined_ensemble_profiles())
+
+    with pytest.raises(ValueError, match="Please choose member from 0 to 1"):
+        env.select_ensemble_member(member)
+
+    assert env.ensemble_member == 0
+
+
+@pytest.mark.parametrize("missing_level, top", [(0, 2100), (-1, 1100)])
+def test_ensemble_max_expected_height_with_a_missing_height(missing_level, top):
+    """The top is the highest level that has data. It used to be ``masked`` when
+    the first or the last height was missing.
+    """
+    env = Environment(elevation=0)
+    env.create_ensemble(_user_defined_ensemble_profiles())
+    env.height_ensemble = np.ma.array(env.height_ensemble)
+    env.height_ensemble[1, missing_level] = np.ma.masked
+
+    with pytest.warns(UserWarning, match="Some values were missing"):
+        env.select_ensemble_member(1)
+
+    assert env.max_expected_height == pytest.approx(top)
+
+
 def test_create_ensemble_file_round_trip(tmp_path):
     """Reload the exported file using the existing GEFS ensemble mapping."""
     # Arrange

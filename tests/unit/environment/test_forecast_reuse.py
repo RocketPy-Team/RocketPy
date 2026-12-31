@@ -160,6 +160,22 @@ class _FakeDataset:
         return "https://example.test/forecast/Best"
 
 
+@pytest.mark.parametrize("missing_level, top", [(4, 9200), (0, 5600)])
+def test_max_expected_height_with_a_missing_height(server, missing_level, top):
+    """The top is the highest level that has data. It used to be ``masked`` when
+    the height of the lowest or of the highest level was missing.
+    """
+    with netCDF4.Dataset(server.path, "a") as data:
+        heights = data.variables["Geopotential_height_isobaric"]
+        heights[:, missing_level] = np.ma.masked
+
+    with pytest.warns(UserWarning, match="Some values were missing"):
+        env = server.forecast()
+
+    # Geometric heights are slightly above the geopotential ones in the file
+    assert env.max_expected_height == pytest.approx(top, rel=0.002)
+
+
 def test_model_run_is_the_one_behind_the_wanted_time():
     """While a new run is being published, the first forecast times already
     come from it and the later ones still come from the previous run."""
