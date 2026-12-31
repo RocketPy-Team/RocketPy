@@ -2430,7 +2430,7 @@ def _flight_stopping_early(name):
 
     def build_flight(**kwargs):
         if kwargs["name"] == name:
-            kwargs["max_time"] = kwargs["initial_solution"][0] + 0.5
+            kwargs["max_time"] = kwargs["initial_solution"]["t"] + 0.5
         return Flight(**kwargs)
 
     return build_flight
