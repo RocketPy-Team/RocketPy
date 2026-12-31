@@ -8,7 +8,8 @@ from rocketpy.tools import from_hex_decode, to_hex_encode
 
 from ..mathutils.function import Function, funcify_method
 from ..prints.parachute_prints import _ParachutePrints
-from ..simulation.events.event import PRESETS, Event
+from ..simulation.events import event_presets
+from ..simulation.events.event import Event
 from ..simulation.helpers.dynamics import PARACHUTE_DYNAMICS
 
 
@@ -57,6 +58,8 @@ class Parachute:
           buttons leave the rail, or ``Flight`` raises. Useful for fixed delay charges that
           start at ignition/launch. For a motor delay charge that starts at
           burnout, pass ``("time", motor.burn_out_time + delay)``.
+
+        - A rocketpy ``Event``. The parachute deploys at the moment it names.
 
 
     Parachute.triggerfunc : function
@@ -161,6 +164,9 @@ class Parachute:
               ``Flight`` raises. For a
               delay charge referenced to motor burnout, use
               ``("time", motor.burn_out_time + delay)``.
+            - A rocketpy ``Event``, as ``Event.at_altitude_agl(300,
+              descending=True)``. The parachute deploys at the moment it
+              names.
             - A callable function ``trigger(context)`` that returns ``True``
               when the parachute ejection system should be triggered and
               ``False`` otherwise. ``context`` holds the simulation values
@@ -317,8 +323,14 @@ class Parachute:
 
     def __evaluate_trigger_function(self, trigger):
         """Sets triggerfunc and _trigger_is_positional based on trigger type."""
+        # Case 0: The parachute is deployed on the condition of an Event. One
+        # without a trigger always fires.
+        if isinstance(trigger, Event):
+            self.triggerfunc = trigger.trigger or (lambda context: True)
+            self._trigger_is_positional = False
+
         # Case 1: The parachute is deployed by a custom function
-        if callable(trigger):
+        elif callable(trigger):
             sig = signature(trigger)
             parameters = list(sig.parameters.values())
             positional_param_count = sum(
@@ -381,7 +393,7 @@ class Parachute:
         elif isinstance(trigger, str) and trigger.lower() == "apogee":
             # The same condition an Event with trigger="apogee" uses. It holds
             # from the apogee on; the parachute's event fires only once
-            self.triggerfunc = PRESETS["apogee"]
+            self.triggerfunc = event_presets.at_apogee()[0]
             self._trigger_is_positional = False
 
         # Case 4: The parachute is deployed at a fixed flight time
@@ -597,7 +609,8 @@ class Parachute:
             if allow_pickle:
                 trigger = to_hex_encode(trigger)
             else:
-                trigger = trigger.__name__
+                # An Event has no ``__name__``
+                trigger = getattr(trigger, "__name__", type(trigger).__name__)
 
         data = {
             "name": self.name,

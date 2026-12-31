@@ -33,8 +33,11 @@ an Event is taken, also in the ``custom_events`` of a single
    * - ``Event.after_burnout(delay)``
      - ``delay`` seconds after a motor burns out. As a ``separation``, the
        stage's own motor. Otherwise the motor of the stage that is firing
-   * - ``Event.at_altitude(height)``
-     - at ``height`` metres above ground
+   * - ``Event.at_altitude_agl(height)``
+     - at ``height`` metres above ground, on the way up. With
+       ``descending=True``, on the way down
+   * - ``Event.at_altitude_asl(altitude)``
+     - the same, with ``altitude`` in metres above sea level
    * - ``Event.at_time(time)``
      - at mission time ``time`` seconds after liftoff
    * - ``Event.at_apogee()``
