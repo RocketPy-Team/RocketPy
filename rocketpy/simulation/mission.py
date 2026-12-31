@@ -23,6 +23,7 @@ from rocketpy.simulation.helpers.staging import (
     shift_motor_ignition,
     warn_never_fired,
 )
+from rocketpy.simulation.helpers.state import CANONICAL_STATE_NAMES
 
 
 class Mission:
@@ -65,7 +66,7 @@ class Mission:
         Rail inclination relative to the ground, in degrees.
     Mission.heading : float
         Heading of the rail relative to North, in degrees.
-    Mission.initial_solution : list, Flight or None
+    Mission.initial_solution : list, dict, Flight or None
         The state the mission starts at, as given. None when the vehicle
         starts at rest on the rail.
     Mission.max_time : float
@@ -182,7 +183,7 @@ class Mission:
         heading : int, float, optional
             Heading of the rail relative to North, in degrees, where 0 points
             North and 90 East. Default 90.
-        initial_solution : array, Flight, optional
+        initial_solution : array, dict, Flight, optional
             The state of the whole vehicle when the mission starts.
 
             An array holds 14 values,
@@ -192,6 +193,14 @@ class Mission:
             attitude as Euler parameters, and the angular velocity, in rad/s.
             The vehicle starts on the rail when that position is closer to
             the launch point than the rail is long, and in flight otherwise.
+
+            A dict gives the same 14 values by name, with the keys ``"t"``,
+            ``"x"``, ``"y"``, ``"z"``, ``"vx"``, ``"vy"``, ``"vz"``, ``"e0"``,
+            ``"e1"``, ``"e2"``, ``"e3"``, ``"w1"``, ``"w2"`` and ``"w3"``, as
+            in ``Flight``. It can also give the control inputs and the
+            controllables' states the vehicle starts with, by their names.
+            With ``"out_of_rail": True`` the vehicle starts in flight
+            whatever its position.
 
             With a Flight, the mission goes on in flight from where that
             Flight ended, and the control inputs keep the values they had
@@ -320,7 +329,7 @@ class Mission:
             self._fly_to_landing(stack)
             return []
 
-        fired, ending_state, context = self._run_to_first_event(pending, stack)
+        fired, ending_state, context, row = self._run_to_first_event(pending, stack)
         if not fired:
             return []
         time = ending_state[0]
@@ -350,6 +359,7 @@ class Mission:
                 delta_v,
                 origin_offset=positions[part.bodies[0].name] - origin,
             )
+            part.handoff_row = row
             part.due_events = due_events
             part.handoff_context = context
         return [part for part, _ in parts]
@@ -358,7 +368,8 @@ class Mission:
         """Fly a stack until the first of its pending events fires.
 
         Returns the pending events that fired, in the order they are
-        applied, the state they fired at, and the context of that moment.
+        applied, the state they fired at, the context of that moment, and the
+        last row of the Flight that ended there, by name.
         Events that fired in the same solver step all fire at that state, so
         they are applied one after another at the same instant. Each child
         stack gets the rest as ``due_events`` and applies them at its first
@@ -368,7 +379,12 @@ class Mission:
         if stack.handoff_context is not None:
             due = self._due_at_handoff(pending, stack)
             if due:
-                return due, stack.initial_solution, stack.handoff_context
+                return (
+                    due,
+                    stack.initial_solution,
+                    stack.handoff_context,
+                    stack.handoff_row,
+                )
 
         staging_events = [_StagingEvent(event) for _, _, event in pending]
         flight = self._run_flight(
@@ -386,7 +402,7 @@ class Mission:
             if not self._reached_max_time(flight.t_final):
                 warn_never_fired(pending, flight)
             self._end_if_stopped_early(stack.bodies, flight)
-            return [], None, None
+            return [], None, None, None
         # Only the mission's first Flight can start on the rail. The lower rail
         # button leaves it at the end of tip-off, or with the upper one when
         # the Flight has no tip-off phase.
@@ -412,7 +428,12 @@ class Mission:
             # also add a velocity at the children's offsets.
             ending_state[11:14] = [0.0, 0.0, 0.0]
         # The context of the event that ended the Flight describes this moment
-        return fired, ending_state, fired_pairs[0][1].context
+        return (
+            fired,
+            ending_state,
+            fired_pairs[0][1].context,
+            flight.solution.at_index(-1),
+        )
 
     def _due_at_handoff(self, pending, stack):
         """The ``pending`` events due where a stack starts after a split, in
@@ -480,7 +501,7 @@ class Mission:
                 rail_length=self.rail_length,
                 inclination=self.inclination,
                 heading=self.heading,
-                initial_solution=stack.initial_solution,
+                initial_solution=stack.flight_start(),
                 max_time=self.max_time,
                 max_time_step=self.max_time_step,
                 min_time_step=self.min_time_step,
@@ -677,10 +698,13 @@ class _Stack:
 
     Where the stack starts is set once it is known. ``initial_solution`` is
     the state it starts at. The mission's first stack starts at the
-    mission's own, which may be None or a Flight. ``due_events`` are the
-    events that fired in the same instant as the one that split the stack
-    it came from, and ``handoff_context`` is the context the Flight that
-    ended at that instant built there. The first stack has neither.
+    mission's own, which may be None or a Flight. ``handoff_row`` is the
+    last row, by name, of the Flight that ended at the split the stack came
+    from. It holds the control inputs and the controllables' states the
+    stack's own Flight starts with. ``due_events`` are the events that fired
+    in the same instant as the one that split the stack it came from, and
+    ``handoff_context`` is the context the Flight that ended at that instant
+    built there. The first stack has none of the three.
     """
 
     # How long after a split a parachute deployed before it deploys again. Not
@@ -701,6 +725,7 @@ class _Stack:
             else vehicle._flight_rocket(stages, deployables, unlit=self.unlit)
         )
         self.initial_solution = None
+        self.handoff_row = None
         self.due_events = ()
         self.handoff_context = None
 
@@ -716,6 +741,17 @@ class _Stack:
         """The stages and then the deployables, which name the Flight. The
         stack flies in the coordinate system of the first one."""
         return (*self.stages, *self.deployables)
+
+    def flight_start(self):
+        """What the stack's Flight is given as its ``initial_solution``. After
+        a split it is ``handoff_row`` with the time and state the stack starts
+        at in place of its own, so the Flight starts there with the control
+        inputs and controllables' states the one before it ended with. It
+        starts off the rail, which only the mission's first Flight can be on."""
+        if self.handoff_row is None:
+            return self.initial_solution
+        start = dict(zip(("t", *CANONICAL_STATE_NAMES), self.initial_solution))
+        return {**self.handoff_row, **start, "out_of_rail": True}
 
     def pending_events(self):
         """The events the stack races, in the order ties are applied,

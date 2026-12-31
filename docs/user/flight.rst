@@ -182,6 +182,33 @@ different scenarios from a specific flight condition.
     moving from where it was. Only the control inputs the new flight's rocket
     also has are carried over, each kept within that rocket's limits.
 
+**Starting From a Row by Name**
+
+``initial_solution`` also accepts a dict, which gives the same 14 values by
+name. It can hold the control inputs and the states of the rocket's
+controllables as well, so the flight starts with them.
+
+.. code-block:: python
+
+    # The last row of a previous flight: its time, its states, its control
+    # inputs and the states of its controllables
+    row = flight.solution.at_index(-1)
+    row["air_brakes.deployment_level"] = 0.6  # start with the brakes at 0.6
+
+    continued_flight = Flight(
+        rocket=rocket,
+        environment=env,
+        rail_length=5,
+        initial_solution=row,
+    )
+
+The control inputs and states not in the dict start at their starting values,
+and a name the rocket does not have is left out.
+
+A flight given a list or a dict starts on the rail when its position is closer
+to the launch point than the rail is long. A dict with ``"out_of_rail": True``
+starts off the rail whatever its position.
+
 Simulation Control Parameters
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -433,9 +460,10 @@ instead, as in ``flight.z(10)``.
 The dictionary holds the variables the flight phase at that time calculates,
 so under a parachute it has no moments, angular accelerations or thrust.
 
-``flight.solution.at_index(i)`` gives the states and the control inputs of
-time step ``i``, counted from the start of the flight, or from its end when
-negative: ``flight.solution.at_index(-1)`` is the last one.
+``flight.solution.at_index(i)`` gives the time (as ``"t"``), the states and
+the control inputs of time step ``i``, counted from the start of the flight,
+or from its end when negative: ``flight.solution.at_index(-1)`` is the last
+one.
 
 **The states as a table**
 

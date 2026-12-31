@@ -262,7 +262,7 @@ def test_solid_propulsion_equations_damp_rotation(example_plain_env, calisto_rob
 
     # a coasting state a few seconds after burnout, with a pitch rate added
     t = flight.rocket.motor.burn_out_time + 3.0
-    still = list(flight.solution.at(t).values())[:13]
+    still = list(flight.solution.at(t).values())[1:14]
     pitching = [*still[:10], 2.0, 0.0, 0.0]
     alpha_still = flight.u_dot(t, still)[10]
     alpha_pitching = flight.u_dot(t, pitching)[10]
@@ -642,6 +642,40 @@ def test_initial_solution_still_on_the_rail(example_plain_env, calisto_robust):
     assert flight.out_of_rail_time > flight.t_initial
     # starting partway up the same rail must reach the same apogee
     assert flight.apogee == pytest.approx(reference.apogee, rel=1e-2)
+
+
+def test_a_row_marked_out_of_rail_starts_off_the_rail_inside_its_length(
+    example_plain_env, calisto_robust
+):
+    """A flight given a row by name with ``"out_of_rail": True`` starts off
+    the rail also at a state inside the rail's length. The same state alone
+    starts on the rail, as the test above shows."""
+    reference = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5,
+        inclination=85,
+        heading=0,
+        max_time=1,
+    )
+    # the last state before the rail exit, close to the top of the rail
+    on_rail = [
+        row for row in reference.solution if row[0] < reference.out_of_rail_time
+    ][-1]
+    names = ("t", "x", "y", "z", "vx", "vy", "vz", "e0", "e1", "e2", "e3")
+    names += ("w1", "w2", "w3")
+
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5,
+        initial_solution={**dict(zip(names, on_rail)), "out_of_rail": True},
+        max_time=on_rail[0] + 0.5,
+    )
+
+    assert flight.t_initial == on_rail[0]
+    assert flight.out_of_rail_time == flight.t_initial
+    assert flight.tip_off_end_time == flight.t_initial
 
 
 @patch("matplotlib.pyplot.show")

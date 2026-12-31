@@ -47,6 +47,7 @@ from .helpers.dynamics import (
     TIP_OFF_DYNAMICS,
 )
 from .helpers.flight_phase import _FlightPhases
+from .helpers.state import CANONICAL_STATE_NAMES
 from .solution import Solution, _ResultsDict
 
 logger = logging.getLogger(__name__)
@@ -610,8 +611,8 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         heading : int, float, optional
             Heading angle relative to north given in degrees.
             Default is 90, which points in the x (east) direction.
-        initial_solution : array, Flight, optional
-            Initial solution array to be used. Format is:
+        initial_solution : array, dict, Flight, optional
+            Where the flight starts. As an array, the format is:
 
             .. code-block:: python
 
@@ -623,14 +624,31 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                     w1_init, w2_init, w3_init
                 ]
 
+            As a dict, it gives the same 14 values by name, with the keys
+            ``"t"``, ``"x"``, ``"y"``, ``"z"``, ``"vx"``, ``"vy"``, ``"vz"``,
+            ``"e0"``, ``"e1"``, ``"e2"``, ``"e3"``, ``"w1"``, ``"w2"`` and
+            ``"w3"``. It can also give the control inputs and the
+            controllables' states (an air brake's deployment level, a fin's
+            angle...) the flight starts with, by their names, as in
+            ``{..., "air_brakes.deployment_level": 0.6}``. Those not given
+            start at their starting values, and each control input is kept
+            inside its limits. A name the rocket does not have is left out.
+            ``flight.solution.at_index(i)`` returns row ``i`` of a flight in
+            this form.
+
+            A flight given an array or a dict starts on the rail when its
+            position is closer to the launch point than the rail is long, and
+            off the rail otherwise. A dict with ``"out_of_rail": True`` starts
+            off the rail whatever its position.
+
             If a Flight object is used, the flight goes on from where that one
-            ended: its last state is the initial solution, and the control
-            inputs and the controllables' states (an air brake's deployment
-            level, a fin's angle...) keep the values they had at its end.
-            Controllers, events and sensors start fresh. If None, the initial
-            solution will start with all null values, except for the euler
-            parameters which will be calculated based on given values of
-            inclination and heading.
+            ended. It starts off the rail at that flight's last state, and the
+            control inputs and the controllables' states keep the values they
+            had at its end. Controllers, events and sensors start fresh.
+
+            If None, the initial solution will start with all null values,
+            except for the euler parameters which will be calculated based on
+            given values of inclination and heading.
             Default is None.
         terminate_on_apogee : boolean, optional
             Whether to terminate simulation when rocket reaches apogee.
@@ -986,9 +1004,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     def __init_flight_state(self):
         """Initialize flight state variables."""
-        # The states of the flight this one continues, by name, for the
-        # controllables' states; empty when the flight starts on its own
+        # The states the flight is given to start with, by name, for the
+        # controllables' states; empty when it is given none
         self._previous_states = {}
+        if isinstance(self.initial_solution, Flight):
+            # Go on from that flight: start off the rail at its last row. The
+            # row holds the 13 states also when that flight ended in a phase
+            # integrating fewer.
+            previous = self.initial_solution.solution
+            self.initial_solution = {**previous.at_index(-1), "out_of_rail": True}
+        # Whether the flight was told that it starts off the rail
+        out_of_rail = False
+        if isinstance(self.initial_solution, dict):
+            out_of_rail = bool(self.initial_solution.get("out_of_rail", False))
+            self.initial_solution = self.__start_from_row(self.initial_solution)
         if self.initial_solution is None:
             # Initialize time and state variables
             self.t_initial = 0
@@ -1037,30 +1066,6 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             ]
             # Set initial derivative for rail phase
             self.initial_dynamics = self.udot_rail1
-        elif isinstance(self.initial_solution, Flight):
-            # Initialize time and state variables based on last solution of
-            # previous flight. Its final state is canonicalized in case that
-            # flight ended in a phase integrating fewer than the 13 states.
-            previous_flight = self.initial_solution
-            self.t_initial = previous_flight.solution.raw_row(-1)[0]
-            self.initial_solution = previous_flight.solution.canonical_row(-1)
-            # The controllables go on from where that flight left them: its
-            # last control inputs, for the ones this flight also has and
-            # inside this flight's limits, and its last states, which the
-            # first phase takes by name
-            previous_controls = previous_flight.solution._controls[-1] or {}
-            for name, value in previous_controls.items():
-                if name in self._controls:
-                    self._controls[name] = limited_value(
-                        value, self._control_limits[name], name
-                    )
-            self._previous_states = previous_flight.solution.phases[-1].state_dict(
-                previous_flight.solution.raw_row(-1)[1:]
-            )
-            # Set unused monitors: both rail phases are skipped
-            self.__start_off_the_rail()
-            # Set initial derivative for 6-DOF flight phase
-            self.initial_dynamics = self.u_dot_generalized
         else:
             if len(self.initial_solution) != 14:
                 raise ValueError(
@@ -1069,17 +1074,48 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                     f"{len(self.initial_solution)} were given."
                 )
             self.t_initial = self.initial_solution[0]
-            is_initial_state_out_of_rail = (
+            is_initial_state_out_of_rail = out_of_rail or (
                 self.initial_solution[1] ** 2
                 + self.initial_solution[2] ** 2
                 + (self.initial_solution[3] - self.env.elevation) ** 2
                 >= self.effective_1rl**2
             )
             if is_initial_state_out_of_rail:
+                # Set unused monitors: both rail phases are skipped
                 self.__start_off_the_rail()
+                # Set initial derivative for 6-DOF flight phase
                 self.initial_dynamics = self.u_dot_generalized
             else:
                 self.initial_dynamics = self.udot_rail1
+
+    def __start_from_row(self, row):
+        """Take the start of the flight from ``row``, an initial solution
+        given by name, and return its 14 values ``[t, x, y, z, vx, vy, vz,
+        e0, e1, e2, e3, w1, w2, w3]``.
+
+        The control inputs in the row are taken for the ones this flight has,
+        inside this flight's limits. The whole row is kept for the first
+        phase, which takes the controllables' states from it by name.
+
+        Raises
+        ------
+        ValueError
+            If the row lacks the time or one of the 13 states.
+        """
+        names = ("t", *CANONICAL_STATE_NAMES)
+        missing = [name for name in names if name not in row]
+        if missing:
+            raise ValueError(
+                f"initial_solution, given as a dict, must have the keys "
+                f"{list(names)}, but {missing} are missing."
+            )
+        for name in self._controls:
+            if name in row:
+                self._controls[name] = limited_value(
+                    row[name], self._control_limits[name], name
+                )
+        self._previous_states = row
+        return [row[name] for name in names]
 
     def __start_off_the_rail(self):
         """Record the starting state as the exit of both rail buttons, for a

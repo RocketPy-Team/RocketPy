@@ -1187,11 +1187,12 @@ class Solution:
         Returns
         -------
         dict
-            Name to value: the states (see :meth:`at_index`), the control
-            inputs in force at that row, and the post-process variables the
-            phase that time falls in computes, when the flight can work them
-            out. Phases do not all compute the same variables, so a parachute
-            descent reports fewer names than a powered ascent.
+            Name to value: the time of the row and the states (see
+            :meth:`at_index`), the control inputs in force at that row, and
+            the post-process variables the phase that time falls in computes,
+            when the flight can work them out. Phases do not all compute the
+            same variables, so a parachute descent reports fewer names than a
+            powered ascent.
         """
         index = _nearest_time_index(self.time, t, atol, "solution")
         values = self.at_index(index)
@@ -1214,11 +1215,11 @@ class Solution:
         Returns
         -------
         dict
-            Name to value, for example ``values["vz"]``. Holds the 13
-            canonical states (reconstructed or held at their value when the
-            phase began, where the phase does not integrate them), any state
-            the phase integrates that is not one of them, and the control
-            inputs in force at that row.
+            Name to value, for example ``values["vz"]``. Holds the time of
+            the row as ``"t"``, the 13 canonical states (reconstructed or
+            held at their value when the phase began, where the phase does
+            not integrate them), any state the phase integrates that is not
+            one of them, and the control inputs in force at that row.
 
         Raises
         ------
@@ -1227,7 +1228,8 @@ class Solution:
         """
         position = self._normalize(int(index))
         phase = self._phase_at(position)
-        values = phase.state_dict(self._rows[position][1:])
+        row = self._rows[position]
+        values = {"t": row[0], **phase.state_dict(row[1:])}
         controls = self._controls[position]
         if controls:
             values.update(controls)
