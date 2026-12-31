@@ -8,6 +8,7 @@ from rocketpy import Controller, Event, Flight
 from rocketpy.control import FlightConditions, ForceEffector
 from rocketpy.simulation.helpers.dynamics import _PhaseDynamics
 from rocketpy.simulation.helpers.flight_derivatives import _effector_thrust
+from rocketpy.simulation.helpers.state import CANONICAL_STATE_NAMES
 from tests.fixtures.effectors.effector_fixtures import Gimbal, PassThrough
 
 
@@ -326,3 +327,62 @@ def test_a_continued_flight_keeps_the_controls_and_the_part_states(
             np.interp(t, angle[:, 0], angle[:, 1]), rel=1e-3
         )
     assert second.apogee == pytest.approx(whole.apogee, rel=1e-4)
+
+
+def test_a_flight_given_a_row_by_name_starts_with_its_controls_and_part_states(
+    calisto_robust, example_plain_env
+):
+    """A flight given a row by name starts at its state, with its control
+    inputs and controllables' states. Given the 14 values alone, it starts
+    with their starting values."""
+    calisto_robust.add_effector(_LaggingGimbal(time_constant=0.1))
+    calisto_robust.add_controller(_command_pitch_after(1.0, 0.05))
+    # Cut while the gimbal is still swinging toward its command
+    first = _fly(calisto_robust, example_plain_env, max_time=1.05)
+    # The last row of the first flight, 30 m to the east of where it ended
+    row = first.solution.at_index(-1)
+    row["x"] += 30.0
+    state = [row[name] for name in ("t", *CANONICAL_STATE_NAMES)]
+
+    second = _fly(calisto_robust, example_plain_env, initial_solution=row, max_time=1.5)
+    alone = _fly(
+        calisto_robust, example_plain_env, initial_solution=state, max_time=1.5
+    )
+
+    assert second.solution.canonical_row(0) == pytest.approx(state, rel=1e-12)
+    assert second.solution.controls.gimbal.pitch[0, 1] == 0.05
+    assert 0.0 < row["gimbal_angle"] < 0.05
+    assert second.solution["gimbal_angle"][0][1] == row["gimbal_angle"]
+    assert alone.solution.controls.gimbal.pitch[0, 1] == 0.0
+    assert alone.solution["gimbal_angle"][0][1] == 0.0
+
+
+def test_a_row_by_name_sets_a_control_input_by_hand(calisto_robust, example_plain_env):
+    """A control input written into the row is the one the flight starts with,
+    kept inside its limits. A name the rocket does not have is left out."""
+    calisto_robust.add_effector(Gimbal())  # its pitch is limited to 0.2 rad
+    state = [0.5, 0, 0, 300.0, 0, 0, 80.0, 1, 0, 0, 0, 0, 0, 0]
+    row = dict(zip(("t", *CANONICAL_STATE_NAMES), state))
+
+    inside = _fly(
+        calisto_robust,
+        example_plain_env,
+        initial_solution={**row, "gimbal.pitch": 0.03, "no_such.control": 1.0},
+        max_time=0.6,
+    )
+    outside = _fly(
+        calisto_robust,
+        example_plain_env,
+        initial_solution={**row, "gimbal.pitch": 0.5},
+        max_time=0.6,
+    )
+
+    assert inside.solution.controls.gimbal.pitch[0, 1] == 0.03
+    assert outside.solution.controls.gimbal.pitch[0, 1] == 0.2
+
+
+def test_a_row_by_name_without_a_state_is_refused(calisto_robust, example_plain_env):
+    row = dict.fromkeys(("t", *CANONICAL_STATE_NAMES), 0.0)
+    del row["vz"]
+    with pytest.raises(ValueError, match=r"\['vz'\] are missing"):
+        _fly(calisto_robust, example_plain_env, initial_solution=row)
