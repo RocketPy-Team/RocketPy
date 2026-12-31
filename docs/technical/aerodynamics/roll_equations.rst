@@ -9,6 +9,7 @@ Roll equations for high-powered rockets
 Nomenclature
 ============
 
+- :math:`A_{f}` - Area of one fin
 - :math:`A_{r}` - Reference area
 - :math:`(C_{N\alpha})_{0}` - Normal force coefficient derivative of a 2D airfoil
 - :math:`(C_{N\alpha})_{1}` - Normal force coefficient derivative of one fin
@@ -189,9 +190,13 @@ The roll damping coefficient derivative can then be defined as:
 .. math:: C_{ld\omega} = \frac{2 \ C_{N_{\alpha 0}} \,  }{A_r \, L_r^2} \, \cos(\delta) \, \int_{r_t}^{s + r_t} c(\xi) \, \xi^2 \,d\xi
 
 Finally, :math:`C_{N_{\alpha 0}}` must be corrected for three
-dimensional effects:
+dimensional effects. It is replaced by the normal force coefficient
+derivative of one fin, :math:`(C_{N\alpha})_1`. Since :math:`(C_{N\alpha})_1`
+is referred to the reference area :math:`A_r`, while :math:`C_{N_{\alpha 0}}`
+is referred to the area of the fin itself, it is multiplied by
+:math:`A_r / A_f`:
 
-.. math:: C_{ld\omega} = \frac{2 \ N\ \Bigl(C_{N_{\alpha }}\Bigr)_1 \,  }{A_r \, L_r^2} \, \cos(\delta) \, \int_{r_t}^{s + r_t} c(\xi) \, \xi^2 \,d\xi
+.. math:: C_{ld\omega} = \frac{2 \ N\ \Bigl(C_{N_{\alpha }}\Bigr)_1 \,  }{A_f \, L_r^2} \, \cos(\delta) \, \int_{r_t}^{s + r_t} c(\xi) \, \xi^2 \,d\xi
 
 The values of the definite integral can be calculated for each specific
 fin shape. For trapezoidal fins:

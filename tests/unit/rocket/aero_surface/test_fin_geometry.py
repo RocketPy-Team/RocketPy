@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.rocket.aero_surface.fins import TrapezoidalFin, TrapezoidalFins
 from rocketpy.rocket.aero_surface.fins._geometry import (
     _EllipticalGeometry,
@@ -74,6 +75,57 @@ def test_plural_fins_roll_forcing_scales_with_n():
     clf4 = fins4.roll_parameters[0].get_value_opt(0.3)
     clf8 = fins8.roll_parameters[0].get_value_opt(0.3)
     np.testing.assert_allclose(clf8 / clf4, 8 / 4, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "rocket_radius, root_chord, tip_chord, span",
+    [
+        (0.05, 0.08, 0.08, 0.04),  # fin area smaller than the reference area
+        (0.03, 0.12, 0.09, 0.08),  # fin area larger than the reference area
+    ],
+)
+def test_plural_fins_roll_damping_matches_strip_integral(
+    rocket_radius, root_chord, tip_chord, span
+):
+    """The roll damping moment of a fin set must equal the sum of the lift of
+    its spanwise strips times their arms, with the lift slope taken per unit of
+    fin area (regression: the slope per unit of reference area was used, which
+    scaled the damping by ``Af / reference_area``)."""
+    fins = TrapezoidalFins(
+        n=4,
+        root_chord=root_chord,
+        tip_chord=tip_chord,
+        span=span,
+        rocket_radius=rocket_radius,
+    )
+    speed, mach, rho, roll_rate = 100.0, 0.3, 1.2, 10.0
+    dynamic_pressure = 0.5 * rho * speed**2
+
+    # Lift slope of one fin per unit of its own area
+    clalpha_fin_area = (
+        fins.clalpha_single_fin.get_value_opt(mach) * fins.reference_area / fins.Af
+    )
+    y = (np.arange(2000) + 0.5) * span / 2000
+    chord = root_chord + (tip_chord - root_chord) * y / span
+    arm = rocket_radius + y
+    strip_lift = clalpha_fin_area * dynamic_pressure * (roll_rate * arm / speed) * chord
+    expected = (
+        fins.n
+        * fins.roll_damping_interference_factor
+        * np.sum(strip_lift * arm)
+        * span
+        / 2000
+    )
+
+    roll_moment = fins.compute_forces_and_moments(
+        Vector([0, 0, -speed]),
+        speed,
+        mach,
+        rho,
+        Vector([0, 0, 0]),
+        Vector([0, 0, roll_rate]),
+    )[5]
+    np.testing.assert_allclose(roll_moment, -expected, rtol=1e-5)
 
 
 def test_trapezoidal_geometry_evaluate_geometrical_parameters(
