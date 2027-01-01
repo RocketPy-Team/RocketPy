@@ -32,6 +32,8 @@ class FlightComparator:
     data_sources : dict
         Dictionary storing external data sources in the format
         {'Source Name': {'variable': Function}}.
+    impact_times : dict
+        Impact time of each source that was added with one, in seconds.
 
     Examples
     --------
@@ -84,13 +86,14 @@ class FlightComparator:
 
         self.flight = flight
         self.data_sources = {}  # The format is {'Source Name': {'variable': Function}}
+        self.impact_times = {}
 
     @property
     def _elevation(self):
         """Launch site elevation, or zero for a Flight-like object without env."""
         return getattr(getattr(self.flight, "env", None), "elevation", 0)
 
-    def add_data(self, label, data_dict):  # pylint: disable=too-many-statements
+    def add_data(self, label, data_dict, impact_time=None):  # pylint: disable=too-many-statements
         """
         Add an external dataset to the comparator.
 
@@ -115,6 +118,11 @@ class FlightComparator:
 
             If a dict or a FlightDataImporter has 'z' but not 'altitude', the latter
             is calculated with the elevation of the reference flight.
+        impact_time : float, optional
+            Time at which this source hits the ground, in seconds, used to read
+            its impact velocity. Needed when a log ends in corrupt samples.
+            Default is None, which finds it from the data. See
+            :meth:`FlightComparator.compare_key_events`.
 
         Notes
         -----
@@ -216,6 +224,10 @@ class FlightComparator:
             )
             return
 
+        if not processed_data and label in self.data_sources:
+            warnings.warn(f"No usable data, so '{label}' keeps what it already holds.")
+            return
+
         # z is above sea level, while altitude is above ground level
         if "z" in processed_data and "altitude" not in processed_data:
             processed_data["altitude"] = processed_data["z"] - self._elevation
@@ -224,6 +236,7 @@ class FlightComparator:
             warnings.warn(f"Data source '{label}' already exists. Overwriting.")
 
         self.data_sources[label] = processed_data
+        self.impact_times[label] = impact_time
         print(
             f"Added data source '{label}' with variables: {list(processed_data.keys())}"
         )
@@ -548,12 +561,43 @@ class FlightComparator:
             filename=filename,
         )
 
+    def _read_impact_velocity(self, label, variable):
+        """Absolute value of a source's velocity when it hits the ground."""
+        dataset = self.data_sources[label]
+        func = dataset[variable]
+        impact_time = self.impact_times.get(label)
+
+        if not func.is_array_source():
+            return abs(
+                func(self.flight.t_final if impact_time is None else impact_time)
+            )
+
+        altitude = dataset.get("altitude")
+        if impact_time is None and altitude is not None and altitude.is_array_source():
+            times, heights = altitude.x_array, altitude.y_array
+            apogee = np.argmax(heights)
+            # Only a log that keeps recording has samples after it is back at
+            # the ground. Its filtered speed drops before that, so it is read
+            # slightly above the ground.
+            if heights[apogee] > 0 and np.any(heights[apogee:-1] <= 0):
+                near_ground = heights[apogee:] <= 0.01 * heights[apogee]
+                impact_time = times[apogee + np.argmax(near_ground)]
+
+        if impact_time is None or impact_time >= func.x_final:
+            return abs(func.y_final)
+        return abs(func(impact_time))
+
     def compare_key_events(self):  # pylint: disable=too-many-statements
         """
         Compare critical flight events across all data sources. The apogee
         altitude is above sea level, and its error percentage is relative to the
-        apogee above ground level. The impact velocity is the vertical speed at
-        the last sample of each source.
+        apogee above ground level.
+
+        The impact velocity comes from vz, or else from speed. It is read at the
+        ``impact_time`` given to :meth:`FlightComparator.add_data`, or else at the
+        last sample (at ``flight.t_final`` for a callable). When the altitude
+        shows that a log kept recording on the ground, it is read where the
+        source comes down to 1 % of its apogee above ground level.
 
         Returns
         -------
@@ -673,10 +717,7 @@ class FlightComparator:
         for label, dataset in self.data_sources.items():
             variable = "vz" if "vz" in dataset else "speed"
             if variable in dataset:
-                func = dataset[variable]
-                # A log rarely ends at the same time as the reference flight
-                t_last = func.x_final if func.is_array_source() else self.flight.t_final
-                ext_impact_vel = abs(func(t_last))
+                ext_impact_vel = self._read_impact_velocity(label, variable)
                 error = ext_impact_vel - rocketpy_impact_vel
                 rel_error = (
                     (error / rocketpy_impact_vel) * 100
@@ -738,7 +779,8 @@ class FlightComparator:
                     error = data[source]["error"]
                     error_pct = data[source]["error_percentage"]
                     approx = "*" if data[source].get("approximation", False) else ""
-                    row += f" {value:<15.2f}{approx} {error:<15.2f} {error_pct:<15.2f}"
+                    value = f"{value:.2f}{approx}"
+                    row += f" {value:<15} {error:<15.2f} {error_pct:<15.2f}"
                 else:
                     row += f" {'N/A':<15} {'N/A':<15} {'N/A':<15}"
 
@@ -763,7 +805,7 @@ class FlightComparator:
             f"  - Apogee: {self.flight.apogee:.2f} m at t={self.flight.apogee_time:.2f} s"
         )
         print(f"  - Max velocity: {self.flight.max_speed:.2f} m/s")
-        print(f"  - Impact velocity: {self.flight.impact_velocity:.2f} m/s")
+        print(f"  - Impact velocity: {abs(self.flight.impact_velocity):.2f} m/s")
         print(f"  - Flight duration: {self.flight.t_final:.2f} s")
 
         print(f"\nExternal Data Sources: {list(self.data_sources.keys())}")

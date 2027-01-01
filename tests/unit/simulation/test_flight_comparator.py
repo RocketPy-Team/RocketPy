@@ -644,13 +644,13 @@ def test_compare_key_events_flight_like_object_without_env():
     assert apogee["Log"]["value"] == pytest.approx(100, abs=1)
 
 
-def _impact_velocity_of(data):
+def _impact_velocity_of(data, **kwargs):
     """Compare a source to a flight that lands at 5 m/s after 10 s."""
     flight = SimpleNamespace(
         t_final=10, apogee=100, apogee_time=4, max_speed=50, impact_velocity=-5
     )
     comparator = FlightComparator(flight)
-    comparator.add_data("Log", data)
+    comparator.add_data("Log", data, **kwargs)
     return comparator.compare_key_events()["Impact Velocity (m/s)"]
 
 
@@ -695,6 +695,86 @@ def test_impact_velocity_of_a_source_without_samples():
     impact = _impact_velocity_of({"vz": Function(lambda t: -0.6 * t)})
 
     assert impact["Log"]["value"] == pytest.approx(6)
+
+
+# Comes down at 6 m/s, slows down in the filter near the ground, then lies there
+_LOG_WITH_GROUND_SAMPLES = {
+    "altitude": ([0, 4, 20, 21, 22, 30], [0, 1000, 9, -1, 1, 1]),
+    "vz": ([0, 4, 20, 21, 22, 30], [0, 0, -6, -2.5, 0.8, 0.8]),
+}
+
+
+def test_impact_velocity_of_a_log_that_keeps_recording_on_the_ground():
+    """It used to be the 0.8 m/s of the last sample."""
+    impact = _impact_velocity_of(_LOG_WITH_GROUND_SAMPLES)
+
+    assert impact["Log"]["value"] == pytest.approx(6)
+
+
+def test_impact_velocity_of_a_source_that_ends_at_the_ground():
+    """A simulation stops at the ground, so its last sample is the impact."""
+    impact = _impact_velocity_of(
+        {
+            "altitude": ([0, 4, 20, 21], [0, 1000, 9, 0]),
+            "vz": ([0, 4, 20, 21], [0, 0, -9, -10]),
+        }
+    )
+
+    assert impact["Log"]["value"] == pytest.approx(10)
+
+
+def test_impact_velocity_at_a_given_time():
+    """A log that ends in corrupt samples needs the impact time."""
+    data = {
+        "altitude": ([0, 4, 20, 21], [0, 1000, 50, 1e4]),
+        "vz": ([0, 4, 20, 21], [0, 0, -6, 7e3]),
+    }
+
+    assert _impact_velocity_of(data)["Log"]["value"] == pytest.approx(7e3)
+    impact = _impact_velocity_of(data, impact_time=20)
+    assert impact["Log"]["value"] == pytest.approx(6)
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"impact_time": 150}])
+def test_impact_velocity_of_a_single_sample(kwargs):
+    """It used to raise an IndexError."""
+    impact = _impact_velocity_of({"vz": ([150], [-6])}, **kwargs)
+
+    assert impact["Log"]["value"] == pytest.approx(6)
+
+
+def test_approximation_marker_keeps_the_columns_aligned(capsys):
+    """The marker used to push the rest of the row by one character."""
+    flight = SimpleNamespace(
+        t_final=10, apogee=100, apogee_time=4, max_speed=50, impact_velocity=-5
+    )
+    comparator = FlightComparator(flight)
+    comparator.add_data("Log", {"speed": ([0, 10], [0, 6])})
+
+    comparator.summary()
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "  - Impact velocity: 5.00 m/s" in lines
+    header = next(line for line in lines if line.startswith("Metric"))
+    row = next(line for line in lines if line.startswith("Impact Velocity"))
+    assert row[header.index("Log ") :].startswith("6.00*")
+    assert row[header.index("Log Error") :].startswith("1.00")
+
+
+@pytest.mark.parametrize(
+    "unusable", [{"vz": ([0, 1], [np.nan, np.nan])}, {"vz": [1, 2, 3]}]
+)
+@pytest.mark.filterwarnings("ignore:Skipping")
+def test_unusable_data_does_not_erase_the_stored_data(flight_calisto, unusable):
+    """It used to store an empty source under the same label."""
+    comparator = FlightComparator(flight_calisto)
+    comparator.add_data("Log", {"z": ([0, 1], [0, 10])}, impact_time=1)
+
+    with pytest.warns(UserWarning, match="keeps what it already holds"):
+        comparator.add_data("Log", unusable)
+
+    assert "z" in comparator.data_sources["Log"]
+    assert comparator.impact_times["Log"] == 1
 
 
 def test_an_unsupported_object_does_not_erase_the_stored_data(flight_calisto):
