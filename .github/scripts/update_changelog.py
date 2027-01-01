@@ -222,6 +222,8 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
     if len(added) != 1:
         return f"added or changed {len(added)} entries, expected exactly 1"
     section, entry = added[0]
+    if not section or not entry.startswith("- "):
+        return f"recorded the new PR outside of a subsection bullet: {entry!r}"
     without_link = (section, entry.replace(f" {pr_link(number)}", ""))
     missing = list((old_entries - new_entries).elements())
     if missing and missing != [without_link]:

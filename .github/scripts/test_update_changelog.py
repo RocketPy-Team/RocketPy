@@ -175,6 +175,33 @@ def test_validator_accepts_link_appended_to_existing_entry():
     assert uc.validate_llm_block(old, new, 500) is None
 
 
+def test_validator_rejects_link_appended_outside_a_bullet():
+    old = block_with_two_entries().replace(
+        "### Fixed\n\n", "<!-- Newest first -->\n\n### Fixed\n\n<!-- Bugs -->\n"
+    )
+    for line in (
+        "## [Unreleased] - yyyy-mm-dd",
+        "<!-- Newest first -->",
+        "<!-- Bugs -->",
+    ):
+        new = old.replace(line, f"{line} {link(500)}")
+        assert new != old
+        assert uc.validate_llm_block(old, new, 500) is not None, line
+
+
+def test_validator_rejects_new_entry_outside_a_bullet():
+    _, old, _ = uc.split_changelog(SAMPLE)
+    entry = f"- BUG: x {link(500)}\n"
+    for header, line in (
+        ("### Added\n", entry + "\n### Added\n"),
+        ("### Fixed\n", f"### Fixed {link(500)}\n"),
+        ("### Fixed\n", f"### Fixed\n\n<!-- {link(500)} -->\n"),
+    ):
+        new = old.replace(header, line)
+        assert new != old
+        assert uc.validate_llm_block(old, new, 500) is not None, line
+
+
 def test_validator_accepts_reordered_entries():
     old = block_with_two_entries()
     new = old.replace(FIRST_ENTRY + SECOND_ENTRY, SECOND_ENTRY + FIRST_ENTRY)
