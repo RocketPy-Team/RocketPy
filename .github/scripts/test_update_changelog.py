@@ -252,6 +252,29 @@ def test_validator_rejects_new_entry_that_leaves_its_bullet():
         assert uc.validate_llm_block(old, new, 500) is not None, line
 
 
+def test_validator_rejects_new_entry_that_starts_a_comment_or_header():
+    old = block_with_two_entries()
+    for start in ("<!-- ", "<!-- x --> ", "# ", "### "):
+        new = add_fixed_entry(old).replace("- BUG: x", f"- {start}BUG: x")
+        assert new != add_fixed_entry(old)
+        assert uc.validate_llm_block(old, new, 500) is not None, start
+
+
+def test_validator_rejects_bullets_inside_a_comment():
+    entry = f"- BUG: x {link(500)}\n"
+    old = block_with_two_entries().replace(
+        FIRST_ENTRY, f"<!-- a\n\nb -->\n{FIRST_ENTRY}"
+    )
+    good = old.replace(FIRST_ENTRY, entry + FIRST_ENTRY)
+    assert uc.validate_llm_block(old, good, 500) is None
+    hidden_new = old.replace("<!-- a\n", f"<!-- a\n{entry}")
+    assert uc.validate_llm_block(old, hidden_new, 500) is not None
+    hidden_old = good.replace(FIRST_ENTRY, "").replace(
+        "<!-- a\n", f"<!-- a\n{FIRST_ENTRY}"
+    )
+    assert uc.validate_llm_block(old, hidden_old, 500) is not None
+
+
 def test_validator_accepts_new_entry_with_second_line():
     old = block_with_two_entries()
     for entry in (f"- BUG: x {link(500)}\n  Details.\n", f"- BUG: x\n  {link(500)}\n"):

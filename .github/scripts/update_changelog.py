@@ -105,14 +105,18 @@ def already_present(block: str, number: str | int) -> bool:
 def parse_entries(block: str) -> list[tuple[str, str]]:
     """List the ``(subsection, entry)`` pairs of a block.
 
-    An entry keeps the indented lines below it. Any other line, such as a comment
-    or an unknown header, counts as an entry too, so that it can't change unnoticed.
+    An entry keeps the indented lines below it, and a comment all of its lines. Any
+    other line, such as an unknown header, counts as an entry too, so that it can't
+    change unnoticed.
     """
     entries = []
     section = ""
     for line in block.splitlines():
         line = line.rstrip()
-        if line.startswith("### "):
+        last = entries[-1][1] if entries else ""
+        if last.rfind("<!--") > last.rfind("-->"):  # inside an open comment
+            entries[-1] = (entries[-1][0], f"{last}\n{line}")
+        elif line.startswith("### "):
             section = line
             if line not in SUBSECTION_ORDER:
                 entries.append(("", line))
@@ -235,9 +239,12 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
     if missing and missing != [without_link]:
         return f"changed, dropped or moved existing entries: {missing}"
     # Markdown ends the bullet at a line indented by less than two spaces.
-    if not missing and any(
-        not line.startswith(("  ", "\t")) or line.lstrip().startswith(("#", "<!--"))
-        for line in entry.split("\n")[1:]
+    if not missing and (
+        "<!--" in entry
+        or any(
+            not line.startswith(("  ", "\t")) or line.lstrip().startswith("#")
+            for line in f"  {entry[2:]}".split("\n")
+        )
     ):
         return f"added a header, a comment or a badly indented line: {entry!r}"
 
