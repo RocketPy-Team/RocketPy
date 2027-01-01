@@ -258,6 +258,8 @@ def test_point_mass_rocket_3dof_uses_7d_drag_inputs(
     az_expected = (
         r3_expected - rocket.total_mass.get_value_opt(t) * gravity
     ) / rocket.total_mass.get_value_opt(t)
+    # Vertical part of the Coriolis acceleration
+    az_expected += 2 * vx * flight.env.earth_rotation_vector[1]
 
     assert u_dot[5] == pytest.approx(az_expected)
 

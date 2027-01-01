@@ -2573,8 +2573,9 @@ class Flight:
 
         total_force = Vector([0, 0, net_thrust]) + weight_body + Vector([R1, R2, R3])
 
-        # Dynamics
-        v_dot = K @ (total_force / total_mass)
+        # Velocity vector derivative + Coriolis acceleration
+        w_earth = Vector(self.env.earth_rotation_vector)
+        v_dot = K @ (total_force / total_mass) - 2 * (w_earth ^ v)
         r_dot = [vx, vy, vz]
         # Weathercocking: evolve body axis direction toward relative wind
         # The body z-axis (attitude vector) should align with -freestream_velocity
