@@ -230,6 +230,57 @@ def test_validator_rejects_entry_moved_out_of_unknown_subsection():
     assert uc.validate_llm_block(old, add_fixed_entry(old), 500) is None
 
 
+def test_validator_rejects_reordered_comment_lines():
+    comment, swapped = (
+        "<!-- Add changes\nNewest first -->\n",
+        "Newest first -->\n<!-- Add changes\n",
+    )
+    for header in ("## [Unreleased] - yyyy-mm-dd\n\n", "### Fixed\n\n"):
+        old = block_with_two_entries().replace(header, f"{header}{comment}\n")
+        good = old.replace(SECOND_ENTRY, f"- BUG: x {link(500)}\n{SECOND_ENTRY}")
+        assert uc.validate_llm_block(old, good, 500) is None
+        new = good.replace(comment, swapped)
+        assert new != good
+        assert uc.validate_llm_block(old, new, 500) is not None, header
+
+
+def test_validator_rejects_new_entry_that_leaves_its_bullet():
+    old = block_with_two_entries()
+    for line in (" ## [v9.9.9] - 2030-01-01", " <!--", " ```", "  # Title", "  <!-- x"):
+        new = add_fixed_entry(old).replace(f"{link(500)}\n", f"{link(500)}\n{line}\n")
+        assert new != add_fixed_entry(old)
+        assert uc.validate_llm_block(old, new, 500) is not None, line
+
+
+def test_validator_accepts_new_entry_with_second_line():
+    old = block_with_two_entries()
+    for entry in (f"- BUG: x {link(500)}\n  Details.\n", f"- BUG: x\n  {link(500)}\n"):
+        new = old.replace(FIRST_ENTRY, entry + FIRST_ENTRY)
+        assert uc.validate_llm_block(old, new, 500) is None, entry
+
+
+def test_validator_rejects_new_entry_under_breaking_changes():
+    old = block_with_breaking_change()
+    for before, after in (
+        ("- Results change.", f"- BUG: x {link(500)}\n- Results change."),
+        (
+            f"- Results change. {link(200)}",
+            f"- Results change. {link(200)} {link(500)}",
+        ),
+    ):
+        new = old.replace(before, after)
+        assert new != old
+        assert uc.validate_llm_block(old, new, 500) is not None, after
+
+
+def test_validator_rejects_subsections_out_of_order():
+    old = block_with_breaking_change()
+    new = add_fixed_entry(old).replace(BREAKING_SECTION, "") + BREAKING_SECTION
+    assert uc.validate_llm_block(old, new, 500) is not None
+    new = new.replace("### Breaking changes\n", "### Breaking changes \n")
+    assert uc.validate_llm_block(old, new, 500) is not None
+
+
 def test_validator_accepts_reordered_entries():
     old = block_with_two_entries()
     new = old.replace(FIRST_ENTRY + SECOND_ENTRY, SECOND_ENTRY + FIRST_ENTRY)

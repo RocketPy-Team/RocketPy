@@ -102,8 +102,8 @@ def already_present(block: str, number: str | int) -> bool:
     return re.search(pattern, block) is not None
 
 
-def parse_entries(block: str) -> Counter[tuple[str, str]]:
-    """Count the ``(subsection, entry)`` pairs of a block, whatever their order.
+def parse_entries(block: str) -> list[tuple[str, str]]:
+    """List the ``(subsection, entry)`` pairs of a block.
 
     An entry keeps the indented lines below it. Any other line, such as a comment
     or an unknown header, counts as an entry too, so that it can't change unnoticed.
@@ -120,7 +120,7 @@ def parse_entries(block: str) -> Counter[tuple[str, str]]:
             entries[-1] = (section, f"{entries[-1][1]}\n{line}")
         elif line:
             entries.append((section, line))
-    return Counter(entries)
+    return entries
 
 
 def detect_prefix(title: str) -> str | None:
@@ -220,18 +220,35 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
 
     # Only one entry may differ: a new one, or an existing one that gained the link.
     old_entries, new_entries = parse_entries(old_block), parse_entries(new_block)
-    added = list((new_entries - old_entries).elements())
+    added = list((Counter(new_entries) - Counter(old_entries)).elements())
     if len(added) != 1:
         return f"added or changed {len(added)} entries, expected exactly 1"
     section, entry = added[0]
     if section not in SUBSECTION_ORDER or not entry.startswith("- "):
         return f"recorded the new PR outside of a subsection bullet: {entry!r}"
+    if section == "### Breaking changes":
+        return "recorded the new PR under the hand-written breaking changes"
     link = f" {pr_link(number)}"
     lines = [line.removesuffix(link) for line in entry.split("\n")]
     without_link = (section, "\n".join(lines))
-    missing = list((old_entries - new_entries).elements())
+    missing = list((Counter(old_entries) - Counter(new_entries)).elements())
     if missing and missing != [without_link]:
         return f"changed, dropped or moved existing entries: {missing}"
+    # Markdown ends the bullet at a line indented by less than two spaces.
+    if not missing and any(
+        not line.startswith(("  ", "\t")) or line.lstrip().startswith(("#", "<!--"))
+        for line in entry.split("\n")[1:]
+    ):
+        return f"added a header, a comment or a badly indented line: {entry!r}"
+
+    # Bullets may be reordered within a subsection, but nothing else may.
+    old_others = [pair for pair in old_entries if not pair[1].startswith("- ")]
+    if old_others != [pair for pair in new_entries if not pair[1].startswith("- ")]:
+        return "reordered lines other than bullets"
+    lines = [line.rstrip() for line in new_block.splitlines()]
+    headers = [line for line in lines if line in SUBSECTION_ORDER]
+    if headers != [header for header in SUBSECTION_ORDER if header in headers]:
+        return f"repeated or reordered the subsections: {headers}"
     return None
 
 
