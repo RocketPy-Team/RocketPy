@@ -1415,6 +1415,25 @@ def test_a_solver_failing_on_the_first_step_of_the_flight_raises(
         Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
 
 
+def test_the_lsoda_reason_replaces_its_generic_step_message(
+    calisto_robust, example_spaceport_env, monkeypatch
+):
+    """SciPy returns one message for every LSODA failure, and keeps the reason
+    on the integrator."""
+
+    class AlwaysFails(LSODA):
+        """LSODA that fails as SciPy does on repeated convergence failures."""
+
+        def _step_impl(self):
+            self._lsoda_solver._integrator.istate = -5
+            return False, "Unexpected istate in LSODA."
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", AlwaysFails)
+
+    with pytest.raises(RuntimeError, match="Repeated convergence failures"):
+        Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
+
+
 def test_a_solver_failing_on_the_second_step_of_the_flight_ends_it_there(
     calisto_robust, example_spaceport_env, monkeypatch
 ):

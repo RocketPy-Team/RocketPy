@@ -845,6 +845,11 @@ class Flight:
             If no step of the flight succeeded, as there is no flight to
             return then.
         """
+        if self.__is_lsoda:
+            # SciPy's step message is the same for every LSODA failure
+            integrator = phase.solver._lsoda_solver._integrator
+            if (integrator.istate or 0) < 0:
+                message = integrator.messages.get(integrator.istate, message)
         hint = (
             f" min_time_step={self.min_time_step} s is a likely cause: the solver "
             "gives up when it needs a smaller step."
