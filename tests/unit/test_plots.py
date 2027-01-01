@@ -14,6 +14,7 @@ from rocketpy.plots.plot_helpers import (
     show_or_save_fig,
     show_or_save_plot,
 )
+from rocketpy.tools import local_to_geodetic
 
 
 @patch("matplotlib.pyplot.show")
@@ -500,7 +501,19 @@ def test_ground_bounds_from_spec(flight_calisto):
         },
         fallback,
     )
-    assert len(latlon) == 4 and all(np.isfinite(latlon))
+    # The edges are where Flight.latitude and Flight.longitude would put them
+    env = flight_calisto.env
+    geometry = (env.ellipsoid.semi_major_axis, env.ellipsoid.flattening, env.elevation)
+    west, east, south, north = latlon
+    _, east_lon = local_to_geodetic(latitude, longitude, east, 0, *geometry)
+    _, west_lon = local_to_geodetic(latitude, longitude, west, 0, *geometry)
+    north_lat, _ = local_to_geodetic(latitude, longitude, 0, north, *geometry)
+    south_lat, _ = local_to_geodetic(latitude, longitude, 0, south, *geometry)
+    assert (west_lon, east_lon, south_lat, north_lat) == pytest.approx(
+        (longitude - 0.01, longitude + 0.01, latitude - 0.01, latitude + 0.01),
+        rel=0,
+        abs=1e-6,
+    )
 
     with pytest.raises(ValueError):
         plots._ground_bounds_from_spec({"bounds": (1.0, 2.0, 3.0)}, fallback)

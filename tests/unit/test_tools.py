@@ -2,10 +2,12 @@ import math
 
 import numpy as np
 import pytest
+from matplotlib.patches import Ellipse
 
-from rocketpy import Environment
+from rocketpy import Environment, StochasticEnvironment
 from rocketpy.tools import (
     _seed_sequence_to_int,
+    _site_geometry,
     calculate_confidence_ellipse,
     calculate_cubic_hermite_coefficients,
     convert_local_extent_to_wgs84,
@@ -13,6 +15,8 @@ from rocketpy.tools import (
     euler313_to_quaternions,
     find_roots_cubic_function,
     generate_monte_carlo_ellipses,
+    generate_monte_carlo_ellipses_coordinates,
+    geodetic_to_local,
     geopotential_height_to_geometric_height,
     geopotential_to_height_agl,
     geopotential_to_height_asl,
@@ -416,3 +420,71 @@ def test_local_to_geodetic_goes_over_the_pole():
 
     assert latitude == pytest.approx(89.9, abs=1e-3)
     assert longitude == pytest.approx(190)
+
+
+@pytest.mark.parametrize(
+    "lat0, lon0", [(0, 0), (33, -106.97), (33, 253.03), (45, 179.99), (89.5, 10)]
+)
+def test_geodetic_to_local_inverts_local_to_geodetic(lat0, lon0):
+    x = np.array([10_000.0, -10_000.0, 7_000.0, -7_000.0, 0.0])
+    y = np.array([10_000.0, 7_000.0, -10_000.0, -7_000.0, 0.0])
+
+    latitude, longitude = local_to_geodetic(lat0, lon0, x, y, height=1400)
+    # The longitude convention of the point does not matter
+    recovered = geodetic_to_local(
+        lat0, lon0, latitude, (longitude + 180) % 360 - 180, height=1400
+    )
+
+    assert recovered[0] == pytest.approx(x, abs=1e-6)
+    assert recovered[1] == pytest.approx(y, abs=1e-6)
+
+
+def test_monte_carlo_ellipse_points_match_the_flight_position():
+    ellipse = Ellipse((0, 0), width=20_000, height=20_000)
+
+    points = generate_monte_carlo_ellipses_coordinates(
+        [ellipse], 33, -106.97, resolution=4, height=1400
+    )[0]
+
+    expected = [
+        local_to_geodetic(33, -106.97, x, y, height=1400)
+        for x, y in [(10_000, 0), (0, 10_000), (-10_000, 0), (0, -10_000)]
+    ]
+    assert np.array(points) == pytest.approx(np.array(expected), rel=0, abs=1e-9)
+
+
+@pytest.mark.parametrize("lon0", [-106.97, 179.99])
+def test_map_extent_conversions_follow_the_ellipsoid(lon0):
+    extent = [-8000.0, 9000.0, -7000.0, 10_000.0]
+
+    west, south, east, north = convert_local_extent_to_wgs84(
+        extent, 33, lon0, height=1400
+    )
+    min_x, min_y = _wgs84_to_mercator(south, west)
+    max_x, max_y = _wgs84_to_mercator(north, east)
+    recovered = convert_mercator_extent_to_local(
+        [min_x, max_x, min_y, max_y],
+        33,
+        lon0,
+        earth_radius=WEB_MERCATOR_EARTH_RADIUS,
+        height=1400,
+    )
+
+    # The corners reach slightly past the sides of the local box
+    assert north == pytest.approx(
+        local_to_geodetic(33, lon0, -8000, 10_000, height=1400)[0], rel=0, abs=2e-4
+    )
+    assert recovered == pytest.approx(extent, abs=15)
+
+
+def test_site_geometry_reads_the_environment_and_falls_back_to_wgs84():
+    environment = Environment(latitude=33, longitude=-106.97, elevation=1400)
+    expected = {
+        "height": 1400,
+        "semi_major_axis": environment.ellipsoid.semi_major_axis,
+        "flattening": environment.ellipsoid.flattening,
+    }
+
+    assert _site_geometry(environment) == expected
+    assert _site_geometry(StochasticEnvironment(environment, elevation=50)) == expected
+    assert _site_geometry(None) == {"height": 0}

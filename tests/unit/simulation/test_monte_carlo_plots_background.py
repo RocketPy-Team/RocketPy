@@ -11,7 +11,7 @@ from PIL import UnidentifiedImageError
 
 from rocketpy.plots.monte_carlo_plots import _MonteCarloPlots
 from rocketpy.simulation import MonteCarlo
-from rocketpy.tools import import_optional_dependency
+from rocketpy.tools import convert_local_extent_to_wgs84, import_optional_dependency
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -418,3 +418,27 @@ def test_ellipses_background_handles_bounds2img_failures(
             )
 
         assert "Esri.WorldImagery" in error_message
+
+
+@patch("matplotlib.pyplot.show")
+def test_background_bounds_use_the_launch_site_ellipsoid(mock_show):
+    """The tiles are requested for the box the flight's latitude and longitude
+    would give, with longitudes in the range Web Mercator tiles use.
+    """
+    environment = SimpleEnvironment(latitude=33, longitude=253.03)
+    environment.elevation = 1400
+    mock_monte_carlo = MockMonteCarlo(environment=environment)
+    contextily = import_optional_dependency("contextily")
+
+    with patch.object(
+        contextily, "bounds2img", wraps=contextily.bounds2img
+    ) as bounds2img:
+        mock_monte_carlo.plots.ellipses(background="satellite")
+
+    assert bounds2img.call_args.args == pytest.approx(
+        convert_local_extent_to_wgs84(
+            [-3000, 3000, -3000, 3000], 33, 253.03 - 360, height=1400
+        ),
+        rel=0,
+        abs=1e-9,
+    )

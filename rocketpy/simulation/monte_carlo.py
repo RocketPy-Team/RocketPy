@@ -35,6 +35,7 @@ from rocketpy.plots.monte_carlo_plots import _MonteCarloPlots
 from rocketpy.prints.monte_carlo_prints import _MonteCarloPrints
 from rocketpy.tools import (
     _seed_sequence_to_int,
+    _site_geometry,
     generate_monte_carlo_ellipses,
     generate_monte_carlo_ellipses_coordinates,
     import_optional_dependency,
@@ -1980,9 +1981,10 @@ class MonteCarlo:  # pylint: disable=too-many-public-methods
             )
             for i, ellipse in enumerate(ellipses, start=1)
         ]
+        geometry = _site_geometry(getattr(self, "environment", None))
         for name, ellipse_color, ellipse in ellipses_to_export:
             coordinates = generate_monte_carlo_ellipses_coordinates(
-                [ellipse], origin_lat, origin_lon, resolution=resolution
+                [ellipse], origin_lat, origin_lon, resolution=resolution, **geometry
             )[0]
             points = [(lon, lat) for lat, lon in coordinates]
             points += points[:1]  # a KML ring ends on its first point
