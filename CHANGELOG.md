@@ -67,6 +67,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: reject changelog rewrites that change existing entries [#1403](https://github.com/RocketPy-Team/RocketPy/pull/1403)
 - BUG: Validate airfoil angle units in fin and stochastic models [#1339](https://github.com/RocketPy-Team/RocketPy/pull/1339)
 - BUG: Extrapolate atmospheric profiles below lowest weather level [#1368](https://github.com/RocketPy-Team/RocketPy/pull/1368)
 - BUG: Keep the contents of a `LevelBasedTank` at their initial and final states outside `flux_time` instead of dropping them to zero, and make `net_mass_flow_rate` zero there in `LevelBasedTank`, `MassBasedTank` and `UllageBasedTank` [#1366](https://github.com/RocketPy-Team/RocketPy/pull/1366)
