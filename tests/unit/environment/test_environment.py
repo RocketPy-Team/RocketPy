@@ -2286,3 +2286,39 @@ def test_create_ensemble_from_reanalysis_environment_functions():
             assert float(ensemble.wind_velocity_y(height)) == pytest.approx(
                 float(src.wind_velocity_y(base_height)), abs=1e-6
             )
+
+
+def test_custom_atmosphere_with_repeated_pressure_levels():
+    """A pressure profile that repeats a pressure at consecutive heights still
+    gives a barometric height, using the lowest of those heights, and it is
+    kept when the Environment is saved and loaded."""
+    # Arrange
+    env = Environment()
+    pressure = [[0, 100000], [500, 100000], [1000, 90000], [2000, 80000]]
+
+    # Act
+    env.set_atmospheric_model(
+        type="custom_atmosphere", pressure=pressure, wind_u=0, wind_v=0
+    )
+    loaded = Environment.from_dict(env.to_dict())
+
+    # Assert
+    for e in (env, loaded):
+        assert e.pressure(500) == pytest.approx(100000)
+        assert e.barometric_height(100000) == pytest.approx(0)
+        assert e.barometric_height(95000) == pytest.approx(500)
+        assert e.barometric_height(85000) == pytest.approx(1500)
+
+
+def test_custom_atmosphere_with_constant_pressure_raises():
+    """A pressure profile with the same pressure at every height has no
+    barometric height, which is reported with a clear error."""
+    # Arrange
+    env = Environment()
+    pressure = [[0, 100000], [1000, 100000], [2000, 100000]]
+
+    # Act & Assert
+    with pytest.raises(ValueError, match="same pressure at every height"):
+        env.set_atmospheric_model(
+            type="custom_atmosphere", pressure=pressure, wind_u=0, wind_v=0
+        )

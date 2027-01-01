@@ -765,7 +765,10 @@ class Environment:
 
     def __reset_barometric_height_function(self):
         # NOTE: this assumes self.pressure and max_expected_height are already set.
-        self.barometric_height = self.pressure.inverse_function()
+        pressure = self.pressure
+        if pressure.is_array_source():
+            pressure = self.__drop_repeated_pressure_levels(pressure)
+        self.barometric_height = pressure.inverse_function()
         if not self.barometric_height.is_array_source():
             # discretize to speed up flight simulation
             self.barometric_height.set_discrete(
@@ -777,6 +780,47 @@ class Environment:
             )
         self.barometric_height.set_inputs("Pressure (Pa)")
         self.barometric_height.set_outputs("Height Above Sea Level (m)")
+
+    @staticmethod
+    def __drop_repeated_pressure_levels(pressure):
+        """Returns the pressure profile with only the lowest level of each run
+        of equal pressures, so that it can be inverted. Soundings often repeat
+        a pressure at consecutive heights, and the height at such a pressure is
+        ambiguous.
+
+        Parameters
+        ----------
+        pressure : Function
+            Pressure profile given by a list of points, with the height as
+            input.
+
+        Returns
+        -------
+        Function
+            The pressure profile itself if no pressure is repeated, otherwise
+            a new Function without the repeated levels.
+
+        Raises
+        ------
+        ValueError
+            If the pressure is the same at every height.
+        """
+        source = pressure.source
+        keep = np.concatenate(([True], np.diff(source[:, 1]) != 0))
+        if keep.all():
+            return pressure
+        if np.count_nonzero(keep) < 2:
+            raise ValueError(
+                "The pressure profile has the same pressure at every height, "
+                "so the height cannot be computed from the pressure."
+            )
+        return Function(
+            source[keep],
+            inputs=pressure.__inputs__,
+            outputs=pressure.__outputs__,
+            interpolation=pressure.__interpolation__,
+            extrapolation=pressure.__extrapolation__,
+        )
 
     def __reset_wind_speed_function(self):
         # NOTE: assume wind_velocity_x and wind_velocity_y as Function objects
