@@ -32,7 +32,7 @@ def test_mission_info_prints_the_summary_and_all_info_adds_every_plot(
     example_plain_env, capsys
 ):
     # info() and all_info() follow Flight's: info() prints, all_info() also
-    # draws each of the mission's four plots.
+    # draws each of the mission's nine plots.
     vehicle = MultiStageRocket(
         stages=[
             Stage(
@@ -55,5 +55,5 @@ def test_mission_info_prints_the_summary_and_all_info_adds_every_plot(
     plt.close("all")
     mission.all_info()
     assert capsys.readouterr().out.startswith(summary)
-    assert len(plt.get_fignums()) == 4
+    assert len(plt.get_fignums()) == 9
     plt.close("all")

@@ -9,47 +9,37 @@ Notes
   notice.
 """
 
-from collections import Counter
-
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.markers import MarkerStyle
 
-from rocketpy.motors.empty_motor import EmptyMotor
-from rocketpy.plots.compare.compare_flights import CompareFlights
 from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.plots.plot_helpers import show_or_save_plot
 
-# Colors and markers for the events in timeline() and trajectory_events(),
-# keyed by the event name's prefix before ":" (or the whole name, for liftoff
-# and rail_departure, which name no body). The events Flight's own plots mark
-# too take Flight's color and marker.
+# How timeline() and trajectory_events() mark each kind of event, the part of
+# its name before the first ":", as (legend label, marker, color). The events
+# that the plots of a single Flight mark too have the label, the marker and the
+# color they have there. The others are dots in colors of Flight's palette. A
+# rail departure is not marked, as in Flight's plots, where it would sit on
+# the launch.
 _FLIGHT_EVENT_COLORS = _FlightPlots._RESERVED_COLORS
-_EVENT_COLORS = {
-    "liftoff": "black",
-    "rail_departure": _FLIGHT_EVENT_COLORS["Out Of Rail"],
-    "ignition": "green",
-    "burnout": _FLIGHT_EVENT_COLORS["Burnout"],
-    "separation": "royalblue",
-    "ejection": "magenta",
-    "apogee": _FLIGHT_EVENT_COLORS["Apogee"],
-    "impact": _FLIGHT_EVENT_COLORS["Impact"],
-    "end": "dimgray",
+_EVENT_STYLES = {
+    "liftoff": ("Launch", "o", "#ffd400"),
+    "ignition": ("Ignition", "o", "#984ea3"),
+    "burnout": ("Burnout", "o", _FLIGHT_EVENT_COLORS["Burnout"]),
+    "separation": ("Separation", "o", "#377eb8"),
+    "ejection": ("Ejection", "o", "#f781bf"),
+    "apogee": ("Apogee", "o", _FLIGHT_EVENT_COLORS["Apogee"]),
+    "parachute": ("Parachute Deployment", "s", _FlightPlots._COLOR_CYCLE[0]),
+    "impact": ("Landing", "x", _FLIGHT_EVENT_COLORS["Impact"]),
+    "end": ("End", "o", "#a65628"),
 }
-_EVENT_MARKERS = {
-    "liftoff": "^",
-    "rail_departure": "o",
-    "ignition": ">",
-    "burnout": "o",
-    "separation": "D",
-    "ejection": "v",
-    "apogee": "o",
-    "impact": "x",
-    "end": "s",
-}
+# Marker sizes by marker, as in Flight's 3D trajectory and its altitude plot
+_MARKER_SIZES_3D = {"o": 20, "s": 45, "x": 70}
+_MARKER_SIZES_2D = {"o": 20, "s": 50, "x": 30}
 
-# Elevation and azimuth, in degrees, of both 3D trajectory plots.
-_TRAJECTORY_VIEW = (30, -60)
+# Elevation and azimuth, in degrees, of both 3D trajectory plots, which are
+# those of Flight's 3D trajectory.
+_TRAJECTORY_VIEW = (15, 45)
 
 
 class _MissionPlots:
@@ -75,7 +65,7 @@ class _MissionPlots:
         """
         self.mission = mission
 
-    def trajectories_3d(self, figsize=(10, 8), legend=True, filename=None):
+    def trajectories_3d(self, figsize=(12, 9), legend=True, filename=None):
         """Plain 3D trajectory plot for every flight in the mission, with no
         event markers - the mission-level equivalent of a single Flight's
         ``flight.plots.trajectory_3d()``. It is :meth:`trajectory_events`
@@ -85,9 +75,10 @@ class _MissionPlots:
         Parameters
         ----------
         figsize : tuple, optional
-            Figure size, (width, height) in inches. Default (10, 8).
+            Figure size, (width, height) in inches. Default (12, 9).
         legend : bool | None, optional
-            Whether to show the legend, which names every flight. Default
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default
             True; None also shows it.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
@@ -97,137 +88,370 @@ class _MissionPlots:
             f"{self.mission.name}: Trajectories", figsize=figsize
         )
         if legend or legend is None:
-            ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
+            self._add_trajectory_legend(ax)
         show_or_save_plot(filename)
 
     def _draw_trajectories(self, title, figsize):
-        """A 3D figure with one line per flight, labelled so that every
-        flight in the legend is told apart, looking from the angle both
-        trajectory plots share, with heights above ground level. Returns
+        """A 3D figure drawn as the 3D trajectory of a single Flight is: one
+        line per flight, with its dashed shadows on the ground and on the two
+        back walls, the same view and heights above ground level. The flights
+        have the colors and the legend names of ``_flight_styles``. Returns
         the figure and its axes."""
         fig = plt.figure(figsize=figsize)
         # Room on the right for the legend, which sits outside the axes
-        fig.subplots_adjust(left=0.0, right=0.75, bottom=0.05, top=0.93)
+        fig.subplots_adjust(left=0.0, right=0.74, bottom=0.0, top=0.95)
         ax = fig.add_subplot(111, projection="3d")
-        points = []
-        for flight, label in zip(self.mission.flights, self._flight_labels()):
+        elevation = self.mission.environment.elevation
+        curves = []
+        for flight in self.mission.flights:
             xyz = np.array([state[1:4] for state in flight.solution], dtype=float)
-            xyz[:, 2] -= self.mission.environment.elevation
-            points.append(xyz)
-            ax.plot(xyz[:, 0], xyz[:, 1], xyz[:, 2], label=label, linewidth=1.5)
-        # Fixed limits, so markers drawn later do not rescale the axes and
-        # both trajectory plots of a mission frame it alike
-        points = np.vstack(points)
-        for set_limits, low, high in zip(
-            (ax.set_xlim, ax.set_ylim, ax.set_zlim),
-            np.nanmin(points, axis=0),
-            np.nanmax(points, axis=0),
-        ):
-            pad = 0.03 * (high - low) or 1.0
-            set_limits(low - pad, high + pad)
+            xyz[:, 2] -= elevation
+            curves.append(xyz)
+        # One range for East and North, as in Flight's plot
+        low, high = (
+            limit(np.vstack(curves), axis=0) for limit in (np.nanmin, np.nanmax)
+        )
+        min_xy, max_xy = min(low[:2]), max(high[:2])
+        min_z, max_z = low[2], high[2]
+        # Avoids an axis without a range
+        if abs(max_z - min_z) < 1e-5:
+            max_z += 1
+        if abs(max_xy - min_xy) < 1e-5:
+            max_xy += 1
+        styles = self._flight_styles(self.mission.flights)
+        for (x, y, z), style in zip((c.T for c in curves), styles):
+            (line,) = ax.plot(x, y, z, linewidth=2, zorder=2, **style)
+            shadow = {
+                "color": line.get_color(),
+                "linestyle": "--",
+                "linewidth": 1,
+                "alpha": 0.6,
+            }
+            ax.plot(x, y, zs=min_z, zdir="z", **shadow)
+            ax.plot(x, z, zs=min_xy, zdir="y", **shadow)
+            ax.plot(y, z, zs=min_xy, zdir="x", **shadow)
+        ax.set_xlim(min_xy, max_xy)
+        ax.set_ylim(min_xy, max_xy)
+        ax.set_zlim(min_z, max_z)
         ax.set_xlabel("X - East (m)")
         ax.set_ylabel("Y - North (m)")
-        ax.set_zlabel("Z - Altitude AGL (m)")
+        ax.set_zlabel("Z - Altitude Above Ground Level (m)")
         ax.set_title(title)
         ax.view_init(elev=_TRAJECTORY_VIEW[0], azim=_TRAJECTORY_VIEW[1])
+        ax.set_box_aspect(None, zoom=0.95)  # 95% for label adjustment
         return fig, ax
 
-    def _flight_labels(self):
-        """A legend label for each flight in ``mission.flights``: its name, and
-        when two flights share a name, " (coasting)" on the one a stage
-        flies unlit before its ignition, then a number if still needed."""
-        flights = self.mission.flights
-        names = [flight.name for flight in flights]
-        stage_names = {stage.name for stage in self.mission.vehicle.stages}
-        labels = []
+    def _add_trajectory_legend(self, ax):
+        """Put the legend of a 3D trajectory plot in the room that
+        ``_draw_trajectories`` leaves on the right of the figure."""
+        ax.legend(
+            loc="center left",
+            bbox_to_anchor=(0.74, 0.5),
+            bbox_transform=ax.figure.transFigure,
+            fontsize=8,
+        )
+
+    def _flight_styles(self, flights):
+        """The color and the legend name of each of ``flights``, as the
+        keyword arguments of a matplotlib line.
+
+        A Flight has the color of the top stage that flies in it, or of the
+        payload when it flies alone. A stage then keeps one color from
+        liftoff to landing, and what separates from it starts a curve of
+        another color. Each stage and payload is named once in the legend, on
+        the first of ``flights`` drawn in its color."""
+        mission = self.mission
+        stages, payloads = mission.vehicle.stages, mission.vehicle.deployables
+        colors = {
+            body.name: f"C{index}" for index, body in enumerate((*stages, *payloads))
+        }
+        styles, named = [], set()
         for flight in flights:
-            label = flight.name
-            if (
-                names.count(flight.name) > 1
-                and isinstance(flight.rocket.motor, EmptyMotor)
-                and flight.name.split("+")[0] in stage_names
-            ):
-                label += " (coasting)"
-            labels.append(label)
-        return _distinct_labels(labels)
+            name = next(
+                body.name
+                for body in (*reversed(stages), *payloads)
+                if any(
+                    flight is flown
+                    for flown in mission._flights_by_name.get(body.name, [])
+                )
+            )
+            # matplotlib leaves a label that starts with "_" out of the legend
+            label = "_nolegend_" if name in named else name
+            named.add(name)
+            styles.append({"color": colors[name], "label": label})
+        return styles
+
+    def _time_limits(self, x_lim):
+        """The limits of a time axis, with "apogee" in ``x_lim`` replaced by
+        the time of the last apogee of the mission. When no flight reached
+        one, None is returned and the whole mission is shown."""
+        if x_lim is None or "apogee" not in x_lim:
+            return x_lim
+        apogees = [
+            time for time, name in self.mission.timeline if name.startswith("apogee:")
+        ]
+        if not apogees:
+            return None
+        return [max(apogees) if limit == "apogee" else limit for limit in x_lim]
+
+    def _over_time(self, plot, figsize, x_lim, y_lim, legend, filename):
+        """Draw the comparison plot named ``plot`` for every flight of the
+        mission."""
+        getattr(self.mission.compare(), plot)(
+            figsize=figsize,
+            x_lim=self._time_limits(x_lim),
+            y_lim=y_lim,
+            legend=legend,
+            filename=filename,
+        )
 
     def positions(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
-        """x/y/z vs time, side by side, for every flight in the mission -
-        sugar for ``CompareFlights(mission.flights).positions()``.
+        """x/y/z vs time, side by side, for every flight in the mission. It
+        is ``mission.compare().positions()`` with the altitude above ground
+        level, as in every other plot of a Mission.
 
         Parameters
         ----------
         figsize : tuple, optional
             Size of the figure, ``(width, height)`` in inches, as matplotlib
-            takes it. Default (7, 10).
+            takes it. Default (9, 9).
         x_lim : tuple, optional
             ``(lower, upper)`` limits of the time axis, in seconds. Either
-            may be the string "apogee", for the latest apogee time of all
-            the flights. Default None: matplotlib chooses them.
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default None: matplotlib chooses them.
         y_lim : tuple, optional
             ``(lower, upper)`` limits of the position axis, in meters.
             Default None: matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
         """
-        CompareFlights(self.mission.flights).positions(
-            figsize=figsize, x_lim=x_lim, y_lim=y_lim, legend=legend, filename=filename
+        self.mission.compare().create_comparison_figure(
+            y_attributes=["x", "y", "altitude"],
+            n_rows=3,
+            n_cols=1,
+            figsize=figsize,
+            legend=legend,
+            title="Comparison of the position of the rocket",
+            x_labels=["Time (s)", "Time (s)", "Time (s)"],
+            y_labels=[
+                "X - East (m)",
+                "Y - North (m)",
+                "Z - Altitude Above Ground Level (m)",
+            ],
+            x_lim=self._time_limits(x_lim),
+            y_lim=y_lim,
         )
+        show_or_save_plot(filename)
 
-    def _event_label_positions(self):
-        """(time, name, color, label_x, stagger_level) per timeline
-        event, for :meth:`timeline`.
+    def velocities(
+        self,
+        figsize=(9, 12),
+        x_lim=None,
+        y_lim=None,
+        legend=True,
+        filename=None,
+    ):
+        """Speed and the three velocity components vs time, for every flight
+        in the mission. It is ``mission.compare().velocities()``.
 
-        Several events often happen close together (e.g. a stage's ignition
-        right after a separation). Events within a small fraction of the
-        mission's time span of each other form a cluster, whose labels (not
-        the marker lines, which stay at each event's exact time) are fanned
-        out horizontally and staggered vertically, so they stay readable.
+        Parameters
+        ----------
+        figsize : tuple, optional
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (9, 12).
+        x_lim : tuple, optional
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default None: matplotlib chooses them.
+        y_lim : tuple, optional
+            ``(lower, upper)`` limits of the velocity axis, in m/s. Default
+            None: matplotlib chooses them.
+        legend : bool, optional
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
+        filename : str | None, optional
+            Path to save the plot to. Default None, which shows it
+            instead.
         """
-        timeline = self.mission.timeline
-        if not timeline:
-            return []
-        times = [t for t, _ in timeline]
-        time_span = (max(times) - min(times)) or 1.0
-        cluster_gap = time_span * 0.03
-        fan_width = time_span * 0.06
+        self._over_time("velocities", figsize, x_lim, y_lim, legend, filename)
 
-        clusters = []
-        current = []
-        last_time = None
-        for entry in timeline:
-            t, _ = entry
-            if last_time is not None and t - last_time > cluster_gap:
-                clusters.append(current)
-                current = []
-            current.append(entry)
-            last_time = t
-        if current:
-            clusters.append(current)
+    def accelerations(
+        self,
+        figsize=(9, 12),
+        x_lim=None,
+        y_lim=None,
+        legend=True,
+        filename=None,
+    ):
+        """Acceleration and its three components vs time, for every flight
+        in the mission. It is ``mission.compare().accelerations()``.
 
-        positions = []
-        level = 0
-        for cluster in clusters:
-            size = len(cluster)
-            for i, (t, name) in enumerate(cluster):
-                color = _EVENT_COLORS.get(name.split(":")[0], "black")
-                spread = (i / (size - 1) - 0.5) if size > 1 else 0.0
-                label_x = t + fan_width * spread
-                positions.append((t, name, color, label_x, level % 10))
-                level += 1
-        return positions
+        Parameters
+        ----------
+        figsize : tuple, optional
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (9, 12).
+        x_lim : tuple, optional
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default None: matplotlib chooses them.
+        y_lim : tuple, optional
+            ``(lower, upper)`` limits of the acceleration axis, in m/s².
+            Default None: matplotlib chooses them.
+        legend : bool, optional
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
+        filename : str | None, optional
+            Path to save the plot to. Default None, which shows it
+            instead.
+        """
+        self._over_time("accelerations", figsize, x_lim, y_lim, legend, filename)
+
+    def stability_margin(
+        self,
+        figsize=(9, 4.5),
+        x_lim=(0, "apogee"),
+        y_lim=None,
+        legend=True,
+        filename=None,
+    ):
+        """Stability margin vs time, in calibers, for every flight in the
+        mission. It is ``mission.compare().stability_margin()``.
+
+        Parameters
+        ----------
+        figsize : tuple, optional
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (9, 4.5).
+        x_lim : tuple, optional
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default (0, "apogee"), the ascent, as in the plot of
+            a single Flight. None shows the whole mission.
+        y_lim : tuple, optional
+            ``(lower, upper)`` limits of the stability margin axis, in
+            calibers. Default None: matplotlib chooses them.
+        legend : bool, optional
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
+        filename : str | None, optional
+            Path to save the plot to. Default None, which shows it
+            instead.
+        """
+        self._over_time("stability_margin", figsize, x_lim, y_lim, legend, filename)
+
+    def angles_of_attack(
+        self,
+        figsize=(9, 4.5),
+        x_lim=(0, "apogee"),
+        y_lim=None,
+        legend=True,
+        filename=None,
+    ):
+        """Angle of attack vs time, for every flight in the mission. It is
+        ``mission.compare().angles_of_attack()``.
+
+        Parameters
+        ----------
+        figsize : tuple, optional
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (9, 4.5).
+        x_lim : tuple, optional
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default (0, "apogee"), the ascent, as in the plot of
+            a single Flight. None shows the whole mission.
+        y_lim : tuple, optional
+            ``(lower, upper)`` limits of the angle of attack axis, in
+            degrees. Default None: matplotlib chooses them.
+        legend : bool, optional
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
+        filename : str | None, optional
+            Path to save the plot to. Default None, which shows it
+            instead.
+        """
+        self._over_time("angles_of_attack", figsize, x_lim, y_lim, legend, filename)
+
+    def aerodynamic_forces(
+        self,
+        figsize=(9, 12),
+        x_lim=(0, "apogee"),
+        y_lim=None,
+        legend=True,
+        filename=None,
+    ):
+        """Drag and lift forces vs time, for every flight in the mission. It
+        is ``mission.compare().aerodynamic_forces()``.
+
+        Parameters
+        ----------
+        figsize : tuple, optional
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (9, 12).
+        x_lim : tuple, optional
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default (0, "apogee"), the ascent, as in the plot of
+            a single Flight. None shows the whole mission.
+        y_lim : tuple, optional
+            ``(lower, upper)`` limits of the force axis, in N. Default None:
+            matplotlib chooses them.
+        legend : bool, optional
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
+        filename : str | None, optional
+            Path to save the plot to. Default None, which shows it
+            instead.
+        """
+        self._over_time("aerodynamic_forces", figsize, x_lim, y_lim, legend, filename)
+
+    def fluid_mechanics(
+        self,
+        figsize=(9, 12),
+        x_lim=None,
+        y_lim=None,
+        legend=True,
+        filename=None,
+    ):
+        """Mach number, Reynolds number, dynamic pressure and total pressure
+        vs time, for every flight in the mission. It is
+        ``mission.compare().fluid_mechanics()``.
+
+        Parameters
+        ----------
+        figsize : tuple, optional
+            Size of the figure, ``(width, height)`` in inches, as matplotlib
+            takes it. Default (9, 12).
+        x_lim : tuple, optional
+            ``(lower, upper)`` limits of the time axis, in seconds. Either
+            may be the string "apogee", for the time of the last apogee of
+            the mission. Default None: matplotlib chooses them.
+        y_lim : tuple, optional
+            ``(lower, upper)`` limits of the vertical axes. Default None:
+            matplotlib chooses them.
+        legend : bool, optional
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
+        filename : str | None, optional
+            Path to save the plot to. Default None, which shows it
+            instead.
+        """
+        self._over_time("fluid_mechanics", figsize, x_lim, y_lim, legend, filename)
 
     def timeline(self, filename=None):
         """Plot altitude above ground level vs time for every flight in the
-        mission, as Flight's own plots do, with every timeline event
-        (ignition, burnout, separation, ejection, apogee, impact, ...)
-        marked and labeled at its own time - a "mission profile" chart.
+        mission, with every timeline event (ignition, burnout, separation,
+        ejection, apogee, parachute, impact, ...) marked on the curve of the
+        flight it happened in, as the altitude plot of a single Flight marks
+        its events. The legend names the stages and payloads by the color
+        of their curves, and the kinds of event.
 
         Parameters
         ----------
@@ -236,40 +460,80 @@ class _MissionPlots:
             instead.
         """
         mission = self.mission
+        elevation = mission.environment.elevation
         _, ax = plt.subplots(figsize=(12, 6))
 
-        for flight, label in zip(mission.flights, self._flight_labels()):
+        styles = self._flight_styles(mission.flights)
+        for flight, style in zip(mission.flights, styles):
             times = [state[0] for state in flight.solution]
-            altitudes = [
-                state[3] - mission.environment.elevation for state in flight.solution
-            ]
-            ax.plot(times, altitudes, label=label, linewidth=1.5)
+            altitudes = [state[3] - elevation for state in flight.solution]
+            ax.plot(times, altitudes, linewidth=1.5, **style)
 
-        ymin, ymax = ax.get_ylim()
-        label_span = (ymax - ymin) or 1.0
-        for time, name, color, label_x, level in self._event_label_positions():
-            ax.axvline(time, color=color, linestyle="--", linewidth=0.8, alpha=0.6)
-            label_y = ymax - label_span * 0.035 * (1 + level)
-            ax.text(
-                label_x,
-                label_y,
-                name,
-                rotation=90,
-                ha="center",
-                va="top",
-                color=color,
-                fontsize=7,
+        marks = self._mark_events(
+            ax,
+            lambda flight, time: (time, flight.z(time) - elevation),
+            _MARKER_SIZES_2D,
+        )
+        for kind, (time, altitude) in marks:
+            # A dashed line from the ground up to the event
+            ax.vlines(
+                time,
+                0,
+                altitude,
+                colors=_EVENT_STYLES[kind][2],
+                linestyles="--",
+                linewidth=0.8,
+                alpha=0.6,
             )
 
+        ax.set_ylim(bottom=0)
+        ax.grid(True)
         ax.set_xlabel("Time (s)")
         ax.set_ylabel("Altitude AGL (m)")
-        ax.set_title(f"{mission.name}: Flight Profile")
-        ax.legend(
-            loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8, title="Flights"
-        )
+        ax.set_title(f"{mission.name}: Altitude Above Ground Level")
+        ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
         plt.tight_layout()
 
         show_or_save_plot(filename)
+
+    def _mark_events(self, ax, point, sizes):
+        """Mark the timeline events on ``ax`` at ``point(flight, time)``, the
+        two or three coordinates of the flight each happened in, as the plots
+        of a single Flight mark them, and return ``(kind, coordinates)`` for
+        each. The kind is the part of the event's name before the first ":".
+        It sets the marker (see ``_EVENT_STYLES``) and it is named once in
+        the legend, in the order of the timeline. ``sizes`` gives the size of
+        each marker."""
+        marks = []
+        for time, name in self.mission.timeline:
+            kind = name.split(":")[0]
+            flight = self._flight_of_event(time, name)
+            if flight is None or kind not in _EVENT_STYLES:
+                continue
+            coordinates = point(flight, time)
+            label, marker, color = _EVENT_STYLES[kind]
+            if any(kind == marked for marked, _ in marks):
+                label = None
+            marks.append((kind, coordinates))
+            # An "x" is all outline. The others are outlined in black.
+            outline = (
+                {"linewidths": 2.0}
+                if marker == "x"
+                else {"edgecolors": "black", "linewidths": 0.8}
+            )
+            if len(coordinates) == 3:
+                outline["depthshade"] = False
+            ax.scatter(
+                *([coordinate] for coordinate in coordinates),
+                color=color,
+                marker=marker,
+                s=sizes[marker],
+                # An apogee shows over a parachute that opened there
+                zorder=100 if kind == "apogee" else 5,
+                label=label,
+                **outline,
+            )
+        return marks
 
     def _flight_covering_time(self, time, tolerance=1e-6):
         """The flight (from ``mission.flights``, in execution order) whose own
@@ -287,14 +551,15 @@ class _MissionPlots:
 
         After a split several bodies fly at once, so the time alone does not
         say whose position to use. ``apogee:<flight>`` names a Flight, and
-        every other ``<kind>:<body>`` names a body: use the flight of that
+        every other name ends with ``:<body>``: use the flight of that
         name, or a flight of that body, that spans ``time``. Two Flights can
         share a name (e.g. a deployable named "sustainer+p" and the
         sustainer still carrying "p"), so an apogee also goes to the one
         that reached its apogee then. ``liftoff`` and ``rail_departure``
         name nothing and happen before any split.
         """
-        kind, _, subject = name.partition(":")
+        # The Flight, stage or payload comes last in the name
+        kind, subject = name.split(":")[0], name.rpartition(":")[2]
         if kind == "apogee":
             candidates = [
                 f
@@ -318,76 +583,57 @@ class _MissionPlots:
         """
         mission = self.mission
         _, ax = self._draw_trajectories(
-            f"{mission.name}: Trajectory with Events", figsize=(10, 8)
+            f"{mission.name}: Trajectory with Events", figsize=(12, 9)
         )
 
-        seen_event_types = set()
-        for time, name in mission.timeline:
-            flight = self._flight_of_event(time, name)
-            if flight is None:
-                continue
-            event_type = name.split(":")[0]
-            color = _EVENT_COLORS.get(event_type, "black")
-            marker = _EVENT_MARKERS.get(event_type, "o")
-            size = 160 if event_type == "apogee" else 70
-            ax.scatter(
-                [flight.x(time)],
-                [flight.y(time)],
-                [flight.z(time) - mission.environment.elevation],
-                color=color,
-                marker=marker,
-                s=size,
-                # Outline the filled markers; an "x" is all outline
-                edgecolor="black" if MarkerStyle(marker).is_filled() else None,
-                linewidth=0.5 if MarkerStyle(marker).is_filled() else 2.0,
-                zorder=10,
-                label=None if event_type in seen_event_types else event_type,
-            )
-            seen_event_types.add(event_type)
+        elevation = mission.environment.elevation
+        self._mark_events(
+            ax,
+            lambda flight, time: (
+                flight.x(time),
+                flight.y(time),
+                flight.z(time) - elevation,
+            ),
+            _MARKER_SIZES_3D,
+        )
 
-        ax.legend(loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=8)
+        self._add_trajectory_legend(ax)
         show_or_save_plot(filename)
 
     def all(self):
-        """Prints out all plots available about the Mission.
+        """Prints out all plots available about the Mission, in the order of
+        the plots of a single Flight.
 
         Returns
         -------
         None
         """
-        print("\n\nTrajectories 3d Plot\n")
-        self.trajectories_3d()
+        print("\n\nTrajectory with Events Plot\n")
+        self.trajectory_events()
+
+        print("\n\nAltitude and Timeline Plot\n")
+        self.timeline()
 
         print("\n\nPositions Plots\n")
         self.positions()
 
-        print("\n\nTimeline Plot\n")
-        self.timeline()
+        print("\n\nVelocities Plots\n")
+        self.velocities()
 
-        print("\n\nTrajectory Events Plot\n")
-        self.trajectory_events()
+        print("\n\nAccelerations Plots\n")
+        self.accelerations()
 
+        print("\n\nStability Margin Plot\n")
+        self.stability_margin()
 
-def _distinct_labels(names):
-    """The names, with every name that appears more than once numbered
-    " (1)", " (2)", ... in order, skipping numbers that would collide with
-    another name, so that no two labels are equal."""
-    counts = Counter(names)
-    used = {name for name in names if counts[name] == 1}
-    last_number = Counter()
-    labels = []
-    for name in names:
-        if counts[name] == 1:
-            labels.append(name)
-            continue
-        number = last_number[name] + 1
-        while f"{name} ({number})" in used:
-            number += 1
-        last_number[name] = number
-        label = f"{name} ({number})"
-        used.add(label)
-        labels.append(label)
-    return labels
+        print("\n\nAngle of Attack Plot\n")
+        self.angles_of_attack()
+
+        print("\n\nAerodynamic Forces Plots\n")
+        self.aerodynamic_forces()
+
+        print("\n\nFluid Mechanics Plots\n")
+        self.fluid_mechanics()
 
 
 def _first_covering(flights, time, tolerance=1e-6):
