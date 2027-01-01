@@ -196,6 +196,7 @@ def test_accelerometer_gravity_in_flight(
     calisto.add_sensor(without_gravity, -0.1180124376577797)
     # Height dependent, so reading it at the wrong state index changes the value
     env = Environment(gravity=lambda height: 9.81 - height / 1000, elevation=1000)
+    env.earth_rotation_vector = [0.0, 0.0, 0.0]  # no Coriolis term
 
     flight = Flight(
         rocket=calisto,

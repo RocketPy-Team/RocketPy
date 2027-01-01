@@ -276,8 +276,11 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     # An accelerometer reports proper acceleration: the inertial acceleration
     # less the local gravitational field. Gravity points down, so the term it
     # contributes points up, which is why one sitting still reads +g, not 0.
-    gravity = example_plain_env.gravity.get_value_opt(U[2])
-    inertial_acceleration = Vector(U_DOT[3:6]) - Vector([0, 0, -gravity])
+    # The Coriolis acceleration is not felt either.
+    not_felt = Vector([0, 0, -example_plain_env.gravity.get_value_opt(U[2])]) - 2 * (
+        Vector(example_plain_env.earth_rotation_vector) ^ Vector(U[3:6])
+    )
+    inertial_acceleration = Vector(U_DOT[3:6]) - not_felt
     omega = Vector(U[10:13])
     omega_dot = Vector(U_DOT[10:13])
     acceleration = (
@@ -307,7 +310,8 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     az += 0.5
 
     # A twin with the same RNG state but no gravity draws the same noise, so
-    # the gap between the two readings is exactly the rotated g at U[2].
+    # the gap between the two readings is exactly the rotated g at U[2], plus
+    # the Coriolis term.
     without_gravity = copy.deepcopy(noisy_rotated_accelerometer)
     without_gravity.consider_gravity = False
 
@@ -323,7 +327,7 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     gravity_reading = np.subtract(
         noisy_rotated_accelerometer.measurement, without_gravity.measurement
     )
-    expected_gravity = total_rotation @ (rocket_rotation @ Vector([0, 0, gravity]))
+    expected_gravity = total_rotation @ (rocket_rotation @ -not_felt)
     assert gravity_reading == approx([*expected_gravity], abs=1e-9)
     assert noisy_rotated_accelerometer.measurement == approx([ax, ay, az], rel=0.1)
     assert len(noisy_rotated_accelerometer.measurement) == 3
@@ -375,9 +379,34 @@ def test_accelerometer_at_rest_reads_gravity_upward(example_plain_env):
     assert ignoring_gravity.measurement == approx([0, 0, 0], abs=1e-12)
 
 
+def test_accelerometer_in_free_fall_reads_zero(example_spaceport_env):
+    """Nothing but gravity acts on a rocket in free fall, so its sensor feels nothing.
+
+    The acceleration in the rotating frame of the Earth still has the Coriolis
+    term, which comes from the frame and not from a force.
+    """
+    gravity = example_spaceport_env.gravity.get_value_opt(2000)
+    velocity = [30.0, -20.0, 100.0]
+    coriolis = -2 * np.cross(example_spaceport_env.earth_rotation_vector, velocity)
+    falling = [0.0, 0.0, 2000.0, *velocity, 0.8, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0]
+    u_dot = [*velocity, *(coriolis - [0, 0, gravity]), *[0.0] * 7]
+
+    accelerometer = Accelerometer(sampling_rate=100, consider_gravity=True)
+    accelerometer.measure(
+        time=0,
+        u=falling,
+        u_dot=u_dot,
+        relative_position=Vector([0, 0, 0]),
+        environment=example_spaceport_env,
+    )
+
+    assert accelerometer.measurement == approx([0, 0, 0], abs=1e-12)
+
+
 def test_accelerometer_reads_gravity_at_its_altitude():
     """Gravity is evaluated at the altitude ``u[2]``, not at the x velocity ``u[3]``."""
     env = Environment(gravity=lambda height: 10 - height / 1000)
+    env.earth_rotation_vector = [0.0, 0.0, 0.0]  # no Coriolis term
     hovering = [0.0] * 13
     hovering[2] = 5000  # altitude, where gravity is 5 m/s^2
     hovering[3] = 2000  # x velocity, where gravity would be 8 m/s^2
