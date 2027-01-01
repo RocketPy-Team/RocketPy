@@ -111,6 +111,45 @@ with the motor's burn out time:
     too. Check the loads in the results rather than assuming the deployment was
     survivable.
 
+Event trigger
+-------------
+
+Pass one of the :ref:`ready-made Events <readymadeevents>` to deploy at the
+moment it names.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Event
+     - The parachute deploys
+   * - ``Event.at_time(time)``
+     - at ``time`` seconds of the flight
+   * - ``Event.at_altitude_agl(height)``
+     - when the rocket climbs past ``height`` meters above ground level
+   * - ``Event.at_altitude_agl(height, descending=True)``
+     - when the rocket comes down past ``height`` meters above ground level,
+       or at apogee if it never gets that high
+   * - ``Event.at_altitude_asl(altitude)``
+     - the same as ``Event.at_altitude_agl``, with the altitude measured from
+       sea level. It takes ``descending=True`` as well
+   * - ``Event.at_apogee()``
+     - at apogee
+   * - ``Event.after_burnout(delay)``
+     - ``delay`` seconds after the motor burns out
+
+
+.. code-block:: python
+
+    from rocketpy import Event
+
+    rocket.add_parachute(
+        name="Main",
+        cd_s=10.0,
+        trigger=Event.at_altitude_agl(400, descending=True),
+        sampling_rate=100,
+        lag=0.5,
+    )
+
 Custom trigger: motor burnout
 -----------------------------
 

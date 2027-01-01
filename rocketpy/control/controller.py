@@ -9,7 +9,8 @@ from rocketpy.control._helpers import (
     _missing_controller_function,
 )
 from rocketpy.control._legacy import _legacy_controller, _PositionalController
-from rocketpy.simulation.events.event import PRESETS, Event
+from rocketpy.simulation.events.event import Event
+from rocketpy.simulation.events.event_presets import PRESETS
 from rocketpy.tools import from_hex_decode, to_hex_encode
 
 from ..prints.controller_prints import _ControllerPrints

@@ -760,7 +760,9 @@ class Solution:
 
         Used to record the exact time of an event without discarding the step
         the solver already took past it. Another event of the same step may
-        have inserted its own row already.
+        have inserted its own row already. When the step already has a row at
+        that time, it is kept and no second one is added, since two rows at
+        one time cannot be interpolated between.
 
         Parameters
         ----------
@@ -771,7 +773,7 @@ class Solution:
         Returns
         -------
         int
-            The position the row was inserted at.
+            The position of the row at that time, inserted or already there.
 
         Raises
         ------
@@ -781,6 +783,8 @@ class Solution:
         position = len(self._rows) - 1
         while position - 1 > self._step_start and self._rows[position - 1][0] > row[0]:
             position -= 1
+        if self._rows[position - 1][0] == row[0]:
+            return position - 1
         self._rows.insert(position, row)
         self._controls.insert(position, None)
         self._shift_starts_after(position, 1)

@@ -54,7 +54,7 @@ class Deployable:
         ejection : Event, optional
             When the deployable is ejected. Use one of the ready-made
             Events, such as ``Event.at_apogee()`` or
-            ``Event.at_altitude(3000)``, or any other rocketpy Event. If the
+            ``Event.at_altitude_agl(3000)``, or any other rocketpy Event. If the
             Event has a callback, it runs at the moment of the ejection,
             once the Flight has ended there, with the context of that
             moment. What the callback asks of the Flight through

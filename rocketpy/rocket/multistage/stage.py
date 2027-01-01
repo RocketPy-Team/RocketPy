@@ -78,7 +78,7 @@ class Stage:
             When this stage separates from the stages above it. Use one of
             the ready-made Events, such as ``Event.after_burnout(0.5)`` (half
             a second after this stage's motor burns out) or
-            ``Event.at_altitude(3000)``, or any other rocketpy Event. The
+            ``Event.at_altitude_agl(3000)``, or any other rocketpy Event. The
             Event can fire while stages below this one are still attached.
             The vehicle then splits above this stage into two parts that
             both fly on, the lower one as it was. If the Event has a
