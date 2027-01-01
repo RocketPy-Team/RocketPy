@@ -150,7 +150,7 @@ class RocketPyDecoder(json.JSONDecoder):
                     if hash_ is not None:
                         setattr(new_obj, "__rpy_hash", hash_)
                     return new_obj
-            except (ImportError, AttributeError) as exc:
+            except (ImportError, AttributeError, TypeError) as exc:
                 warnings.warn(
                     "Could not reconstruct a RocketPy object from the stored "
                     f"signature {signature!r}: {exc}. Returning the raw data "
@@ -300,8 +300,16 @@ def get_class_from_signature(signature):
     Raises
     ------
     ImportError
-        If the module or the class is not accepted.
+        If the signature is malformed, or the module or the class is not
+        accepted.
     """
+    if not (
+        isinstance(signature, dict)
+        and isinstance(signature.get("module"), str)
+        and isinstance(signature.get("name"), str)
+    ):
+        raise ImportError("the signature needs a 'module' and a 'name' string")
+
     module_name = signature["module"]
 
     if module_name.split(".")[0] == "rocketpy":
@@ -314,19 +322,30 @@ def get_class_from_signature(signature):
             "before loading if it defines a subclass of a RocketPy class"
         )
 
-    inner_class = None
+    inner_class = module
 
-    for class_ in signature["name"].split("."):
+    for part in signature["name"].split("."):
         # Unlike getattr, does not run the __getattr__ of lazy modules
-        inner_class = getattr_static(module, class_)
+        inner_class = getattr_static(inner_class, part)
 
-    if inner_class is np.random.SeedSequence or (
-        isinstance(inner_class, type)
-        and any(
-            base.__module__.split(".")[0] == "rocketpy" for base in inner_class.__mro__
-        )
-    ):
+    if inner_class is np.random.SeedSequence:
         return inner_class
+
+    # Nothing of the candidate's own runs until it is accepted: isinstance()
+    # would read its __class__, and plain attributes can go through a metaclass
+    if issubclass(type(inner_class), type):
+        # pylint: disable=unnecessary-dunder-call
+        get_module = type.__dict__["__module__"].__get__
+        from_rocketpy = [
+            get_module(base).split(".")[0] == "rocketpy"
+            for base in type.__dict__["__mro__"].__get__(inner_class)
+        ]
+        if any(from_rocketpy):
+            # RocketPy's own nested classes, such as Flight.TimeNodes, are
+            # internal records whose saved fields do not match their constructors
+            if "." in signature["name"] and from_rocketpy[0]:
+                raise ImportError(f"{signature['name']!r} is only loaded as data")
+            return inner_class
 
     raise ImportError(
         f"{signature['name']!r} is not a RocketPy class or a subclass of one"
