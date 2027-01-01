@@ -10,13 +10,13 @@ Design
 ------
 * The LLM only ever sees and rewrites the ``[Unreleased]`` block. Everything
   else in the file (released versions) is preserved byte-for-byte.
-* The LLM's output is validated before use: every ``[#N](url)`` link that
-  existed in ``[Unreleased]`` must survive in its subsection, the new PR must
-  be referenced exactly once, no released ``## [vX]`` header may leak in, and
-  the block may not grow unreasonably. If validation fails -- or the API key is missing, or
-  the request errors -- we fall back to a deterministic insert that detects an
-  existing conventional prefix (so we never produce ``ENH: BUG: ...``) and skips
-  duplicates.
+* The LLM's output is validated before use: every entry that existed in
+  ``[Unreleased]`` must survive word for word in its subsection, the new PR must
+  be referenced exactly once, in the only entry that may differ, no released
+  ``## [vX]`` header may leak in, and the block may not grow unreasonably. If
+  validation fails -- or the API key is missing, or the request errors -- we
+  fall back to a deterministic insert that detects an existing conventional
+  prefix (so we never produce ``ENH: BUG: ...``) and skips duplicates.
 * If the PR is already referenced in ``[Unreleased]``, the run is a no-op
   (idempotent), so re-runs and merge races never create duplicate lines.
 
@@ -25,7 +25,8 @@ Security
 The PR title and body are untrusted user input. They are passed to the model as
 clearly-delimited data, and the strict output validation is the real guard: no
 matter what a malicious PR body asks, the model cannot delete released history
-or drop existing entries -- such output is rejected and the fallback runs.
+or drop or reword existing entries -- such output is rejected and the fallback
+runs.
 """
 
 from __future__ import annotations
@@ -64,8 +65,8 @@ SUBSECTION_ORDER = [
 # "ENH:", or a compound like "BUG/MNT:". Used to avoid prepending a second one.
 PREFIX_RE = re.compile(r"^([A-Z]{2,7}(?:/[A-Z]{2,7})*):\s")
 
-# Any "[#N](https://.../pull|issues/N)" markdown link. Used both to preserve
-# existing links across an LLM rewrite and to detect duplicates.
+# Any "[#N](https://.../pull|issues/N)" markdown link. Used to check that
+# an LLM rewrite references the new PR exactly once.
 LINK_RE = re.compile(
     r"\[#(\d+)\]\((https://github\.com/RocketPy-Team/RocketPy/(?:pull|issues)/\d+)\)"
 )
@@ -101,16 +102,30 @@ def already_present(block: str, number: str | int) -> bool:
     return re.search(pattern, block) is not None
 
 
-def existing_links(block: str) -> Counter[str]:
-    """Count the links of each subsection, since a PR under "Breaking changes"
-    is usually linked in another subsection too."""
-    links = Counter()
+def parse_entries(block: str) -> list[tuple[str, str]]:
+    """List the ``(subsection, entry)`` pairs of a block.
+
+    An entry keeps the indented lines below it, and a comment all of its lines. Any
+    other line, such as an unknown header, counts as an entry too, so that it can't
+    change unnoticed.
+    """
+    entries = []
     section = ""
     for line in block.splitlines():
-        if line.startswith("### "):
-            section = line.strip()
-        links.update(f"{section}|{m.group(2)}" for m in LINK_RE.finditer(line))
-    return links
+        line = line.rstrip()
+        last = entries[-1][1] if entries else ""
+        # Inside an open comment. A bullet may quote `<!--`.
+        if last.startswith("<!--") and last.rfind("<!--") > last.rfind("-->"):
+            entries[-1] = (entries[-1][0], f"{last}\n{line}")
+        elif line.startswith("### "):
+            section = line
+            if line not in SUBSECTION_ORDER:
+                entries.append(("", line))
+        elif line.startswith((" ", "\t")) and entries and entries[-1][0] == section:
+            entries[-1] = (section, f"{entries[-1][1]}\n{line}")
+        elif line:
+            entries.append((section, line))
+    return entries
 
 
 def detect_prefix(title: str) -> str | None:
@@ -200,10 +215,6 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
     if len(new_block) > len(old_block) + MAX_BLOCK_GROWTH:
         return "grew far more than a single entry should"
 
-    missing = existing_links(old_block) - existing_links(new_block)
-    if missing:
-        return f"dropped or moved {missing.total()} existing link(s): {sorted(missing)}"
-
     new_refs = sum(
         1
         for m in LINK_RE.finditer(new_block)
@@ -211,6 +222,41 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
     )
     if new_refs != 1:
         return f"references the new PR {new_refs} time(s), expected exactly 1"
+
+    # Only one entry may differ: a new one, or an existing one that gained the link.
+    old_entries, new_entries = parse_entries(old_block), parse_entries(new_block)
+    added = list((Counter(new_entries) - Counter(old_entries)).elements())
+    if len(added) != 1:
+        return f"added or changed {len(added)} entries, expected exactly 1"
+    section, entry = added[0]
+    if section not in SUBSECTION_ORDER or not entry.startswith("- "):
+        return f"recorded the new PR outside of a subsection bullet: {entry!r}"
+    if section == "### Breaking changes":
+        return "recorded the new PR under the hand-written breaking changes"
+    link = f" {pr_link(number)}"
+    lines = [line.removesuffix(link) for line in entry.split("\n")]
+    without_link = (section, "\n".join(lines))
+    missing = list((Counter(old_entries) - Counter(new_entries)).elements())
+    if missing and missing != [without_link]:
+        return f"changed, dropped or moved existing entries: {missing}"
+    # Markdown ends the bullet at a line indented by less than two spaces.
+    if not missing and (
+        "<!--" in entry
+        or any(
+            not line.startswith(("  ", "\t")) or line.lstrip().startswith("#")
+            for line in f"  {entry[2:]}".split("\n")
+        )
+    ):
+        return f"added a header, a comment or a badly indented line: {entry!r}"
+
+    # Bullets may be reordered within a subsection, but nothing else may.
+    old_others = [pair for pair in old_entries if not pair[1].startswith("- ")]
+    if old_others != [pair for pair in new_entries if not pair[1].startswith("- ")]:
+        return "reordered lines other than bullets"
+    lines = [line.rstrip() for line in new_block.splitlines()]
+    headers = [line for line in lines if line in SUBSECTION_ORDER]
+    if headers != [header for header in SUBSECTION_ORDER if header in headers]:
+        return f"repeated or reordered the subsections: {headers}"
     return None
 
 
