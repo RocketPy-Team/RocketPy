@@ -1276,24 +1276,34 @@ def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, at
         Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
 
 
-def test_latitude_and_longitude_use_ellipsoid_radii_of_curvature(flight_calisto):
+def test_latitude_and_longitude_use_ellipsoid_radii_of_curvature(
+    calisto, example_spaceport_env
+):
     """A short displacement covers y / M radians of latitude and
     x / (N cos(latitude)) radians of longitude, M and N being the meridian and
     prime vertical radii of curvature of the ellipsoid at the launch site."""
-    # Arrange
-    env = flight_calisto.env
+    # Arrange: at mid-latitude and heading northeast, so that a spherical Earth
+    # misses both coordinates by more than the tolerance
+    flight = Flight(
+        calisto,
+        example_spaceport_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=45,
+    )
+    env = flight.env
     a, f = env.ellipsoid.semi_major_axis, env.ellipsoid.flattening
     e2 = f * (2 - f)
     lat0 = np.radians(env.latitude)
     w = np.sqrt(1 - e2 * np.sin(lat0) ** 2)
     meridian_radius = a * (1 - e2) / w**3
     prime_vertical_radius = a / w
-    time = flight_calisto.t_final
-    x, y = flight_calisto.x(time), flight_calisto.y(time)
+    time = flight.t_final
+    x, y = flight.x(time), flight.y(time)
 
     # Act
-    latitude = flight_calisto.latitude(time)
-    longitude = flight_calisto.longitude(time)
+    latitude = flight.latitude(time)
+    longitude = flight.longitude(time)
 
     # Assert: compared in meters
     north = np.radians(latitude - env.latitude) * meridian_radius
