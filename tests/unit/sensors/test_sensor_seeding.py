@@ -80,7 +80,8 @@ def _gnss_measurements(seed, n=8):
     )
     # Minimal launch-frame state: 100 m up with an identity attitude quaternion.
     state = np.array([0, 0, 100, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], dtype=float)
-    environment = SimpleNamespace(latitude=0.0, longitude=0.0, earth_radius=6.371e6)
+    ellipsoid = SimpleNamespace(semi_major_axis=6378137.0, flattening=1 / 298.257223563)
+    environment = SimpleNamespace(latitude=0.0, longitude=0.0, ellipsoid=ellipsoid)
     measurements = []
     for _ in range(n):
         gnss.measure(

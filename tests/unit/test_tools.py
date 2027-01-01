@@ -3,7 +3,8 @@ import math
 import numpy as np
 import pytest
 
-from rocketpy import Environment
+from rocketpy import Environment, GnssReceiver
+from rocketpy.mathutils import Vector
 from rocketpy.tools import (
     _seed_sequence_to_int,
     calculate_confidence_ellipse,
@@ -18,6 +19,7 @@ from rocketpy.tools import (
     geopotential_to_height_asl,
     haversine,
     inverted_haversine,
+    local_to_geodetic,
     mercator_to_wgs84,
     normalize_quaternions,
     quaternions_to_nutation,
@@ -392,3 +394,59 @@ def test_geopotential_conversions_match_standard_atmosphere(
     assert from_height == pytest.approx(geometric_height, abs=1)
     assert asl == pytest.approx(geometric_height, abs=1)
     assert agl == pytest.approx(geometric_height - 1000, abs=1)
+
+
+# 10 km from the launch site, computed with pyproj.Geod(ellps="WGS84").fwd
+@pytest.mark.parametrize(
+    "lat0, east, north, expected_lat, expected_lon",
+    [
+        (0, 0, 10_000, 0.09043695, 10.0),
+        (0, 10_000, 0, 0.0, 10.08983153),
+        (33, 0, 10_000, 33.09016705, 10.0),
+        (33, 10_000, 0, 32.99995414, 10.10700538),
+        (45, 0, 10_000, 45.08998256, 10.0),
+        (45, 10_000, 0, 44.99992958, 10.12682807),
+        (80, 0, 10_000, 80.08955739, 10.0),
+        (80, 10_000, 0, 79.99960314, 10.51562357),
+    ],
+)
+def test_gnss_receiver_position_follows_the_ellipsoid(
+    lat0, east, north, expected_lat, expected_lon
+):
+    # Arrange
+    environment = Environment(latitude=lat0, longitude=10)
+    receiver = GnssReceiver(sampling_rate=1)
+    state = [east, north, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+    # Act
+    receiver.measure(
+        0, u=state, relative_position=Vector([0, 0, 0]), environment=environment
+    )
+
+    # Assert: within 1e-5 degrees, about 1 m
+    latitude, longitude, _ = receiver.measurement
+    assert latitude == pytest.approx(expected_lat, abs=1e-5)
+    assert longitude == pytest.approx(expected_lon, abs=1e-5 / np.cos(np.radians(lat0)))
+
+
+@pytest.mark.parametrize("lat0", [-89.9, 0, 89.9])
+def test_local_to_geodetic_of_no_displacement_is_the_origin(lat0):
+    latitude, longitude = local_to_geodetic(lat0, 179.99, 0.0, 0.0)
+
+    assert latitude == pytest.approx(lat0)
+    assert longitude == pytest.approx(179.99)
+
+
+def test_local_to_geodetic_continues_past_the_antimeridian():
+    # pyproj gives -179.92122; like inverted_haversine, no wrapping is done
+    _, longitude = local_to_geodetic(45, 179.99, np.array([7_000.0]), np.array([0.0]))
+
+    assert longitude[0] - 360 == pytest.approx(-179.92122, abs=1e-4)
+
+
+def test_local_to_geodetic_goes_over_the_pole():
+    # 22 km North of a point 11 km from the pole ends up on the opposite meridian
+    latitude, longitude = local_to_geodetic(89.9, 10, 0.0, 22_338.0)
+
+    assert latitude == pytest.approx(89.9, abs=1e-3)
+    assert longitude == pytest.approx(190)

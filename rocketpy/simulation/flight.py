@@ -22,7 +22,7 @@ from ..tools import (
     find_closest,
     find_root_linear_interpolation,
     find_roots_cubic_function,
-    inverted_haversine,
+    local_to_geodetic,
     quaternions_to_nutation,
     quaternions_to_precession,
     quaternions_to_spin,
@@ -4140,13 +4140,14 @@ class Flight:
         """Rocket latitude coordinate, in degrees, as a Function of
         time.
         """
-        # Applies the haversine equation to find final lat/lon coordinates
-        latitude, _ = inverted_haversine(
+        # Converts the East (x) and North (y) displacements to lat/lon
+        latitude, _ = local_to_geodetic(
             self.env.latitude,
             self.env.longitude,
-            self.drift[:, 1],
-            self.bearing[:, 1],
-            self.env.earth_radius,
+            self.x[:, 1],
+            self.y[:, 1],
+            self.env.ellipsoid.semi_major_axis,
+            self.env.ellipsoid.flattening,
         )
         return np.column_stack((self.time, latitude))
 
@@ -4155,13 +4156,14 @@ class Flight:
         """Rocket longitude coordinate, in degrees, as a Function of
         time.
         """
-        # Applies the haversine equation to find final lat/lon coordinates
-        _, longitude = inverted_haversine(
+        # Converts the East (x) and North (y) displacements to lat/lon
+        _, longitude = local_to_geodetic(
             self.env.latitude,
             self.env.longitude,
-            self.drift[:, 1],
-            self.bearing[:, 1],
-            self.env.earth_radius,
+            self.x[:, 1],
+            self.y[:, 1],
+            self.env.ellipsoid.semi_major_axis,
+            self.env.ellipsoid.flattening,
         )
         return np.column_stack((self.time, longitude))
 

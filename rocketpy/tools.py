@@ -446,6 +446,58 @@ def inverted_haversine(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
     return lat1_deg, lon1_deg
 
 
+def local_to_geodetic(
+    lat0, lon0, x, y, semi_major_axis=6378137.0, flattening=1 / 298.257223563
+):
+    """Returns the latitude and longitude of a point given by its East and North
+    distances from an origin on the surface of an ellipsoid.
+
+    Each distance is turned into an angle using the radius of curvature of the
+    ellipsoid at the origin in that direction (meridian for North, prime
+    vertical for East). The two angles are then applied on a sphere with
+    :func:`inverted_haversine`. This approximation is intended for distances
+    that are small compared with the size of the Earth.
+
+    Parameters
+    ----------
+    lat0 : float
+        Origin latitude coordinate, in degrees.
+    lon0 : float
+        Origin longitude coordinate, in degrees.
+    x : float, numpy.ndarray
+        Distance from the origin towards East, in meters.
+    y : float, numpy.ndarray
+        Distance from the origin towards North, in meters.
+    semi_major_axis : float, optional
+        Semi-major axis of the ellipsoid, in meters. Default is WGS84.
+    flattening : float, optional
+        Flattening of the ellipsoid. Default is WGS84.
+
+    Returns
+    -------
+    lat1 : float, numpy.ndarray
+        New latitude coordinate, in degrees.
+    lon1 : float, numpy.ndarray
+        New longitude coordinate, in degrees.
+    """
+    eccentricity_squared = flattening * (2 - flattening)
+    w_squared = 1 - eccentricity_squared * np.sin(np.deg2rad(lat0)) ** 2
+    prime_vertical_radius = semi_major_axis / np.sqrt(w_squared)
+    meridian_radius = prime_vertical_radius * (1 - eccentricity_squared) / w_squared
+
+    east_angle = x / prime_vertical_radius
+    north_angle = y / meridian_radius
+
+    # On a unit sphere the distance is the angle itself
+    return inverted_haversine(
+        lat0,
+        lon0,
+        np.hypot(east_angle, north_angle),
+        np.rad2deg(np.arctan2(east_angle, north_angle)),
+        earth_radius=1.0,
+    )
+
+
 def mercator_to_wgs84(x, y, earth_radius=6.3781e6):
     """Convert Web Mercator (EPSG:3857) coordinates to WGS84 (EPSG:4326) coordinates.
 
