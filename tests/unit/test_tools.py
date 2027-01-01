@@ -488,3 +488,14 @@ def test_site_geometry_reads_the_environment_and_falls_back_to_wgs84():
     assert _site_geometry(environment) == expected
     assert _site_geometry(StochasticEnvironment(environment, elevation=50)) == expected
     assert _site_geometry(None) == {"height": 0}
+
+
+@pytest.mark.parametrize("elevation", [(1400, 50), [1300, 1500]])
+def test_site_geometry_keeps_the_base_elevation_after_a_draw(elevation):
+    environment = Environment(latitude=33, longitude=-106.97, elevation=1400)
+    stochastic = StochasticEnvironment(environment, elevation=elevation)
+
+    stochastic.create_object()
+
+    assert environment.elevation != 1400
+    assert _site_geometry(stochastic)["height"] == 1400

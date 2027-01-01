@@ -11,7 +11,11 @@ from PIL import UnidentifiedImageError
 
 from rocketpy.plots.monte_carlo_plots import _MonteCarloPlots
 from rocketpy.simulation import MonteCarlo
-from rocketpy.tools import convert_local_extent_to_wgs84, import_optional_dependency
+from rocketpy.tools import (
+    convert_local_extent_to_wgs84,
+    convert_mercator_extent_to_local,
+    import_optional_dependency,
+)
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -430,9 +434,12 @@ def test_background_bounds_use_the_launch_site_ellipsoid(mock_show):
     mock_monte_carlo = MockMonteCarlo(environment=environment)
     contextily = import_optional_dependency("contextily")
 
-    with patch.object(
-        contextily, "bounds2img", wraps=contextily.bounds2img
-    ) as bounds2img:
+    with (
+        patch.object(
+            contextily, "bounds2img", wraps=contextily.bounds2img
+        ) as bounds2img,
+        patch("matplotlib.pyplot.imshow", wraps=plt.imshow) as imshow,
+    ):
         mock_monte_carlo.plots.ellipses(background="satellite")
 
     assert bounds2img.call_args.args == pytest.approx(
@@ -441,4 +448,13 @@ def test_background_bounds_use_the_launch_site_ellipsoid(mock_show):
         ),
         rel=0,
         abs=1e-9,
+    )
+    # The image is placed back in x, y with the same ellipsoid and height
+    _, mercator_extent = contextily.bounds2img(*bounds2img.call_args.args)
+    assert imshow.call_args.kwargs["extent"] == pytest.approx(
+        convert_mercator_extent_to_local(
+            mercator_extent, 33, 253.03, earth_radius=6378137.0, height=1400
+        ),
+        rel=0,
+        abs=1e-6,
     )
