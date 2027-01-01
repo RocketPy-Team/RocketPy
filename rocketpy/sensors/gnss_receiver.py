@@ -108,8 +108,9 @@ class GnssReceiver(ScalarSensor):
             ellipsoid.flattening,
             environment.elevation,
         )
-        # Keep the longitude in [-180, 180) when crossing the antimeridian
-        longitude = (longitude + 180) % 360 - 180
+        # Wrap in the convention of the site longitude: [0, 360) or [-180, 180)
+        lower = 0 if lon > 180 else -180
+        longitude = (longitude - lower) % 360 + lower
 
         self.measurement = (latitude, longitude, altitude)
         self._save_data((time, *self.measurement))
