@@ -162,8 +162,8 @@ class _FakeDataset:
 
 @pytest.mark.parametrize("missing_level, top", [(4, 9200), (0, 5600)])
 def test_max_expected_height_with_a_missing_height(server, missing_level, top):
-    """The top is the highest level that has data. It used to be ``masked`` when
-    the height of the lowest or of the highest level was missing.
+    """The top is the highest level that has data. This file lists levels from
+    the top down, so it used to be ``masked`` when the highest one was missing.
     """
     with netCDF4.Dataset(server.path, "a") as data:
         heights = data.variables["Geopotential_height_isobaric"]

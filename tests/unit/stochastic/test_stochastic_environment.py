@@ -124,3 +124,13 @@ def test_create_object_without_a_member_still_scales_the_construction_value():
     winds = [float(stochastic.create_object().wind_velocity_x(500)) for _ in range(3)]
 
     assert winds == pytest.approx([20.0, 20.0, 20.0], rel=1e-9)
+
+
+def test_reanalysis_without_ensemble_members():
+    """It used to raise an AttributeError for the missing ensemble member."""
+    environment = Environment(elevation=0)
+    environment.atmospheric_model_type = "Reanalysis"
+
+    stochastic = StochasticEnvironment(environment=environment, elevation=(0, 1))
+
+    assert stochastic.create_object().ensemble_member is None

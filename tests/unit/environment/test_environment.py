@@ -113,6 +113,37 @@ def test_select_ensemble_member_out_of_range(member):
     assert env.ensemble_member == 0
 
 
+def test_select_ensemble_member_needs_an_ensemble():
+    """It used to load a member of the previous ensemble, or to raise an
+    AttributeError when there never was one."""
+    env = Environment(elevation=0)
+    with pytest.raises(ValueError, match="no ensemble members"):
+        env.select_ensemble_member(0)
+
+    env.create_ensemble(_user_defined_ensemble_profiles())
+    env.set_atmospheric_model("standard_atmosphere")
+
+    with pytest.raises(ValueError, match="no ensemble members"):
+        env.select_ensemble_member(1)
+    assert env.wind_velocity_x(1000) == 0
+    assert env.to_dict()["height_ensemble"] is None
+
+
+def test_negative_ensemble_member_of_a_saved_environment():
+    """Version 1.14 could save a negative member, which all_info selects again."""
+    env = Environment(elevation=0)
+    env.create_ensemble(_user_defined_ensemble_profiles())
+    env.select_ensemble_member(1)
+    saved = env.to_dict()
+    saved["ensemble_member"] = -1
+
+    loaded = Environment.from_dict(saved)
+
+    assert loaded.ensemble_member == 1
+    loaded.select_ensemble_member(loaded.ensemble_member)
+    assert loaded.wind_velocity_x(1100) == pytest.approx(5)
+
+
 @pytest.mark.parametrize("missing_level, top", [(0, 2100), (-1, 1100)])
 def test_ensemble_max_expected_height_with_a_missing_height(missing_level, top):
     """The top is the highest level that has data. It used to be ``masked`` when
