@@ -1,5 +1,6 @@
 import base64
 import pathlib
+import re
 
 import numpy as np
 import pytest
@@ -150,7 +151,7 @@ def test_load_from_eng_file(generic_motor):
     burn_time = (0, 3.9)
     dry_mass = 5.231 - 3.101  # 2.130 kg
     propellant_initial_mass = 3.101
-    chamber_radius = 75 / 1000
+    chamber_radius = 75 / 2 / 1000  # half of the 75 mm diameter
     chamber_height = 757 / 1000
     nozzle_radius = chamber_radius * 0.85  # 85% of chamber radius
 
@@ -207,7 +208,7 @@ def test_load_from_rse_file(generic_motor):
     assert generic_motor.propellant_initial_mass == 0.0207
     assert generic_motor.burn_time == (0.0, 2.2)
     assert generic_motor.nozzle_radius == 0.00
-    assert generic_motor.chamber_radius == 0.024
+    assert generic_motor.chamber_radius == 0.012  # half of the 24 mm diameter
     assert generic_motor.chamber_height == 0.07
 
     # Check the thrust curve values
@@ -249,9 +250,9 @@ EXPECTED_MOTOR_SPECS = {
     "burn_time": (0, 3.9),
     "dry_mass": 2.130,
     "propellant_initial_mass": 3.101,
-    "chamber_radius": 75 / 1000,
+    "chamber_radius": 75 / 2 / 1000,
     "chamber_height": 757 / 1000,
-    "nozzle_radius": (75 / 1000) * 0.85,
+    "nozzle_radius": (75 / 2 / 1000) * 0.85,
     "average_thrust": 1545.218,
     "total_impulse": 6026.350,
     "max_thrust": 2200.0,
@@ -525,3 +526,66 @@ def test_generic_motor_rejects_non_finite_dry_inertia():
             center_of_dry_mass_position=0.3,
             dry_inertia=(float("nan"), 0.125, 0.002),
         )
+
+
+def test_generic_motor_keeps_a_dry_mass_position_of_zero():
+    """Zero used to count as "not given" and was replaced by the position of
+    the chamber.
+    """
+    motor = GenericMotor(
+        thrust_source=2000,
+        burn_time=3,
+        chamber_radius=0.033,
+        chamber_height=0.6,
+        chamber_position=0.5,
+        propellant_initial_mass=2.9,
+        nozzle_radius=0.033,
+        dry_mass=1.8,
+        center_of_dry_mass_position=0,
+    )
+
+    assert motor.center_of_dry_mass_position == 0
+    # Only the dry mass is left after the burn
+    assert motor.center_of_mass(3) == pytest.approx(0)
+
+
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "nozzle_radius",
+        "chamber_radius",
+        "chamber_height",
+        "propellant_initial_mass",
+        "dry_mass",
+    ],
+)
+@pytest.mark.parametrize(
+    "loader, file_name",
+    [
+        ("load_from_eng_file", "data/motors/cesaroni/Cesaroni_M1670.eng"),
+        ("load_from_rse_file", "data/motors/rse_example/rse_motor_example_file.rse"),
+    ],
+)
+def test_motor_file_loaders_keep_an_explicit_zero(loader, file_name, parameter):
+    """Zero used to count as "not given" and was replaced by the value in the
+    motor file.
+    """
+    motor = getattr(GenericMotor, loader)(file_name, **{parameter: 0})
+
+    assert getattr(motor, parameter) == 0
+
+
+def test_load_from_rse_file_halves_the_exit_diameter(tmp_path):
+    """The exit diameter used to be taken as the nozzle radius. The example
+    file has no exit diameter, so one is written here.
+    """
+    with open(
+        "data/motors/rse_example/rse_motor_example_file.rse", encoding="utf-8"
+    ) as file:
+        content = re.sub(r'exitDia="[^"]*"', 'exitDia="10."', file.read())
+    rse_file = tmp_path / "motor.rse"
+    rse_file.write_text(content, encoding="utf-8")
+
+    motor = GenericMotor.load_from_rse_file(str(rse_file))
+
+    assert motor.nozzle_radius == pytest.approx(0.005)
