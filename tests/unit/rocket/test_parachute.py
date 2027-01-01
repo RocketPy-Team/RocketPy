@@ -395,6 +395,34 @@ def test_the_apogee_trigger_is_the_one_an_event_uses():
     )
 
 
+def test_an_event_given_as_a_trigger_gives_the_parachute_its_condition():
+    moment = Event.at_altitude_agl(300.0, descending=True)
+    parachute = Parachute(
+        name="Main", cd_s=1.0, trigger=moment, sampling_rate=100, lag=0
+    )
+
+    assert parachute.triggerfunc is moment.trigger
+
+
+@pytest.mark.parametrize("allow_pickle", [True, False])
+def test_a_parachute_given_an_event_is_saved(allow_pickle):
+    parachute = Parachute(
+        name="Main",
+        cd_s=1.0,
+        trigger=Event.at_altitude_agl(300.0, descending=True),
+        sampling_rate=100,
+        lag=0,
+    )
+
+    saved = parachute.to_dict(allow_pickle=allow_pickle)
+
+    if allow_pickle:
+        loaded = Parachute.from_dict(saved)
+        assert loaded.triggerfunc({"height_agl": 200.0, "canonical_state": [0] * 13})
+    else:
+        assert saved["trigger"] == "Event"
+
+
 @pytest.mark.parametrize(
     "trigger, expects_udot",
     [

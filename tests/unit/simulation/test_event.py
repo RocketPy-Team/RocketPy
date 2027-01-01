@@ -65,6 +65,10 @@ def _always_true(_context):
     return True
 
 
+def _true_from_1_s(context):
+    return context["time"] >= 1.0
+
+
 def _trigger_on_positive_vz(context):
     return context["state"][5] > 0
 
@@ -280,7 +284,7 @@ def test_exact_time_configuration_rejects_invalid_solver_and_sampling_mix():
 
     with pytest.raises(
         TypeError,
-        match="disable_on must be None, a string preset, a number, or a callable",
+        match="disable_on must be None, a string preset, a number, a callable or",
     ):
         Event(callback=_callback_record_kwargs, disable_on=[])
 
@@ -740,10 +744,12 @@ def test_call_falls_back_to_sampled_time_when_exact_time_solver_fails():
 
     event = Event(
         callback=_callback_record_kwargs,
-        trigger=_always_true,
+        trigger=_true_from_1_s,
         exact_time_function=_exact_time_function,
         exact_time_config={"solver": "linear"},
     )
+    # Checked at the start of the step, where its trigger does not hold yet
+    event(_context(flight=flight, phase=phase, time=0.0, state=previous_state[1:]))
 
     with pytest.warns(UserWarning):
         result = event(
@@ -769,10 +775,16 @@ def test_exact_time_failure_warning_says_where_and_why():
     )
     event = Event(
         callback=_callback_record_kwargs,
-        trigger=_always_true,
+        trigger=_true_from_1_s,
         exact_time_function=_exact_time_function,
         exact_time_config={"solver": "linear", "target": 5.0},
         name="Vertical speed 5 m/s",
+    )
+    # Checked at the start of the step, where its trigger does not hold yet
+    event(
+        _context(
+            flight=flight, phase=phase, time=0.0, state=_sample_state(0.0, 1.0)[1:]
+        )
     )
 
     with pytest.warns(UserWarning) as record:
@@ -794,7 +806,7 @@ def test_exact_time_failure_warning_says_where_and_why():
 
 def test_exact_time_falls_back_when_solution_history_is_short():
     """Without a stored step there is nothing to search, so the event fires at
-    the sampled time with a warning."""
+    the sampled time. No warning: the moment is not in a step that was flown."""
 
     event = Event(
         callback=_callback_record_kwargs,
@@ -805,7 +817,8 @@ def test_exact_time_falls_back_when_solution_history_is_short():
     flight = SimpleNamespace(solution=[_sample_state(0.0, 1.0)])
     phase = _FakePhase(_linear_interpolator)
 
-    with pytest.warns(UserWarning, match="no solver step to search"):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
         event(_context(flight=flight, phase=phase, time=0.0, state=np.zeros(13)))
 
     assert event.triggered_times == [0.0]
@@ -2285,3 +2298,48 @@ def test_an_event_turned_off_for_good_is_no_longer_checked():
     _apply(flight, phase, 2.0, lambda commands, _: commands.disable(), every_step)
 
     assert every_step not in split_events(flight)[0]
+
+
+def test_a_named_trigger_brings_its_exact_moment_only_without_a_sampling_rate():
+    by_step = Event(callback=_callback_record_kwargs, trigger="apogee")
+    sampled = Event(
+        callback=_callback_record_kwargs, trigger="apogee", sampling_rate=10
+    )
+
+    assert by_step.trigger is Event.at_apogee().trigger
+    assert by_step.exact_time_function is Event.at_apogee().exact_time_function
+    assert sampled.exact_time_function is None
+
+
+def test_an_exact_time_function_given_with_a_named_trigger_is_the_one_used():
+    event = Event(
+        callback=_callback_record_kwargs,
+        trigger="apogee",
+        exact_time_function=_exact_time_function,
+    )
+
+    assert event.exact_time_function is _exact_time_function
+
+
+def test_an_event_given_as_a_trigger_gives_its_condition_and_exact_moment():
+    moment = Event.at_altitude_agl(100.0, callback=lambda context: None)
+    event = Event(callback=_callback_record_kwargs, trigger=moment)
+
+    assert event.trigger is moment.trigger
+    assert event.exact_time_function is moment.exact_time_function
+    assert event.callback is _callback_record_kwargs
+
+
+def test_an_event_given_as_a_gate_gives_its_condition():
+    moment = Event.at_time(2.0)
+    event = Event(callback=_callback_record_kwargs, enable_on=moment, disable_on=moment)
+
+    assert event.enable_on is moment.trigger
+    assert event.disable_on is moment.trigger
+
+
+def test_an_event_without_a_trigger_given_as_a_gate_always_holds():
+    always = Event(callback=_callback_record_kwargs)
+    event = Event(callback=_callback_record_kwargs, enable_on=always)
+
+    assert event.enable_on({}) is True

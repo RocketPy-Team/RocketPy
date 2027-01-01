@@ -161,7 +161,7 @@ class StochasticGenericMotor(StochasticMotorModel):
             GenericMotor object with the randomly generated input arguments.
         """
         generated_dict = next(self.dict_generator())
-        return GenericMotor(
+        motor = GenericMotor(
             thrust_source=generated_dict["thrust_source"],
             burn_time=(
                 generated_dict["burn_start_time"],
@@ -192,3 +192,8 @@ class StochasticGenericMotor(StochasticMotorModel):
             ],
             interpolation_method=generated_dict["interpolate"],
         )
+        # Thrust effectors have no stochastic version, so each motor gets
+        # the same ones
+        for effector in self.obj.effectors:
+            motor.add_effector(effector)
+        return motor

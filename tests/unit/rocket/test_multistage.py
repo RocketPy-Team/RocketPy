@@ -8,6 +8,7 @@ import pytest
 from rocketpy import (
     ContinuousController,
     Controller,
+    Environment,
     Event,
     ForceEffector,
     GenericSurface,
@@ -840,8 +841,15 @@ def test_every_stage_with_a_stage_above_it_can_separate():
     ]
 
 
+def _waits_for_ignition(stack, stage):
+    """Whether the copy of the separation of ``stage`` that a Flight of
+    ``stack`` is given is among the events of the stages not ignited yet."""
+    copy = stack.staging_event("separation", stage, stage.separation).event
+    return any(copy is event for event in stack.rocket._events_of_unlit_stages)
+
+
 def test_a_separation_after_burnout_waits_for_its_own_stage_to_fire():
-    # Event.after_burnout counts from the stage's own motor, so it does not race
+    # Event.after_burnout counts from the stage's own motor, so it cannot fire
     # while a stage below is the one firing, nor while its stage coasts unlit.
     booster, sustainer, kick = _three_stage_vehicle()
     booster.separation = Event.after_burnout(0.5)
@@ -855,15 +863,39 @@ def test_a_separation_after_burnout_waits_for_its_own_stage_to_fire():
     coasting = _Stack(vehicle, (sustainer, kick), ())
     ((ignited, _),) = coasting.ignite(4.0)
 
-    assert [(kind, body) for kind, body, _ in stacked.pending_events()] == [
-        ("separation", booster)
-    ]
-    assert [(kind, body) for kind, body, _ in coasting.pending_events()] == [
-        ("ignition", sustainer)
-    ]
-    assert [(kind, body.name) for kind, body, _ in ignited.pending_events()] == [
-        ("separation", "sustainer")
-    ]
+    assert not _waits_for_ignition(stacked, booster)
+    assert _waits_for_ignition(stacked, sustainer)
+    assert _waits_for_ignition(coasting, sustainer)
+    assert not _waits_for_ignition(ignited, ignited.stages[0])
+    # Past the booster's burnout, the burnout the sustainer waits for has not
+    # happened
+    waiting = stacked.staging_event("separation", sustainer, sustainer.separation)
+    state = [0, 0, 100, 0, 0, 10, 1, 0, 0, 0, 0, 0, 0]
+    assert not waiting.is_true_at([30.0, *state], stacked.rocket, Environment())
+
+
+def test_the_events_of_a_stage_are_marked_until_the_stage_ignites():
+    booster_rocket = _stage_rocket(0.08, 1.5, fins=True)
+    sustainer_rocket = _stage_rocket(0.06, 1.2, nose=True)
+    booster_rocket.add_controller(Controller(lambda context: None, 5, name="Low"))
+    sustainer_rocket.add_controller(Controller(lambda context: None, 5, name="High"))
+    sustainer_rocket.add_parachute("main", 1.0, Event.after_burnout(2.0))
+    booster = Stage("booster", booster_rocket)
+    sustainer = Stage(
+        "sustainer", sustainer_rocket, position=1.6, ignition=Event.at_time(4)
+    )
+    vehicle = MultiStageRocket([booster, sustainer])
+
+    def marked(*stages, **options):
+        rocket = vehicle._flight_rocket(stages, **options)
+        return [event.name for event in rocket._events_of_unlit_stages]
+
+    assert marked(booster, sustainer) == ["High"]
+    assert marked(booster, sustainer, unlit=True) == ["Low", "High"]
+    # Alone and unlit, the sustainer flies with its parachute
+    assert marked(sustainer, unlit=True) == ["High", "main Parachute Deployment"]
+    # The list is only on a Rocket built for a configuration
+    assert not hasattr(sustainer_rocket, "_events_of_unlit_stages")
 
 
 def test_stages_next_to_each_other_are_a_configuration():
@@ -964,6 +996,41 @@ def test_a_stage_whose_ends_are_unknown_gets_no_span():
     stage_spans, _ = vehicle.plots._stage_and_deployable_positions(vehicle.stages)
 
     assert stage_spans == []
+
+
+def test_a_stage_with_no_nose_cone_ends_where_the_stage_above_starts():
+    # A lower stage has fins and no nose cone. With no length given, its top
+    # is the bottom of the stage above it, so the drawing shades it too.
+    def fins_only():
+        rocket = Rocket(
+            radius=0.05,
+            mass=1.0,
+            inertia=(0.1, 0.1, 0.002),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.3,
+        )
+        rocket.add_trapezoidal_fins(
+            n=3, root_chord=0.1, tip_chord=0.04, span=0.05, position=0.1
+        )
+        return rocket
+
+    top = _stage_rocket(0.05, 1.2, nose=True, fins=True)
+    vehicle = MultiStageRocket(
+        stages=[
+            Stage("booster", fins_only()),
+            Stage("sustainer", fins_only(), position=1.0),
+            Stage("third", top, position=2.1),
+        ]
+    )
+
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(vehicle.stages)
+
+    assert stage_spans == [
+        ("booster", pytest.approx(0.0), pytest.approx(1.0)),
+        ("sustainer", pytest.approx(1.0), pytest.approx(2.1)),
+        ("third", pytest.approx(2.1), pytest.approx(3.3)),
+    ]
 
 
 def test_draw_does_not_connect_a_tube_across_a_stage_boundary():
@@ -1504,7 +1571,15 @@ def test_add_deployable_rejects_invalid_inputs(position, deployable, error, mess
 
 def _rocket_with_every_part():
     """A Rocket with one of every part a Rocket can be given."""
-    rocket = _stage_rocket(0.1, 1.5, nose=True, fins=True)
+    motor = PointMassMotor(
+        thrust_source=150, dry_mass=0.2, propellant_initial_mass=0.3, burn_time=1
+    )
+    motor.add_effector(
+        ThrustEffector(
+            lambda thrust, nozzle, conditions: (thrust, nozzle), name="Gimbal"
+        )
+    )
+    rocket = _stage_rocket(0.1, 1.5, nose=True, fins=True, motor=motor)
     rocket.add_tail(top_radius=0.1, bottom_radius=0.08, length=0.05, position=0.0)
     rocket.set_rail_buttons(0.5, 0.2)
     rocket.add_parachute("main", 1.0, "apogee")
@@ -1516,11 +1591,6 @@ def _rocket_with_every_part():
     )
     rocket.add_effector(
         ForceEffector(lambda conditions: ([0, 0, 0], [0, 0, 0]), name="RCS"), 0.8
-    )
-    rocket.add_effector(
-        ThrustEffector(
-            lambda thrust, nozzle, conditions: (thrust, nozzle), name="Gimbal"
-        )
     )
     rocket.add_controller(Controller(lambda context: None, 5, name="Computer"))
     rocket.add_controller(
@@ -1561,7 +1631,9 @@ PART_RULES = {
     "_sensor_events": "carried: with the sensors",
     "_controllers": "carried: every stage's",
     "_continuous_controllers": "carried: every stage's",
-    "effectors": "carried: every stage's, at its place, see effector rule",
+    "effectors": "carried: every stage's, at its place, and a stand-in that "
+    "pushes nothing for each thrust effector of a stage that does not fire "
+    "and each control surface a full_body replaces",
     "cm_eccentricity_x": "carried: lone stage's, else mass-weighted",
     "cm_eccentricity_y": "carried: as cm_eccentricity_x",
     "cp_eccentricity_x": "carried: one offset from the center line, else raise",
@@ -1609,7 +1681,6 @@ PART_RULES = {
             "_surfaces_at_center_of_dry_mass",
             "_effector_points",
             "_force_effectors",
-            "_thrust_effectors",
             "_aerodynamic_center",
             "_aerodynamic_center_yaw",
             "_aerodynamic_center_stamp",
@@ -1820,20 +1891,150 @@ def test_stacked_stages_with_different_cp_eccentricities_are_refused():
         vehicle._flight_rocket(tuple(vehicle.stages))
 
 
-def test_a_thrust_effector_on_a_stage_riding_a_firing_stage_is_refused():
-    booster = Stage("booster", _stage_rocket(0.08, 1.5, fins=True))
-    sustainer_rocket = _stage_rocket(0.06, 1.2, nose=True)
-    sustainer_rocket.add_effector(
-        ThrustEffector(lambda thrust, nozzle, conditions: (thrust, nozzle), name="TVC")
+def _stage_with_thrust_vectoring(name, radius, length, **parts):
+    """A Stage whose motor has a thrust effector named ``"<name> TVC"`` with
+    one control, ``angle``."""
+    motor = PointMassMotor(
+        thrust_source=150, dry_mass=0.2, propellant_initial_mass=0.3, burn_time=1
     )
+    motor.add_effector(
+        ThrustEffector(
+            lambda thrust, nozzle, angle, conditions: (thrust, nozzle),
+            controls=("angle",),
+            name=f"{name} TVC",
+        )
+    )
+    return _stage_rocket(radius, length, motor=motor, **parts)
+
+
+def test_a_thrust_effector_acts_only_while_its_own_motor_is_the_one_firing():
+    booster_rocket = _stage_with_thrust_vectoring("booster", 0.08, 1.5, fins=True)
+    sustainer_rocket = _stage_with_thrust_vectoring("sustainer", 0.06, 1.2, nose=True)
+    booster = Stage("booster", booster_rocket)
+    sustainer = Stage("sustainer", sustainer_rocket, position=1.6)
+    vehicle = MultiStageRocket([booster, sustainer])
+    (booster_tvc,) = booster_rocket.motor.effectors
+
+    firing = vehicle._flight_rocket((booster, sustainer))
+    coasting = vehicle._flight_rocket((booster, sustainer), unlit=True)
+
+    # The booster's acts on the thrust while the booster fires, and no one's
+    # while the stack coasts
+    assert firing.motor.effectors == [booster_tvc]
+    assert coasting.motor.effectors == []
+    # Either way, the controllers of both stages find their controls
+    for stack in (firing, coasting):
+        assert set(stack.control_names) == {
+            "booster_tvc.angle",
+            "sustainer_tvc.angle",
+        }
+    # The one that does not act is an effector of the stack that pushes nothing
+    (stand_in,) = firing.effectors.get_components()
+    assert stand_in.name == "sustainer TVC"
+    assert stand_in.force_and_moment([0.1], None) == ((0, 0, 0), (0, 0, 0))
+    # Alone, the sustainer flies as its own Rocket
+    assert vehicle._flight_rocket((sustainer,)) is sustainer_rocket
+
+
+def test_a_thrust_effector_that_does_not_act_keeps_its_limits_and_states():
+    class Servo(ThrustEffector):
+        """An effector whose angle moves toward its command."""
+
+        states = ("angle",)
+
+        def thrust_and_nozzle(self, thrust, nozzle, controls, conditions):
+            return thrust, nozzle
+
+        def initial_states(self):
+            return [0.02]
+
+        def state_derivative(self, states, commands, conditions):
+            return [5 * (commands[0] - states[0])]
+
+    booster = Stage("booster", _stage_rocket(0.08, 1.5, fins=True))
+    sustainer_rocket = _stage_with_thrust_vectoring("sustainer", 0.06, 1.2, nose=True)
+    servo = Servo(
+        controls=("angle",), control_limits={"angle": (-0.1, 0.1)}, name="Servo"
+    )
+    sustainer_rocket.motor.add_effector(servo)
+    sustainer = Stage("sustainer", sustainer_rocket, position=1.6)
+
+    stack = MultiStageRocket([booster, sustainer])._flight_rocket((booster, sustainer))
+
+    (stand_in,) = stack._parts_with_states
+    assert stand_in is not servo
+    assert stand_in.control_limits == {"angle": (-0.1, 0.1)}
+    assert stand_in._state_names() == ("servo_angle",)
+    assert stand_in.initial_states() == [0.02]
+    assert stand_in.state_derivative([0.02], [0.1], None) == pytest.approx([0.4])
+
+
+def test_stages_whose_thrust_effectors_share_a_name_are_refused():
+    rockets = [
+        _stage_with_thrust_vectoring("same", 0.08, 1.5, fins=True),
+        _stage_with_thrust_vectoring("same", 0.06, 1.2, nose=True),
+    ]
+    vehicle = MultiStageRocket(
+        [Stage("booster", rockets[0]), Stage("sustainer", rockets[1], position=1.6)]
+    )
+
+    with pytest.raises(ValueError, match="both have controls"):
+        vehicle._flight_rocket(tuple(vehicle.stages))
+
+
+def _canards(coefficient="cl"):
+    return GenericSurface(
+        0.01,
+        0.1,
+        {coefficient: lambda mach, deflection: deflection},
+        name="Canards",
+        controls=("deflection",),
+    )
+
+
+def test_a_control_surface_a_full_body_model_replaces_keeps_its_controls():
+    booster, sustainer = _two_stage_vehicle()
+    canards = _canards()
+    sustainer.rocket.add_surfaces(canards, 0.3)
+    vehicle = MultiStageRocket([booster, sustainer])
+    vehicle.set_aerodynamics("booster", "sustainer", full_body=_body_model(0.1))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the model has no yaw coefficients
+        stack = vehicle._flight_rocket((booster, sustainer))
+
+    # It makes no force, and its controller still finds its control
+    assert canards not in [surface for surface, *_ in stack.aerodynamic_surfaces]
+    assert stack.control_names == ("canards.deflection",)
+
+
+def test_a_full_body_model_with_the_controls_of_a_surface_takes_its_place():
+    booster, sustainer = _two_stage_vehicle()
+    sustainer.rocket.add_surfaces(_canards(), 0.3)
+    model = _canards("cN")
+    vehicle = MultiStageRocket([booster, sustainer])
+    vehicle.set_aerodynamics("booster", "sustainer", full_body=model)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # the model has no yaw coefficients
+        stack = vehicle._flight_rocket((booster, sustainer))
+
+    assert stack.controllables == (model,)
+
+
+def test_stages_whose_sensors_share_a_name_are_refused():
+    booster_rocket = _stage_rocket(0.08, 1.5, fins=True)
+    sustainer_rocket = _stage_rocket(0.06, 1.2, nose=True)
+    booster_rocket.add_sensor(Barometer(sampling_rate=10), 0.4)
+    sustainer_rocket.add_sensor(Barometer(sampling_rate=10), 0.4)
+    booster = Stage("booster", booster_rocket)
     sustainer = Stage("sustainer", sustainer_rocket, position=1.6)
     vehicle = MultiStageRocket([booster, sustainer])
 
-    with pytest.raises(NotImplementedError, match="TVC"):
+    with pytest.raises(ValueError, match="both have a sensor named 'Barometer'"):
         vehicle._flight_rocket((booster, sustainer))
-    # Alone, or riding an unlit stage, its motor is the only one: fine
+    # Each flies alone with its own
     assert vehicle._flight_rocket((sustainer,)) is sustainer_rocket
-    assert vehicle._flight_rocket((booster, sustainer), unlit=True).effectors
 
 
 def test_a_stage_with_a_payload_aboard_keeps_its_full_drag_coefficient():

@@ -120,7 +120,7 @@ class PointMassMotor(Motor):
 
     @classmethod
     def from_dict(cls, data):
-        return cls(
+        motor = cls(
             thrust_source=data["thrust_source"],
             dry_mass=data["dry_mass"],
             propellant_initial_mass=data["propellant_initial_mass"],
@@ -128,3 +128,5 @@ class PointMassMotor(Motor):
             propellant_final_mass=data.get("propellant_final_mass"),
             interpolation_method=data["interpolate"],
         )
+        motor._add_saved_effectors(data)
+        return motor

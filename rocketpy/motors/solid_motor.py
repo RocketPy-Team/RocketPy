@@ -908,7 +908,7 @@ class SolidMotor(Motor):
 
     @classmethod
     def from_dict(cls, data):
-        return cls(
+        motor = cls(
             thrust_source=data["thrust_source"],
             dry_mass=data["dry_mass"],
             dry_inertia=(
@@ -937,3 +937,5 @@ class SolidMotor(Motor):
             only_radial_burn=data.get("only_radial_burn", False),
             grains_bonded=data.get("grains_bonded", True),
         )
+        motor._add_saved_effectors(data)
+        return motor

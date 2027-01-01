@@ -79,7 +79,7 @@ the new thrust and the new nozzle exit position:
         turned = [thrust[2] * math.sin(pitch), thrust[1], thrust[2] * math.cos(pitch)]
         return turned, nozzle
 
-    rocket.add_effector(
+    motor.add_effector(
         ThrustEffector(
             vanes,
             controls=("pitch",),
@@ -87,9 +87,14 @@ the new thrust and the new nozzle exit position:
             name="Vanes",
         )
     )
+    rocket.add_motor(motor, position=0)
 
 A gimbal also moves the nozzle exit, so its function returns the moved
 position.
+
+A thrust effector belongs to the motor whose thrust it changes, so it is added
+to the motor, before the motor is added to the rocket. Its control inputs are
+listed in ``rocket.control_names`` with the others.
 
 The conditions
 ~~~~~~~~~~~~~~

@@ -7,21 +7,12 @@ from copy import deepcopy
 from numbers import Real
 
 from ...tools import copied_value
+from . import event_presets
 from .commands import Commands
 from .event_context import EventContext, refresh_event_kwargs
 from .exact_time_solvers import SOLVERS
 
 logger = logging.getLogger(__name__)
-
-# The conditions a trigger, ``enable_on`` and ``disable_on`` can name. Each
-# holds from that moment on.
-PRESETS = {
-    # Coming down and above the ground
-    "apogee": lambda context: (
-        context["canonical_state"][5] <= 0 < context["height_agl"]
-    ),
-    "burnout": lambda context: context["time"] >= context["rocket"].motor.burn_out_time,
-}
 
 
 class Event:
@@ -41,7 +32,7 @@ class Event:
     motion, add other events or end the flight.
 
     For the common moments of a flight there are ready-made events, built
-    with :meth:`Event.at_time`, :meth:`Event.at_altitude`,
+    with :meth:`Event.at_time`, :meth:`Event.at_altitude_agl`,
     :meth:`Event.at_apogee` and :meth:`Event.after_burnout`. Each fires once,
     at the exact moment its condition is met. In a flight that starts after
     that moment, it fires at the first step.
@@ -97,17 +88,21 @@ class Event:
             ``context.time``, ``context.state.vz``, ``context.height_agl``,
             ``context.sensors.barometer.pressure``. What the callback returns
             is ignored.
-        trigger : callable, str or float, optional
+        trigger : callable, str, float or Event, optional
             The condition that fires the event. One of:
 
             - a function ``trigger(context)`` that returns ``True`` when the
               event should fire, given the same ``context`` as ``callback``;
             - ``"apogee"`` (the rocket is coming down and above the ground)
               or ``"burnout"`` (the motor has burned out);
-            - a number, the simulation time in s from which it fires.
+            - a number, the simulation time in s from which it fires;
+            - another Event. This one then fires at the moment it names.
 
-            ``"apogee"``, ``"burnout"`` and a time stay ``True`` from that
-            moment on, so the event fires at every check after it. Set
+            ``"apogee"``, ``"burnout"`` and a time name the same moments as
+            :meth:`Event.at_apogee`, ``Event.after_burnout(0)`` and
+            :meth:`Event.at_time`. An event without a ``sampling_rate`` fires
+            at the exact moment, as those do. The condition then stays
+            ``True``, so the event fires again at every check after it. Set
             ``trigger_only_once=True`` to fire once.
             Default ``None``: the event fires every time it is checked.
         sampling_rate : float, optional
@@ -151,15 +146,18 @@ class Event:
             It can be changed after the event is built, ``event.enabled =
             False``, and every flight from then on starts that way.
             Defaults to ``True``.
-        enable_on : str, float or callable, optional
+        enable_on : str, float, callable or Event, optional
             When a disabled event is turned on: ``"apogee"``, ``"burnout"``, a
-            simulation time in s, or a function ``f(context)`` that returns
-            ``True`` when the event should be turned on. The times it happens
+            simulation time in s, a function ``f(context)`` that returns
+            ``True`` when the event should be turned on, or another Event,
+            whose condition is used and whose callback is not. The condition
+            is read when the event is checked, so the event is turned on at
+            the first check after the moment. The times it happens
             are kept in ``event.enabled_times``. An event is not turned on
             while its ``disable_on`` condition holds, so ``enable_on=10`` with
             ``disable_on=12`` runs it from 10 s to 12 s. Default ``None``,
             never.
-        disable_on : str, float or callable, optional
+        disable_on : str, float, callable or Event, optional
             When the event is turned off, in the same forms as ``enable_on``.
             The times it happens are kept in ``event.disabled_times``. Default
             ``None``, never.
@@ -239,7 +237,9 @@ class Event:
         """
         self.callback = self.__validate_callback(callback)
         self.name = name
-        self.trigger = self.__validate_trigger(trigger) if trigger is not None else None
+        self.trigger, exact_time_of_trigger = None, None
+        if trigger is not None:
+            self.trigger, exact_time_of_trigger = self.__validate_trigger(trigger)
         self.memory = memory if memory is not None else {}
         self._output_defaults = self.__validate_outputs(outputs)
         self._outputs = deepcopy(self._output_defaults)
@@ -276,17 +276,22 @@ class Event:
         self.disable_on = self.__validate_gate_condition(disable_on, "disable_on")
         self.enable_on = self.__validate_gate_condition(enable_on, "enable_on")
 
-        self.exact_time_function = (
-            None
-            if exact_time_function is None
-            else self.__validate_context_function(
+        if exact_time_function is not None:
+            self.exact_time_function = self.__validate_context_function(
                 exact_time_function, "exact_time_function"
             )
-        )
+        elif self.sampling_rate is None:
+            # A trigger that names a moment brings the function that finds it
+            self.exact_time_function = exact_time_of_trigger
+        else:
+            self.exact_time_function = None
+        # Whether the trigger held at the last check. The exact time is looked
+        # for when it turns true, not at each check while it stays true.
+        self._trigger_held = False
         self.exact_time_config = dict(exact_time_config or {})
         self.__validate_exact_time_config(self.exact_time_config)
 
-        if self.exact_time_function is not None and self.sampling_rate is not None:
+        if exact_time_function is not None and self.sampling_rate is not None:
             raise ValueError(
                 "exact_time_function is only supported for an event without a "
                 "sampling_rate."
@@ -386,6 +391,7 @@ class Event:
         context.bind(self)
         self.commands.reset()
         if not self._enabled and self._call_enable_on(context) is False:
+            self._trigger_held = False
             return None
         # Kept for the next check, fired or not. Read from the context now,
         # since it is rewritten during the step, and before the trigger, so a
@@ -410,7 +416,12 @@ class Event:
         if self.trigger is not None and not self.trigger(context):
             self._log(triggered=False, context=context)
             self._previous_check_values = check
+            self._trigger_held = False
             return None
+        # A trigger that already held at the last check turned true before
+        # this step, so there is no moment to look for in it
+        find_time = find_time and not self._trigger_held
+        self._trigger_held = self.trigger is not None
         return (self._call_exact_time(context) if find_time else context), check
 
     def _call_callback(self, context, check):
@@ -491,14 +502,14 @@ class Event:
         EventContext
             A copy of ``context`` at the event time, which the callback is given.
             ``context`` itself is shared with the other events of this step and
-            is left as it is.
+            is left as it is. ``context`` itself when there is no moment to
+            find: the event fired before the first solver step, or its trigger
+            may have turned true before the step.
         """
         solution = context._solution  # pylint: disable=protected-access
-        if len(solution) < 2:
-            raise ValueError(
-                "It fired before the first solver step, so there is no solver "
-                "step to search."
-            )
+        if solution is None or len(solution) < 2:
+            # Checked by hand or before the first solver step
+            return context
 
         # From the row the step started at, not the row before its end: an
         # event checked earlier in this step may have inserted its own row
@@ -555,6 +566,11 @@ class Event:
                     "A smaller max_time_step on the Flight makes the solver steps "
                     "shorter, which usually avoids this."
                 )
+            elif self._previous_check_values[1] != t0:
+                # No crossing, and the event was not checked at the start of
+                # the step: this is its first check, or its first since it was
+                # turned on. Its trigger may have turned true before the step.
+                return context
             else:
                 hint = (
                     "The trigger fired in a step where exact_time_function did "
@@ -700,6 +716,8 @@ class Event:
         set since, its memory and outputs are back at the values it was built
         with, and its records and the times it fired or was turned on and off
         are cleared. A flight calls this on each of its events when it starts.
+        A flight that goes on from another then gives the event what it ended
+        that one with (see ``initial_solution`` in :class:`rocketpy.Flight`).
         """
         self.commands.reset()
         self._enabled = self._initial_enabled
@@ -715,6 +733,28 @@ class Event:
         # last check of the flight before
         self._previous_check_values = (None, None, None, ())
         self._previous_state_cache = None
+        self._trigger_held = False
+
+    def _ending_state(self):
+        """Return what a flight that goes on from the one the event last flew
+        in starts the event with: whether it is enabled, its memory and its
+        outputs, as they are now.
+
+        They are not copied. :meth:`reset` gives the event a new memory and
+        new outputs, so these stay as they are, and :meth:`_start_with` copies
+        them."""
+        return {
+            "enabled": self._enabled,
+            "memory": self.memory,
+            "outputs": self._outputs,
+        }
+
+    def _start_with(self, state):
+        """Start a flight as ``state``, from :meth:`_ending_state`, says, in
+        place of what :meth:`reset` set."""
+        self._enabled = state["enabled"]
+        self.memory = deepcopy(state["memory"])
+        self._outputs = deepcopy(state["outputs"])
 
     # When the flight checks the event
 
@@ -769,25 +809,30 @@ class Event:
         return self.__validate_context_function(callback, "Callback function")
 
     def __validate_trigger(self, trigger):
-        """Return the trigger as a function of the context: the one given, the
-        condition a preset names, or "the time has reached this number"."""
+        """Return the trigger as a function of the context, and the function
+        that finds its exact time or ``None``. The trigger is the one given,
+        the condition of the moment a string or a number names, or the
+        condition of an Event. The last two bring their exact time."""
         if isinstance(trigger, str):
-            if trigger not in PRESETS:
+            if trigger not in event_presets.PRESETS:
                 raise ValueError(
                     f"Unknown trigger preset: {trigger!r}. Supported presets: "
-                    f"{list(PRESETS.keys())}"
+                    f"{list(event_presets.PRESETS)}"
                 )
-            return PRESETS[trigger]
+            return event_presets.PRESETS[trigger]()
 
         if isinstance(trigger, Real) and not isinstance(trigger, bool):
-            return lambda context: context["time"] >= float(trigger)
+            return event_presets.at_time(float(trigger))
+
+        if isinstance(trigger, Event):
+            return trigger.trigger, trigger.exact_time_function
 
         if not callable(trigger):
             raise ValueError("Trigger must be a callable, preset string, or number.")
 
         # What it returns is read as true or false, so its return annotation
         # is not checked
-        return self.__validate_context_function(trigger, "Trigger function")
+        return self.__validate_context_function(trigger, "Trigger function"), None
 
     def __validate_sampling_rate(self, sampling_rate):
         """Check that ``sampling_rate`` is None or a positive number of Hz."""
@@ -831,18 +876,22 @@ class Event:
         if condition is None:
             return None
         if isinstance(condition, str):
-            if condition not in PRESETS:
+            if condition not in event_presets.PRESETS:
                 raise ValueError(
                     f"Unknown disable_on or enable_on preset: {condition!r}. "
-                    f"Supported presets: {list(PRESETS.keys())}"
+                    f"Supported presets: {list(event_presets.PRESETS)}"
                 )
-            return PRESETS[condition]
+            return event_presets.PRESETS[condition]()[0]
         if isinstance(condition, Real) and not isinstance(condition, bool):
-            return lambda context: context["time"] >= float(condition)
+            return event_presets.at_time(float(condition))[0]
+        if isinstance(condition, Event):
+            # Its condition alone. One without a trigger always fires.
+            return condition.trigger or (lambda context: True)
         if callable(condition):
             return self.__validate_context_function(condition, parameter_name)
         raise TypeError(
-            f"{parameter_name} must be None, a string preset, a number, or a callable"
+            f"{parameter_name} must be None, a string preset, a number, a "
+            "callable or an Event"
         )
 
     def __validate_context_function(self, function, parameter_name):
@@ -907,48 +956,83 @@ class Event:
         -------
         rocketpy.Event
         """
-
-        def time_past_target(context):
-            return context.time - time
-
-        return cls._ready_made(
-            lambda context: time_past_target(context) >= 0,
-            time_past_target,
-            callback,
-            name,
-        )
+        return cls._ready_made(event_presets.at_time(time), callback, name)
 
     @classmethod
-    def at_altitude(cls, height, callback=None, name="At altitude"):
-        """Build an Event that fires when the rocket is at ``height`` meters
-        above ground level or higher. It fires as the rocket climbs past
+    def at_altitude_agl(
+        cls, height, callback=None, name="At altitude", *, descending=False
+    ):
+        """Build an Event that fires when the rocket passes ``height`` meters
+        above ground level.
+
+        By default it fires as the rocket climbs past ``height``, or as soon
+        as the flight starts if the rocket is already higher, even on its way
+        down. It does not fire if the rocket never gets that high.
+
+        With ``descending=True`` it fires as the rocket comes down past
         ``height``, or as soon as the flight starts if the rocket is already
-        higher, even on its way down. It does not fire if the rocket never
-        gets that high.
+        coming down below it. A rocket that never gets that high fires it at
+        its apogee.
 
         Parameters
         ----------
         height : float
-            Height above ground level, in meters.
+            Height above ground level, in meters. Ground level is the
+            elevation of the Environment.
         callback : callable, optional
             ``callback(context)``, run when the event fires. Default is None,
             and the event then only marks the moment.
         name : str, optional
             The Event's name. Default is "At altitude".
+        descending : bool, optional
+            Whether the event fires on the way down instead of on the way up.
+            Must be given by name. Default is False.
 
         Returns
         -------
         rocketpy.Event
         """
-
-        def height_past_target(context):
-            return context.height_agl - height
-
         return cls._ready_made(
-            lambda context: height_past_target(context) >= 0,
-            height_past_target,
-            callback,
-            name,
+            event_presets.at_altitude_agl(height, descending), callback, name
+        )
+
+    @classmethod
+    def at_altitude_asl(
+        cls, altitude, callback=None, name="At altitude", *, descending=False
+    ):
+        """Build an Event that fires when the rocket passes ``altitude``
+        meters above sea level.
+
+        By default it fires as the rocket climbs past ``altitude``, or as
+        soon as the flight starts if the rocket is already higher, even on
+        its way down. It does not fire if the rocket never gets that high.
+
+        With ``descending=True`` it fires as the rocket comes down past
+        ``altitude``, or as soon as the flight starts if the rocket is
+        already coming down below it. A rocket that never gets that high
+        fires it at its apogee.
+
+        Parameters
+        ----------
+        altitude : float
+            Altitude above sea level, in meters. It is the ``z`` of the
+            flight, which at the launch site equals the elevation of the
+            Environment.
+        callback : callable, optional
+            ``callback(context)``, run when the event fires. Default is None,
+            and the event then only marks the moment.
+        name : str, optional
+            The Event's name. Default is "At altitude".
+        descending : bool, optional
+            Whether the event fires on the way down instead of on the way up.
+            Must be given by name. Default is False.
+
+        Returns
+        -------
+        rocketpy.Event
+        """
+        return cls._ready_made(
+            event_presets.at_altitude_asl(altitude, descending), callback, name
         )
 
     @classmethod
@@ -968,16 +1052,7 @@ class Event:
         -------
         rocketpy.Event
         """
-
-        def vertical_speed(context):
-            return context.state.vz
-
-        return cls._ready_made(
-            lambda context: vertical_speed(context) <= 0 < context.height_agl,
-            vertical_speed,
-            callback,
-            name,
-        )
+        return cls._ready_made(event_presets.at_apogee(), callback, name)
 
     @classmethod
     def after_burnout(cls, delay, callback=None, name="After burnout"):
@@ -986,8 +1061,9 @@ class Event:
 
         The motor is the one of the rocket flying at that moment,
         ``context.rocket.motor``. In a Mission it depends on where the Event
-        is given. As a stage's ``separation``, it is the stage's own motor,
-        so the Event cannot fire before that stage has ignited. As a stage's
+        is given. As a stage's ``separation``, or as the trigger of a
+        parachute or a controller of a stage, it is the stage's own motor, so
+        the Event cannot fire before that stage has ignited. As a stage's
         ``ignition`` or a payload's ``ejection``, it is the motor of the
         bottom stage of what is flying at that moment, or the one that fired
         last while it coasts unlit.
@@ -1007,26 +1083,14 @@ class Event:
         -------
         rocketpy.Event
         """
-
-        def time_past_target(context):
-            return context.time - (context.rocket.motor.burn_out_time + delay)
-
-        event = cls._ready_made(
-            lambda context: time_past_target(context) >= 0,
-            time_past_target,
-            callback,
-            name,
-        )
-        # Read by Mission. As a stage's separation, the Event counts from the
-        # burnout of that stage's own motor, not of the one below it.
-        event.waits_for_own_burnout = True
-        return event
+        return cls._ready_made(event_presets.after_burnout(delay), callback, name)
 
     @classmethod
-    def _ready_made(cls, trigger, exact_time_function, callback, name):
-        """Build an Event that fires once, at the exact moment
-        ``exact_time_function`` crosses zero. With no ``callback`` it only
-        marks the moment."""
+    def _ready_made(cls, moment, callback, name):
+        """Build an Event that fires once, at the exact time of ``moment``, a
+        condition and the function that crosses zero when it turns true. With
+        no ``callback`` it only marks the moment."""
+        trigger, exact_time_function = moment
         return cls(
             callback or (lambda _context: None),
             trigger=trigger,

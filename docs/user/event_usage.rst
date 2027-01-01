@@ -98,9 +98,15 @@ For the common moments of a flight you do not need to write a trigger.
      - Fires
    * - ``Event.at_time(time)``
      - at ``time`` seconds of the flight
-   * - ``Event.at_altitude(height)``
+   * - ``Event.at_altitude_agl(height)``
      - when the rocket climbs past ``height`` meters above ground level, or
        as soon as the flight starts if it is already higher
+   * - ``Event.at_altitude_agl(height, descending=True)``
+     - when the rocket comes down past ``height`` meters above ground level.
+       A rocket that never gets that high fires it at apogee
+   * - ``Event.at_altitude_asl(altitude)``
+     - the same as ``Event.at_altitude_agl``, with the altitude measured from
+       sea level. It takes ``descending=True`` as well
    * - ``Event.at_apogee()``
      - at apogee
    * - ``Event.after_burnout(delay)``
@@ -121,7 +127,7 @@ read after the flight in its ``triggered_times``.
 
     ready_made_events = [
         Event.after_burnout(1.0, callback=report),
-        Event.at_altitude(1000, callback=report),
+        Event.at_altitude_agl(1000, callback=report),
         Event.at_time(10, callback=report),
         Event.at_apogee(callback=report),
     ]
@@ -142,8 +148,8 @@ They are ordinary Events, so they go wherever an Event is taken. That is the
 (see :ref:`stagingevents`).
 
 .. note::
-  A parachute is not given an Event. Its ``trigger`` takes the string
-  ``"apogee"``, a height or a function of its own, see :ref:`triggerdetails`.
+  A parachute's ``trigger`` and the ``enable_on`` and ``disable_on`` of an
+  event also take one of these Events.
 
 When none of them fits, write the event yourself. The rest of this page shows
 how.
@@ -433,8 +439,14 @@ practical examples and demonstrate proper activation.
 
   It may also be the string ``"apogee"`` (the rocket is coming down and above
   the ground) or ``"burnout"`` (the motor has burned out), or a simulation time
-  in seconds. These stay ``True`` from that moment on, so the event fires at
-  every check after it. Set ``trigger_only_once=True`` to fire once.
+  in seconds. These name the same moments as ``Event.at_apogee()``,
+  ``Event.after_burnout(0)`` and ``Event.at_time(time)``, and an event without
+  a ``sampling_rate`` fires at the exact moment, as those do. They then stay
+  ``True``, so the event fires again at every check after it. Set
+  ``trigger_only_once=True`` to fire once.
+
+  Another Event can be given as well, and the event then fires at the moment
+  that one names.
 
   .. note::
     The trigger function receives the same ``context`` as the callback, and
@@ -610,6 +622,7 @@ practical examples and demonstrate proper activation.
   - A float/int: simulation time in seconds (e.g., ``120.0`` disables at t=120s)
   - A callable: any callable with the signature ``function(context)`` that 
     returns ``True`` when the event should be disabled.
+  - An Event
 
   .. tip::
     The times when the event is disabled through ``disable_on`` are recorded in
@@ -697,6 +710,7 @@ practical examples and demonstrate proper activation.
   - String preset: ``"apogee"`` or ``"burnout"``
   - Simulation time threshold
   - Callable predicate
+  - An Event
 
   .. tip::
     The times when the event is enabled through ``enable_on`` are recorded in

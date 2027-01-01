@@ -1,9 +1,11 @@
 import warnings
 from copy import copy, deepcopy
+from functools import cached_property
 
 import numpy as np
 
 from rocketpy.motors.empty_motor import EmptyMotor
+from rocketpy.plots.compare.compare_flights import CompareFlights
 from rocketpy.plots.mission_plots import _MissionPlots
 from rocketpy.prints.mission_prints import _MissionPrints
 from rocketpy.rocket.multistage import MultiStageRocket, Stage
@@ -23,6 +25,7 @@ from rocketpy.simulation.helpers.staging import (
     shift_motor_ignition,
     warn_never_fired,
 )
+from rocketpy.simulation.helpers.state import CANONICAL_STATE_NAMES
 
 
 class Mission:
@@ -65,7 +68,7 @@ class Mission:
         Rail inclination relative to the ground, in degrees.
     Mission.heading : float
         Heading of the rail relative to North, in degrees.
-    Mission.initial_solution : list, Flight or None
+    Mission.initial_solution : list, dict, Flight or None
         The state the mission starts at, as given. None when the vehicle
         starts at rest on the rail.
     Mission.max_time : float
@@ -98,9 +101,8 @@ class Mission:
         Every Flight of the mission, each once, in the order they were
         simulated. At a separation, the stage that falls away is flown to
         the end before the rest flies on; at an ejection, the carrier is
-        flown to the end before the payload. The list works with
-        :class:`~rocketpy.plots.compare.compare_flights.CompareFlights`,
-        e.g. ``CompareFlights(mission.flights).velocities()``.
+        flown to the end before the payload. :meth:`compare` plots them
+        together.
     Mission.timeline : list of (float, str)
         Every event of the mission as ``(time, name)``, sorted by time.
         The names used are listed below.
@@ -113,6 +115,8 @@ class Mission:
         - ``"separation:<stage>"`` and ``"ejection:<payload>"``;
         - ``"apogee:<flight>"``, named after the Flight that reached it,
           e.g. ``"apogee:booster+sustainer"`` for the full stack;
+        - ``"parachute:<parachute>:<body>"``, when the trigger of a parachute
+          of that body fired. The parachute is fully open its ``lag`` later;
         - ``"impact:<body>"`` when a body lands;
         - ``"end:<body>"`` when a body is still flying at ``max_time``,
           or when its Flight stopped early because the solver failed
@@ -122,6 +126,28 @@ class Mission:
         ends there with the vehicle still whole. A staging Event that never
         fires before the vehicle lands leaves it whole too. Mission then
         warns, and every body aboard gets its ``"impact:<body>"``.
+    Mission.summary : dict
+        Single values for each stage and payload, as
+        ``mission.summary["sustainer"]["apogee_agl"]``. A stage or payload flies
+        in several Flights, and each value is taken over all of them. Every
+        stage and payload of the vehicle has an entry, and a value that does
+        not exist is ``nan``. That is the time of an event that never fired,
+        and the landing values of what was still in the air at ``max_time``.
+        The values are listed below.
+
+        - ``"apogee_agl"`` and ``"apogee_time"``, the highest altitude it
+          reached, in meters above ground level, and when, in seconds;
+        - ``"max_speed"`` in m/s, ``"max_mach_number"``,
+          ``"max_dynamic_pressure"`` in Pa and ``"max_acceleration"`` in
+          m/s², each the largest of its Flights;
+        - ``"t_final"``, when its last Flight ended, in seconds;
+        - ``"x_impact"`` and ``"y_impact"``, in meters East and North of the
+          launch point, and ``"impact_velocity"`` in m/s, negative
+          downwards, where it landed;
+        - ``"ignition_time"`` and ``"burn_out_time"`` of its motor, in
+          seconds;
+        - ``"separation_time"`` for a stage and ``"ejection_time"`` for a
+          payload, in seconds.
     Mission.plots : _MissionPlots
         The mission's plots, e.g. ``mission.plots.timeline()``.
     Mission.prints : _MissionPrints
@@ -182,7 +208,7 @@ class Mission:
         heading : int, float, optional
             Heading of the rail relative to North, in degrees, where 0 points
             North and 90 East. Default 90.
-        initial_solution : array, Flight, optional
+        initial_solution : array, dict, Flight, optional
             The state of the whole vehicle when the mission starts.
 
             An array holds 14 values,
@@ -192,6 +218,14 @@ class Mission:
             attitude as Euler parameters, and the angular velocity, in rad/s.
             The vehicle starts on the rail when that position is closer to
             the launch point than the rail is long, and in flight otherwise.
+
+            A dict gives the same 14 values by name, with the keys ``"t"``,
+            ``"x"``, ``"y"``, ``"z"``, ``"vx"``, ``"vy"``, ``"vz"``, ``"e0"``,
+            ``"e1"``, ``"e2"``, ``"e3"``, ``"w1"``, ``"w2"`` and ``"w3"``, as
+            in ``Flight``. It can also give the control inputs and the
+            controllables' states the vehicle starts with, by their names.
+            With ``"out_of_rail": True`` the vehicle starts in flight
+            whatever its position.
 
             With a Flight, the mission goes on in flight from where that
             Flight ended, and the control inputs keep the values they had
@@ -277,7 +311,7 @@ class Mission:
         # order. Read through flights_of.
         self._flights_by_name = {}
         self.timeline = []
-        self._recorded_motor_events = set()
+        self._recorded_once = set()
         self._simulate()
 
         self.plots = _MissionPlots(self)
@@ -293,15 +327,6 @@ class Mission:
         while to_fly:
             parts = self._fly_stack(to_fly.pop())
             to_fly.extend(reversed(parts))
-        first = self.flights[0]
-        left_rail = len(first.out_of_rail_state) > 1
-        # A Flight that starts off the rail gives its start as its rail
-        # departure. Such a mission has no liftoff and no rail departure.
-        if not (left_rail and first.out_of_rail_time == first.t_initial):
-            # Added last so that it follows a first stage ignition at that time
-            self.timeline.append((float(first.t_initial), "liftoff"))
-            if left_rail:
-                self.timeline.append((first.out_of_rail_time, "rail_departure"))
         self.timeline.sort(key=lambda entry: entry[0])
 
     def _fly_stack(self, stack):
@@ -320,7 +345,7 @@ class Mission:
             self._fly_to_landing(stack)
             return []
 
-        fired, ending_state, context = self._run_to_first_event(pending, stack)
+        fired, ending_state, context, row = self._run_to_first_event(pending, stack)
         if not fired:
             return []
         time = ending_state[0]
@@ -350,6 +375,7 @@ class Mission:
                 delta_v,
                 origin_offset=positions[part.bodies[0].name] - origin,
             )
+            part.handoff_row = row
             part.due_events = due_events
             part.handoff_context = context
         return [part for part, _ in parts]
@@ -358,7 +384,8 @@ class Mission:
         """Fly a stack until the first of its pending events fires.
 
         Returns the pending events that fired, in the order they are
-        applied, the state they fired at, and the context of that moment.
+        applied, the state they fired at, the context of that moment, and the
+        last row of the Flight that ended there, by name.
         Events that fired in the same solver step all fire at that state, so
         they are applied one after another at the same instant. Each child
         stack gets the rest as ``due_events`` and applies them at its first
@@ -368,9 +395,14 @@ class Mission:
         if stack.handoff_context is not None:
             due = self._due_at_handoff(pending, stack)
             if due:
-                return due, stack.initial_solution, stack.handoff_context
+                return (
+                    due,
+                    stack.initial_solution,
+                    stack.handoff_context,
+                    stack.handoff_row,
+                )
 
-        staging_events = [_StagingEvent(event) for _, _, event in pending]
+        staging_events = [stack.staging_event(*event) for event in pending]
         flight = self._run_flight(
             stack,
             custom_events=[staging_event.event for staging_event in staging_events],
@@ -386,7 +418,7 @@ class Mission:
             if not self._reached_max_time(flight.t_final):
                 warn_never_fired(pending, flight)
             self._end_if_stopped_early(stack.bodies, flight)
-            return [], None, None
+            return [], None, None, None
         # Only the mission's first Flight can start on the rail. The lower rail
         # button leaves it at the end of tip-off, or with the upper one when
         # the Flight has no tip-off phase.
@@ -412,7 +444,13 @@ class Mission:
             # also add a velocity at the children's offsets.
             ending_state[11:14] = [0.0, 0.0, 0.0]
         # The context of the event that ended the Flight describes this moment
-        return fired, ending_state, fired_pairs[0][1].context
+        return (
+            fired,
+            ending_state,
+            fired_pairs[0][1].context,
+            # The controllers of each part go on from where they are now
+            {**flight.solution.at_index(-1), "events": flight._event_states},
+        )
 
     def _due_at_handoff(self, pending, stack):
         """The ``pending`` events due where a stack starts after a split, in
@@ -437,7 +475,7 @@ class Mission:
             if (kind, body.name) in handed_on:
                 due.append((kind, body, event))
                 continue
-            staging_event = _StagingEvent(event)
+            staging_event = stack.staging_event(kind, body, event)
             if staging_event.is_true_at(
                 stack.initial_solution, stack.rocket, self.environment
             ):
@@ -480,7 +518,7 @@ class Mission:
                 rail_length=self.rail_length,
                 inclination=self.inclination,
                 heading=self.heading,
-                initial_solution=stack.initial_solution,
+                initial_solution=stack.flight_start(),
                 max_time=self.max_time,
                 max_time_step=self.max_time_step,
                 min_time_step=self.min_time_step,
@@ -499,31 +537,47 @@ class Mission:
         return flight
 
     def _register_flight(self, bodies, flight):
-        """File ``flight`` under each of its bodies, and list in the timeline
-        its apogee, its impact or end, and its motor's ignition and burnout."""
+        """File ``flight`` under each of its bodies, and list its events in
+        the timeline, each under the name of the Flight, stage or payload it
+        belongs to. An event outside the time span of the Flight is left
+        out."""
         for body in bodies:
             self._flights_by_name.setdefault(body.name, []).append(flight)
-        if self._reached_own_apogee(flight):
-            self.timeline.append((flight.apogee_time, f"apogee:{flight.name}"))
-        if len(flight.impact_state) > 1:
-            for body in bodies:
-                self.timeline.append((flight.t_final, f"impact:{body.name}"))
-        elif self._reached_max_time(flight.t_final):
-            for body in bodies:
-                self.timeline.append((flight.t_final, f"end:{body.name}"))
-        # The motor is that of the first body, a stage or a free deployable
+        start, end = flight.solution[0][0], flight.t_final
+        # The motor and the parachutes are those of the first body, a stage
+        # or a free deployable
+        first = bodies[0]
         motor = flight.rocket.motor
         if not isinstance(motor, EmptyMotor):
             # The ignition is the motor's own time zero in mission time, which
-            # is how far Mission shifted the motor of the body's own Rocket
-            own_motor = bodies[0].rocket.motor
-            ignition_time = motor.burn_start_time - own_motor.burn_start_time
-            for kind, time in (
-                ("ignition", ignition_time),
-                ("burnout", motor.burn_out_time),
-            ):
-                if flight.solution[0][0] <= time <= flight.t_final:
-                    self._record_motor_event(bodies[0], kind, time)
+            # is how far Mission shifted the motor of the body's own Rocket.
+            # Listed first, so that it comes before a liftoff at the same time.
+            ignition_time = motor.burn_start_time - first.rocket.motor.burn_start_time
+            if start <= ignition_time <= end:
+                self._record_motor_event(first, "ignition", ignition_time)
+            if start <= motor.burn_out_time <= end:
+                self._record_motor_event(first, "burnout", float(motor.burn_out_time))
+        # A Flight that starts in the air gives its start as its rail departure
+        left_rail = len(flight.out_of_rail_state) > 1
+        if not (left_rail and flight.out_of_rail_time == start):
+            self.timeline.append((float(start), "liftoff"))
+            if left_rail:
+                self.timeline.append((float(flight.out_of_rail_time), "rail_departure"))
+        # apogee_time stays at 0 when no apogee is found
+        if start < flight.apogee_time <= end and not self._apogee_handed_on(flight):
+            self.timeline.append((float(flight.apogee_time), f"apogee:{flight.name}"))
+        for time, parachute in flight.parachute_events:
+            if start <= time <= end:
+                # A parachute already open at a split deploys again in the
+                # Flight that follows
+                self._record_once(
+                    f"parachute:{parachute.name}:{first.name}", float(time)
+                )
+        landed = len(flight.impact_state) > 1
+        if landed or self._reached_max_time(end):
+            kind = "impact" if landed else "end"
+            for body in bodies:
+                self.timeline.append((float(end), f"{kind}:{body.name}"))
 
     def _reached_own_apogee(self, flight):
         """Whether ``flight`` reached an apogee of its own, after its start
@@ -561,9 +615,13 @@ class Mission:
         without a motor, whatever made it "ignite"."""
         if isinstance(body.rocket.motor, EmptyMotor):
             return
-        name = f"{kind}:{body.name}"
-        if name not in self._recorded_motor_events:
-            self._recorded_motor_events.add(name)
+        self._record_once(f"{kind}:{body.name}", time)
+
+    def _record_once(self, name, time):
+        """List ``name`` in the timeline at ``time``, unless it is already
+        listed."""
+        if name not in self._recorded_once:
+            self._recorded_once.add(name)
             self.timeline.append((float(time), name))
 
     def _record_fired(self, kind, body, time):
@@ -650,6 +708,96 @@ class Mission:
             key=lambda flight: flight.t_initial,
         )
 
+    @cached_property
+    def summary(self):
+        """Single values for each stage and payload of the mission. See the
+        Mission attributes for the values it holds."""
+        event_times = {name: time for time, name in self.timeline}
+        elevation = self.environment.elevation
+        stage_names = {stage.name for stage in self.vehicle.stages}
+        summary = {}
+        for name in self._flights_by_name:
+            flights = self.flights_of(name)
+            last = flights[-1]
+            # A stage may fly in two Flights that each reach an apogee, when
+            # it ignites after the stack below it has started to fall
+            apogee_agl, apogee_time = max(
+                (
+                    (float(flight.apogee - elevation), float(flight.apogee_time))
+                    for flight in flights
+                    if self._reached_own_apogee(flight)
+                ),
+                default=(np.nan, np.nan),
+            )
+            maxima = {
+                value: max(float(getattr(flight, value)) for flight in flights)
+                for value in (
+                    "max_speed",
+                    "max_mach_number",
+                    "max_dynamic_pressure",
+                    "max_acceleration",
+                )
+            }
+            landed = len(last.impact_state) > 1
+            landing = {
+                value: float(getattr(last, value)) if landed else np.nan
+                for value in ("x_impact", "y_impact", "impact_velocity")
+            }
+            split = "separation" if name in stage_names else "ejection"
+            summary[name] = {
+                "apogee_agl": apogee_agl,
+                "apogee_time": apogee_time,
+                **maxima,
+                "t_final": float(last.t_final),
+                **landing,
+                "ignition_time": event_times.get(f"ignition:{name}", np.nan),
+                "burn_out_time": event_times.get(f"burnout:{name}", np.nan),
+                f"{split}_time": event_times.get(f"{split}:{name}", np.nan),
+            }
+        return summary
+
+    def compare(self, *names):
+        """Return the comparison plots of the mission's Flights.
+
+        Each Flight is drawn as its own curve over the mission time, so the
+        curves branch where the vehicle splits. A Flight has the color of the
+        top stage that flies in it, or of the payload when it flies alone, so
+        a stage keeps one color from liftoff to landing. The legend names
+        each stage and payload once.
+
+        Parameters
+        ----------
+        *names : str
+            Names of stages and payloads of the vehicle, in any order. Only
+            the Flights they flew in are compared. A plain Rocket flown as a
+            mission is named ``"rocket"``. With no names, every Flight of
+            the mission is compared.
+
+        Returns
+        -------
+        rocketpy.plots.compare.compare_flights.CompareFlights
+            The plots of those Flights, ordered by the time they start.
+
+        Raises
+        ------
+        ValueError
+            If a name is not a stage or payload of the mission's vehicle.
+
+        Examples
+        --------
+        .. code-block:: python
+
+            mission.compare().accelerations()
+            mission.compare("sustainer").angles_of_attack()
+        """
+        flights = self.flights_of(*names)
+        styles = self.plots._flight_styles(flights)
+        return CompareFlights(
+            flights,
+            labels=[style["label"] for style in styles],
+            colors=[style["color"] for style in styles],
+        )
+
     def info(self):
         """Prints out a summary of the data available about the Mission."""
         self.prints.all()
@@ -677,10 +825,14 @@ class _Stack:
 
     Where the stack starts is set once it is known. ``initial_solution`` is
     the state it starts at. The mission's first stack starts at the
-    mission's own, which may be None or a Flight. ``due_events`` are the
-    events that fired in the same instant as the one that split the stack
-    it came from, and ``handoff_context`` is the context the Flight that
-    ended at that instant built there. The first stack has neither.
+    mission's own, which may be None or a Flight. ``handoff_row`` is the
+    last row, by name, of the Flight that ended at the split the stack came
+    from. It holds the control inputs and the controllables' states the
+    stack's own Flight starts with, and what its controllers go on with.
+    ``due_events`` are the events that fired
+    in the same instant as the one that split the stack it came from, and
+    ``handoff_context`` is the context the Flight that ended at that instant
+    built there. The first stack has none of the three.
     """
 
     # How long after a split a parachute deployed before it deploys again. Not
@@ -701,6 +853,7 @@ class _Stack:
             else vehicle._flight_rocket(stages, deployables, unlit=self.unlit)
         )
         self.initial_solution = None
+        self.handoff_row = None
         self.due_events = ()
         self.handoff_context = None
 
@@ -717,6 +870,18 @@ class _Stack:
         stack flies in the coordinate system of the first one."""
         return (*self.stages, *self.deployables)
 
+    def flight_start(self):
+        """What the stack's Flight is given as its ``initial_solution``. After
+        a split it is ``handoff_row`` with the time and state the stack starts
+        at in place of its own, so the Flight starts there with the control
+        inputs and controllables' states the one before it ended with, and
+        its controllers go on as they were there. It starts off the rail,
+        which only the mission's first Flight can be on."""
+        if self.handoff_row is None:
+            return self.initial_solution
+        start = dict(zip(("t", *CANONICAL_STATE_NAMES), self.initial_solution))
+        return {**self.handoff_row, **start, "out_of_rail": True}
+
     def pending_events(self):
         """The events the stack races, in the order ties are applied,
         each as ``(kind, body, event)``. The kind is "separation", "ignition"
@@ -728,9 +893,7 @@ class _Stack:
         first, and then each deployable's ejection, in the order the
         deployables are carried.
 
-        A separation that waits for its own stage's burnout, as
-        ``Event.after_burnout`` does, races only while that stage is firing. A
-        deployable flying free has no events pending.
+        A deployable flying free has no events pending.
         """
         if not self.stages:
             return []
@@ -739,19 +902,29 @@ class _Stack:
         unlit = self.unlit
         if unlit:
             pending.append(("ignition", bottom, bottom.ignition))
-        for stage in self.stages[:-1]:
-            firing = stage is bottom and not unlit
-            if stage.separation is None or (
-                getattr(stage.separation, "waits_for_own_burnout", False) and not firing
-            ):
-                continue
-            pending.append(("separation", stage, stage.separation))
+        pending.extend(
+            ("separation", stage, stage.separation)
+            for stage in self.stages[:-1]
+            if stage.separation is not None
+        )
         pending.extend(
             ("ejection", deployable, deployable.ejection)
             for deployable in self.deployables
             if deployable.ejection is not None
         )
         return pending
+
+    def staging_event(self, kind, body, event):
+        """The copy of the pending ``event`` that a Flight of this stack is
+        given (see ``_StagingEvent``).
+
+        The separation of a stage that has not ignited is listed in the
+        Rocket with the other events of that stage, so that a burnout it
+        waits for is the one of its own motor."""
+        staging_event = _StagingEvent(event)
+        if kind == "separation" and (body is not self.stages[0] or self.unlit):
+            self.rocket._events_of_unlit_stages.append(staging_event.event)
+        return staging_event
 
     def separate(self, stage, time):
         """Split the stack above ``stage`` at ``time``. Returns the

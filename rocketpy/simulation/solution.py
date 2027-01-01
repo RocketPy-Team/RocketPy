@@ -760,7 +760,9 @@ class Solution:
 
         Used to record the exact time of an event without discarding the step
         the solver already took past it. Another event of the same step may
-        have inserted its own row already.
+        have inserted its own row already. When the step already has a row at
+        that time, it is kept and no second one is added, since two rows at
+        one time cannot be interpolated between.
 
         Parameters
         ----------
@@ -771,7 +773,7 @@ class Solution:
         Returns
         -------
         int
-            The position the row was inserted at.
+            The position of the row at that time, inserted or already there.
 
         Raises
         ------
@@ -781,6 +783,8 @@ class Solution:
         position = len(self._rows) - 1
         while position - 1 > self._step_start and self._rows[position - 1][0] > row[0]:
             position -= 1
+        if self._rows[position - 1][0] == row[0]:
+            return position - 1
         self._rows.insert(position, row)
         self._controls.insert(position, None)
         self._shift_starts_after(position, 1)
@@ -1187,11 +1191,12 @@ class Solution:
         Returns
         -------
         dict
-            Name to value: the states (see :meth:`at_index`), the control
-            inputs in force at that row, and the post-process variables the
-            phase that time falls in computes, when the flight can work them
-            out. Phases do not all compute the same variables, so a parachute
-            descent reports fewer names than a powered ascent.
+            Name to value: the time of the row and the states (see
+            :meth:`at_index`), the control inputs in force at that row, and
+            the post-process variables the phase that time falls in computes,
+            when the flight can work them out. Phases do not all compute the
+            same variables, so a parachute descent reports fewer names than a
+            powered ascent.
         """
         index = _nearest_time_index(self.time, t, atol, "solution")
         values = self.at_index(index)
@@ -1214,11 +1219,11 @@ class Solution:
         Returns
         -------
         dict
-            Name to value, for example ``values["vz"]``. Holds the 13
-            canonical states (reconstructed or held at their value when the
-            phase began, where the phase does not integrate them), any state
-            the phase integrates that is not one of them, and the control
-            inputs in force at that row.
+            Name to value, for example ``values["vz"]``. Holds the time of
+            the row as ``"t"``, the 13 canonical states (reconstructed or
+            held at their value when the phase began, where the phase does
+            not integrate them), any state the phase integrates that is not
+            one of them, and the control inputs in force at that row.
 
         Raises
         ------
@@ -1227,7 +1232,8 @@ class Solution:
         """
         position = self._normalize(int(index))
         phase = self._phase_at(position)
-        values = phase.state_dict(self._rows[position][1:])
+        row = self._rows[position]
+        values = {"t": row[0], **phase.state_dict(row[1:])}
         controls = self._controls[position]
         if controls:
             values.update(controls)

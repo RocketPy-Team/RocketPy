@@ -187,7 +187,7 @@ class StochasticSolidMotor(StochasticMotorModel):
             SolidMotor object with the randomly generated input arguments.
         """
         generated_dict = next(self.dict_generator())
-        return SolidMotor(
+        motor = SolidMotor(
             thrust_source=generated_dict["thrust_source"],
             dry_mass=generated_dict["dry_mass"],
             dry_inertia=(
@@ -225,3 +225,8 @@ class StochasticSolidMotor(StochasticMotorModel):
             interpolation_method=generated_dict["interpolate"],
             grains_bonded=self.obj.grains_bonded,
         )
+        # Thrust effectors have no stochastic version, so each motor gets
+        # the same ones
+        for effector in self.obj.effectors:
+            motor.add_effector(effector)
+        return motor

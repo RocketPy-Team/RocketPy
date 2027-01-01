@@ -2,6 +2,7 @@
 adding them to a rocket, the generic effector, and the hooks that bring them
 into the equations of motion."""
 
+import copy
 import json
 import math
 import warnings
@@ -63,34 +64,89 @@ def test_the_conditions_give_the_state_by_name_and_the_height_above_ground():
 
 
 class _Both(Gimbal, ForceEffector):
-    """Turns the thrust and pushes the rocket: filed under both kinds."""
+    """Turns the thrust and pushes the rocket."""
 
     def force_and_moment(self, controls, conditions):  # pylint: disable=unused-argument
         return [0, 0, 0], [0, 0, 0]
 
 
-def test_add_effector_files_the_part_by_what_it_does(calisto, gimbal, push_effector):
-    calisto.add_effector(gimbal)
+def test_a_thrust_effector_goes_on_the_motor_and_a_force_effector_on_the_rocket(
+    calisto, gimbal, push_effector
+):
+    calisto.motor.add_effector(gimbal)
     calisto.add_effector(push_effector)
 
-    assert calisto.effectors.get_components() == [gimbal, push_effector]
-    assert calisto._thrust_effectors == (gimbal,)
+    assert calisto.motor.effectors == [gimbal]
+    assert calisto.effectors.get_components() == [push_effector]
     assert calisto._force_effectors == (push_effector,)
-    assert calisto.control_names[-2:] == ("gimbal.pitch", "push.on")
+    # The rocket's own effectors come first, then those of its motor
+    assert calisto.control_names[-2:] == ("push.on", "gimbal.pitch")
+    assert calisto.controllables[-2:] == (push_effector, gimbal)
 
 
-def test_a_part_that_acts_in_two_ways_has_its_channels_once(calisto):
+def test_each_kind_of_effector_is_refused_where_the_other_goes(
+    calisto, gimbal, push_effector
+):
+    with pytest.raises(TypeError, match="motor.add_effector"):
+        calisto.add_effector(gimbal)
+    with pytest.raises(TypeError, match="rocket.add_effector"):
+        calisto.motor.add_effector(push_effector)
+    assert len(calisto.effectors) == 0 and calisto.motor.effectors == []
+
+
+def test_a_part_that_acts_in_two_ways_is_refused(calisto):
+    """An effector is added in one place, so it is one kind."""
     both = _Both(name="Vectored Thruster")
-    calisto.add_effector(both)
-    assert calisto.effectors.get_components() == [both]
-    assert calisto._thrust_effectors == (both,)
-    assert calisto._force_effectors == (both,)
-    assert calisto.control_names.count("vectored_thruster.pitch") == 1
+    with pytest.raises(TypeError, match="motor.add_effector"):
+        calisto.add_effector(both)
+    with pytest.raises(TypeError, match="rocket.add_effector"):
+        calisto.motor.add_effector(both)
+
+
+def test_a_motor_with_no_thrust_takes_an_effector_as_any_motor(
+    calisto_motorless, gimbal
+):
+    calisto_motorless.motor.add_effector(gimbal)
+    assert calisto_motorless.control_names == ("gimbal.pitch",)
+
+
+def test_a_motor_brings_its_effectors_to_the_rocket(
+    calisto_motorless, cesaroni_m1670, gimbal
+):
+    cesaroni_m1670.add_effector(gimbal)
+    calisto_motorless.add_motor(cesaroni_m1670, position=-1.373)
+    assert calisto_motorless.controllables == (gimbal,)
+    assert calisto_motorless.control_names == ("gimbal.pitch",)
+
+
+def test_a_motor_whose_effector_shares_a_name_with_the_rocket_is_refused(
+    calisto_motorless, cesaroni_m1670
+):
+    calisto_motorless.add_effector(
+        ForceEffector(_roll_push, controls=("pitch",), name="Gimbal")
+    )
+    cesaroni_m1670.add_effector(Gimbal())
+    with pytest.raises(ValueError, match="both have controls"):
+        calisto_motorless.add_motor(cesaroni_m1670, position=-1.373)
+    assert calisto_motorless.motor.effectors == []
+
+
+def test_a_new_motor_replaces_the_effectors_of_the_one_before(calisto, gimbal):
+    """The effectors of the motor that leaves do not count against the new
+    one's, so the same effector can come back on another motor."""
+    first = calisto.motor
+    first.add_effector(gimbal)
+    second = copy.copy(first)
+    second.effectors = [Gimbal()]
+    calisto.add_motor(second, position=-1.373)
+    assert calisto.controllables == tuple(second.effectors)
 
 
 def test_add_effector_refuses_what_is_not_a_part_with_controls(calisto):
-    with pytest.raises(TypeError, match="ThrustEffector or ForceEffector"):
+    with pytest.raises(TypeError, match="not a rocketpy.ForceEffector"):
         calisto.add_effector(SimpleNamespace(name="x", controls=()))
+    with pytest.raises(TypeError, match="rocketpy.ThrustEffector"):
+        calisto.motor.add_effector(SimpleNamespace(name="x", controls=()))
 
 
 def test_add_effector_refuses_a_surface(calisto):
@@ -116,7 +172,7 @@ class _Canopy(Controllable):
 def test_a_part_with_no_physics_is_refused(calisto):
     """A controllable that is none of the three kinds of effector would do nothing in
     a flight, so adding it as one is an error, not a silent no-op."""
-    with pytest.raises(TypeError, match="ThrustEffector or ForceEffector"):
+    with pytest.raises(TypeError, match="not a rocketpy.ForceEffector"):
         calisto.add_effector(_Canopy())
     assert len(calisto.effectors) == 0
     assert calisto.control_names == ()
@@ -143,10 +199,10 @@ def test_a_part_with_states_and_no_controls_is_still_integrated(calisto):
 
 
 def test_add_effector_refuses_a_name_already_used(calisto, gimbal):
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     with pytest.raises(ValueError, match="both have controls"):
-        calisto.add_effector(Gimbal())
-    assert calisto.effectors.get_components() == [gimbal]
+        calisto.motor.add_effector(Gimbal())
+    assert calisto.motor.effectors == [gimbal]
 
 
 def test_effectors_take_no_part_in_stability(calisto, push_effector, side_effector):
@@ -224,34 +280,35 @@ def test_an_effector_built_from_a_function_is_saved_and_loaded(calisto, push_eff
 def test_a_part_written_by_the_user_is_saved_and_loaded(calisto, gimbal):
     """A subclass of an effector class holds its physics in code, so it is
     saved pickled and comes back as the same class, controls included."""
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         text = json.dumps(calisto, cls=RocketPyEncoder)
         loaded = json.loads(text, cls=RocketPyDecoder)
-    assert [type(c) for c in loaded.effectors.get_components()] == [Gimbal]
+    assert [type(c) for c in loaded.motor.effectors] == [Gimbal]
     assert loaded.control_names == calisto.control_names
-    assert loaded.effectors[0].component.control_limits == gimbal.control_limits
-    # Readable next to the pickled controllable
-    saved = json.loads(text)["effectors"][0][0]  # [component, position] pairs
+    assert loaded.motor.effectors[0].control_limits == gimbal.control_limits
+    # Readable next to the pickled controllable, with the motor it belongs to
+    saved = json.loads(text)["motor"]["effectors"][0]
     assert saved["name"] == "Gimbal" and saved["controls"] == ["pitch"]
 
 
 def test_a_part_saved_without_pickling_is_left_out_with_a_warning(
     calisto, gimbal, push_effector
 ):
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     calisto.add_effector(push_effector)
     text = json.dumps(calisto, cls=RocketPyEncoder, allow_pickle=False)
     with pytest.warns(UserWarning, match="'Gimbal' could not be loaded"):
         with pytest.warns(UserWarning, match="'Push' could not be loaded"):
             loaded = json.loads(text, cls=RocketPyDecoder)
     assert len(loaded.effectors) == 0
+    assert loaded.motor.effectors == []
     assert loaded.control_names == ()
 
 
 def test_the_gimbal_turns_the_thrust_and_makes_a_moment(calisto, gimbal):
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     flight = _flight_of(calisto)
     flight._controls["gimbal.pitch"] = 0.1
 
@@ -268,7 +325,7 @@ def test_the_gimbal_turns_the_thrust_and_makes_a_moment(calisto, gimbal):
 
 def test_the_thrust_moment_includes_the_eccentricity(calisto):
     calisto.add_thrust_eccentricity(x=0.01, y=-0.02)
-    calisto.add_effector(Gimbal())
+    calisto.motor.add_effector(Gimbal())
     flight = _flight_of(calisto)
     _, moment, _ = _effector_thrust(
         flight, _conditions(flight, 1.0), 1000.0, flight._controls
@@ -386,7 +443,7 @@ def test_an_effector_placed_at_a_point_takes_no_angular_position(calisto):
 
 
 def test_an_effector_placement_is_checked(calisto, gimbal):
-    with pytest.raises(TypeError, match="acts at the motor's nozzle"):
+    with pytest.raises(TypeError, match="motor.add_effector"):
         calisto.add_effector(gimbal, position=0.5)
     with pytest.raises(ValueError, match="no position"):
         calisto.add_effector(
@@ -411,7 +468,7 @@ def test_controllables_are_only_the_parts_with_controls(calisto, gimbal):
     assert calisto.controllables == ()
     canards = GenericSurface(1.0, 1.0, {}, name="Canards", controls=("deflection",))
     calisto.add_surfaces(canards, 0.5)
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     assert calisto.controllables == (canards, gimbal)
 
 
@@ -438,7 +495,7 @@ class _PivotedGimbal(Gimbal):
 def test_a_moved_nozzle_sets_the_moment_of_the_thrust(calisto):
     """The turned thrust acts along a line through the pivot, so the moment's
     lever is the pivot's distance to the center of dry mass, not the exit's."""
-    calisto.add_effector(_PivotedGimbal(length=0.1))
+    calisto.motor.add_effector(_PivotedGimbal(length=0.1))
     flight = _flight_of(calisto)
     flight._controls["gimbal.pitch"] = 0.1
     force, moment, nozzle = _effector_thrust(
@@ -452,7 +509,7 @@ def test_a_moved_nozzle_sets_the_moment_of_the_thrust(calisto):
 
 
 def test_a_nozzle_no_effector_moves_stays_at_the_rocket_exit(calisto, gimbal):
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     flight = _flight_of(calisto)
     nozzle = _effector_thrust(flight, _conditions(flight), 1000.0, flight._controls)[2]
     assert list(nozzle) == list(calisto.nozzle_exit)
@@ -480,7 +537,7 @@ def test_an_effector_reads_its_own_states(calisto):
 
 def test_the_rocket_prints_what_controls_it(calisto, gimbal, push_effector, capsys):
     """Its controllers, each part with controls and where each effector acts."""
-    calisto.add_effector(gimbal)
+    calisto.motor.add_effector(gimbal)
     calisto.add_effector(push_effector, position=0.4)
     calisto.add_controller(Controller(lambda context: None, 10, name="Sampled"))
     calisto.prints.all()

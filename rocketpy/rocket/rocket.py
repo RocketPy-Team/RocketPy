@@ -473,11 +473,8 @@ class Rocket:
         # mass, and the position stored for them is moved with it
         self._surfaces_at_center_of_dry_mass = set()
         self.surfaces_cp_to_cdm = {}
-        # What the equations of motion read of the effectors (see
-        # _evaluate_effectors): the ones that change the thrust, the ones that
-        # push the rocket, and where each was placed, in the body frame from
-        # the center of dry mass, or None for one placed nowhere
-        self._thrust_effectors = ()
+        # The effectors that push the rocket, and where each one acts (body
+        # frame, from the center of dry mass; None if it has no position)
         self._force_effectors = ()
         self._effector_points = {}
         # What the values derived from the surfaces were last built for (see
@@ -733,8 +730,9 @@ class Rocket:
     def controllables(self):
         """The parts of the rocket a controller can move: the aerodynamic
         surfaces that have controls (air brakes, control fins, a surface built
-        with ``controls``), then the effectors that have controls, each in the
-        order they were added.
+        with ``controls``), then the effectors of the rocket and the thrust
+        effectors of its motor that have controls, each in the order they
+        were added.
 
         A flight builds its control inputs from these, one per control of
         each. See :attr:`control_names`.
@@ -743,11 +741,16 @@ class Rocket:
         -------
         tuple
         """
-        surfaces = (surface for surface, _ in self.aerodynamic_surfaces)
-        return tuple(
-            part
-            for part in (*surfaces, *self.effectors.get_components())
-            if part.controls
+        return tuple(part for part in self._controllable_parts() if part.controls)
+
+    def _controllable_parts(self):
+        """Every part of the rocket that can have control inputs or states of
+        its own: its aerodynamic surfaces, its effectors and the thrust
+        effectors of its motor, in that order."""
+        return (
+            *(surface for surface, _ in self.aerodynamic_surfaces),
+            *self.effectors.get_components(),
+            *self.motor.effectors,
         )
 
     @property
@@ -799,18 +802,21 @@ class Rocket:
         ``actual_controls`` of their own, in the order they were added. The
         continuous controllers are not among them; see
         ``_continuous_controllers``."""
-        surfaces = (surface for surface, _ in self.aerodynamic_surfaces)
         return tuple(
-            part
-            for part in (*surfaces, *self.effectors.get_components())
-            if part._acts_on_its_own()
+            part for part in self._controllable_parts() if part._acts_on_its_own()
         )
 
-    def _check_new_controllables(self, *controllables):
+    def _check_new_controllables(self, *controllables, replaced=()):
         """Raise if one of ``controllables`` cannot be flown, or if their control
         inputs or states could not be told apart from each other's and from those
         of the rocket's other controllables. Called before
-        any of them is added, so a failed add leaves the rocket as it was."""
+        any of them is added, so a failed add leaves the rocket as it was.
+        ``replaced`` are controllables of the rocket that the new ones take
+        the place of, which are left out of the comparison."""
+
+        def stays(part):
+            return not any(part is gone for gone in replaced)
+
         for controllable in controllables:
             if not isinstance(controllable, Controllable):
                 raise TypeError(
@@ -820,10 +826,10 @@ class Rocket:
                 )
             controllable._check_controls()
             controllable._check_states()
-        initial_controls((*self.controllables, *controllables))
+        initial_controls((*filter(stays, self.controllables), *controllables))
         # A flight integrates the controllables' states by name
         owners = (
-            *self._parts_with_states,
+            *filter(stays, self._parts_with_states),
             *self._continuous_controllers,
             *controllables,
         )
@@ -1680,23 +1686,13 @@ class Rocket:
     def _evaluate_effectors(self):
         """Store what the equations of motion read of the effectors.
 
-        The effectors are split by what they do, each in the order they were
-        added: ``_thrust_effectors`` (the :class:`ThrustEffector`) and
-        ``_force_effectors`` (the :class:`ForceEffector`). An effector that is
-        both kinds is in each.
-
-        ``_effector_points`` holds where each effector was placed (the
+        ``_force_effectors`` holds the effectors in the order they were
+        added. ``_effector_points`` holds where each effector was placed (the
         position given to :meth:`add_effector`), in the body frame from the
         center of dry mass, or ``None`` for one placed nowhere, whose force
         acts at the center of dry mass.
         """
-        effectors = self.effectors.get_components()
-        self._thrust_effectors = tuple(
-            effector for effector in effectors if isinstance(effector, ThrustEffector)
-        )
-        self._force_effectors = tuple(
-            effector for effector in effectors if isinstance(effector, ForceEffector)
-        )
+        self._force_effectors = tuple(self.effectors.get_components())
         self._effector_points = {
             effector: None
             if position is None
@@ -2211,9 +2207,23 @@ class Rocket:
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If the controls or states of a thrust effector of the motor could
+            not be told apart from those of another part of the rocket.
+
+        Notes
+        -----
+        The thrust effectors of the motor (``motor.add_effector``) come with
+        it. Add them to the motor before the motor is added to the rocket.
         """
         if hasattr(self, "motor"):
             # pylint: disable=access-member-before-definition
+            self._check_new_controllables(
+                *motor.effectors, replaced=self.motor.effectors
+            )
             if not isinstance(self.motor, EmptyMotor):
                 logger.warning(
                     "Only one motor per rocket is currently supported. "
@@ -3678,26 +3688,24 @@ class Rocket:
                 return
 
     def add_effector(self, effector, position=None, angular_position=0, radius=0):
-        """Add an effector: a :class:`rocketpy.ThrustEffector` or a
-        :class:`rocketpy.ForceEffector`, which acts on the rocket other than
-        through the air: a thrust vectoring gimbal, a reaction control
-        thruster. (Air brakes, control fins and other aerodynamic parts are
-        added with :meth:`add_surfaces`.)
+        """Add a :class:`rocketpy.ForceEffector`, which pushes or turns the
+        rocket directly, other than through the air or the motor: a reaction
+        control thruster, a reaction wheel.
+
+        Air brakes, control fins and other aerodynamic parts are added with
+        :meth:`add_surfaces`. A :class:`rocketpy.ThrustEffector`, which turns
+        the thrust of the motor, is added to the motor with
+        ``motor.add_effector``.
 
         The effector is kept in ``rocket.effectors`` with its position, as
-        ``rocket.effectors[0].component`` and ``.position``. What it does is
-        told by its class, and an effector can be both of these:
-
-        - a :class:`rocketpy.ThrustEffector` changes the motor's thrust;
-        - a :class:`rocketpy.ForceEffector` pushes or turns the rocket
-          directly.
+        ``rocket.effectors[0].component`` and ``.position``.
 
         A controller sets the effector's controls as
         ``context.controls.<name in snake_case>.<control>``.
 
         Parameters
         ----------
-        effector : ThrustEffector or ForceEffector
+        effector : ForceEffector
             The effector to add.
         position : float or array_like, optional
             Where the effector acts, in m, in the rocket's own coordinate
@@ -3711,10 +3719,7 @@ class Rocket:
             - three numbers ``(x, y, z)``: the point itself, and
               ``angular_position`` and ``radius`` are not used.
 
-            A force effector's force acts at this point. A thrust effector
-            has no position: it acts on the motor's
-            thrust at the motor's nozzle (a thruster somewhere else is a force
-            effector).
+            The force of the effector acts at this point.
         angular_position : float, optional
             Angle around the rocket, in degrees, from the ``y`` axis of the
             rocket's coordinate system, positive in the direction of positive
@@ -3732,9 +3737,9 @@ class Rocket:
         Raises
         ------
         TypeError
-            If it is not one of the two kinds of effector, or it is an
-            aerodynamic surface, which :meth:`add_surfaces` adds; or if a
-            position is given for a thrust effector.
+            If it is not a force effector. An aerodynamic surface is added
+            with :meth:`add_surfaces`, and a thrust effector is added to the
+            motor.
         ValueError
             If ``angular_position`` or ``radius`` is given without
             ``position``, or with a three-number ``position``.
@@ -3743,19 +3748,23 @@ class Rocket:
         --------
         rocketpy.ForceEffector : An effector built from a force and moment
             function, with a worked example.
-        :ref:`controllers` : The controllers guide, with a roll thruster pair
-            and a gimbal.
+        :ref:`controllers` : The controllers guide, with a roll thruster pair.
         """
         if isinstance(effector, GenericSurface):
             raise TypeError(
                 f"'{effector.name}' is an aerodynamic surface: add it with "
                 "rocket.add_surfaces(surface, position)."
             )
-        if not isinstance(effector, (ThrustEffector, ForceEffector)):
+        if isinstance(effector, ThrustEffector):
             raise TypeError(
-                f"{effector!r} cannot be added as an effector: an effector changes "
-                "the thrust or pushes the rocket, so it is a "
-                "rocketpy.ThrustEffector or ForceEffector."
+                f"The effector '{effector.name}' changes the thrust of a motor, "
+                "so it is added to that motor: motor.add_effector(effector), "
+                "before the motor is added to the rocket."
+            )
+        if not isinstance(effector, ForceEffector):
+            raise TypeError(
+                f"{effector!r} cannot be added as an effector of the rocket: it "
+                "is not a rocketpy.ForceEffector."
             )
         if any(effector is added for added, _ in self.effectors):
             raise ValueError(
@@ -3770,12 +3779,6 @@ class Rocket:
                     "radius but no position: give its position along the rocket "
                     "too."
                 )
-        elif not isinstance(effector, ForceEffector):
-            raise TypeError(
-                f"The effector '{effector.name}' changes the motor's thrust, which "
-                "acts at the motor's nozzle, so it has no position of its own. A "
-                "thruster somewhere else on the rocket is a ForceEffector."
-            )
         elif isinstance(position, (Vector, tuple, list, np.ndarray)):
             if placed:
                 raise ValueError(

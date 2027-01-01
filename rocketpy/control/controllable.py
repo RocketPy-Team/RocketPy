@@ -346,10 +346,11 @@ class Controllable:
 
 
 class ThrustEffector(Controllable):
-    """A controllable that turns the motor's thrust, such as a gimbaled nozzle
-    or jet vanes. Add it with :meth:`rocketpy.Rocket.add_effector`.
+    """A controllable that turns the thrust of a motor, such as a gimbaled
+    nozzle or jet vanes. Add it to the motor with ``motor.add_effector``,
+    before the motor is added to the rocket.
 
-    The thrust is the motor's, as the thrust curve of the rocket's
+    The thrust is the motor's, as the thrust curve of the
     :class:`rocketpy.Motor` gives it at that instant, along the rocket's
     axis at the nozzle exit. It is a force along a line: its vector and the
     nozzle exit it passes through. The effector receives both and returns

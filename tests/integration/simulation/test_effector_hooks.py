@@ -8,6 +8,7 @@ from rocketpy import Controller, Event, Flight
 from rocketpy.control import FlightConditions, ForceEffector
 from rocketpy.simulation.helpers.dynamics import _PhaseDynamics
 from rocketpy.simulation.helpers.flight_derivatives import _effector_thrust
+from rocketpy.simulation.helpers.state import CANONICAL_STATE_NAMES
 from tests.fixtures.effectors.effector_fixtures import Gimbal, PassThrough
 
 
@@ -47,7 +48,7 @@ def test_a_thrust_effector_that_changes_nothing_flies_the_same(
     calisto_robust, example_plain_env
 ):
     plain = _fly(calisto_robust, example_plain_env)
-    calisto_robust.add_effector(PassThrough())
+    calisto_robust.motor.add_effector(PassThrough())
     passed = _fly(calisto_robust, example_plain_env)
     assert passed.apogee == pytest.approx(plain.apogee, rel=1e-9)
     assert passed.apogee_time == pytest.approx(plain.apogee_time, rel=1e-9)
@@ -59,7 +60,7 @@ def test_a_turned_thrust_acts_as_the_force_and_moment_it_adds(
 ):
     """Turning the thrust changes the derivative exactly as an effector
     pushing with the difference in force and moment would."""
-    calisto_robust.add_effector(gimbal)
+    calisto_robust.motor.add_effector(gimbal)
     calisto_robust.add_effector(
         ForceEffector(
             _equivalent,
@@ -269,18 +270,17 @@ def test_controllable_states_that_change_nothing_fly_the_same(
     """A controllable with a state the physics never reads flies as the same
     controllable without it, on the rail and off it. Not to the last digit: the solver
     weighs its error over one more state, so its steps differ slightly."""
-    calisto_robust.add_effector(Gimbal())
+    calisto_robust.motor.add_effector(Gimbal())
     calisto_robust.add_controller(_command_pitch_after(1.0, 0.05))
     plain = _fly(calisto_robust, example_plain_env)
-    calisto_robust.effectors._components[0] = calisto_robust.effectors.component_tuple(
-        _LaggingGimbal(None), None
-    )
+    plain_results = (plain.apogee, plain.apogee_time, plain.solution.ax[-1][1])
+    calisto_robust.motor.effectors[0] = _LaggingGimbal(None)
     stated = _fly(calisto_robust, example_plain_env)
-    assert stated.apogee == pytest.approx(plain.apogee, rel=1e-5)
-    assert stated.apogee_time == pytest.approx(plain.apogee_time, rel=1e-5)
-    assert stated.solution.ax[-1][1] == pytest.approx(
-        plain.solution.ax[-1][1], rel=1e-5
-    )
+    assert (
+        stated.apogee,
+        stated.apogee_time,
+        stated.solution.ax[-1][1],
+    ) == pytest.approx(plain_results, rel=1e-5)
 
 
 def test_a_part_state_follows_its_command_through_the_phases(
@@ -288,7 +288,7 @@ def test_a_part_state_follows_its_command_through_the_phases(
 ):
     """The gimbal's angle starts at its initial value, carries over when the
     rocket leaves the rail, and lags the command it is given at 1 s."""
-    calisto_robust.add_effector(_LaggingGimbal(time_constant=0.1))
+    calisto_robust.motor.add_effector(_LaggingGimbal(time_constant=0.1))
     calisto_robust.add_controller(_command_pitch_after(1.0, 0.05))
     flight = _fly(calisto_robust, example_plain_env)
     assert len(flight.solution.phases) > 1
@@ -307,7 +307,7 @@ def test_a_continued_flight_keeps_the_controls_and_the_part_states(
 ):
     """A flight started from another one goes on with that flight's last control
     inputs and controllables' states, so the two halves fly as the whole."""
-    calisto_robust.add_effector(_LaggingGimbal(time_constant=0.1))
+    calisto_robust.motor.add_effector(_LaggingGimbal(time_constant=0.1))
     calisto_robust.add_controller(_command_pitch_after(1.0, 0.05))
     whole = _fly(calisto_robust, example_plain_env)
     # Cut while the gimbal is still swinging toward its command
@@ -326,3 +326,113 @@ def test_a_continued_flight_keeps_the_controls_and_the_part_states(
             np.interp(t, angle[:, 0], angle[:, 1]), rel=1e-3
         )
     assert second.apogee == pytest.approx(whole.apogee, rel=1e-4)
+
+
+def test_a_flight_given_a_row_by_name_starts_with_its_controls_and_part_states(
+    calisto_robust, example_plain_env
+):
+    """A flight given a row by name starts at its state, with its control
+    inputs and controllables' states. Given the 14 values alone, it starts
+    with their starting values."""
+    calisto_robust.motor.add_effector(_LaggingGimbal(time_constant=0.1))
+    calisto_robust.add_controller(_command_pitch_after(1.0, 0.05))
+    # Cut while the gimbal is still swinging toward its command
+    first = _fly(calisto_robust, example_plain_env, max_time=1.05)
+    # The last row of the first flight, 30 m to the east of where it ended
+    row = first.solution.at_index(-1)
+    row["x"] += 30.0
+    state = [row[name] for name in ("t", *CANONICAL_STATE_NAMES)]
+
+    second = _fly(calisto_robust, example_plain_env, initial_solution=row, max_time=1.5)
+    alone = _fly(
+        calisto_robust, example_plain_env, initial_solution=state, max_time=1.5
+    )
+
+    assert second.solution.canonical_row(0) == pytest.approx(state, rel=1e-12)
+    assert second.solution.controls.gimbal.pitch[0, 1] == 0.05
+    assert 0.0 < row["gimbal_angle"] < 0.05
+    assert second.solution["gimbal_angle"][0][1] == row["gimbal_angle"]
+    assert alone.solution.controls.gimbal.pitch[0, 1] == 0.0
+    assert alone.solution["gimbal_angle"][0][1] == 0.0
+
+
+def test_a_row_by_name_sets_a_control_input_by_hand(calisto_robust, example_plain_env):
+    """A control input written into the row is the one the flight starts with,
+    kept inside its limits. A name the rocket does not have is left out."""
+    calisto_robust.motor.add_effector(Gimbal())  # its pitch is limited to 0.2 rad
+    state = [0.5, 0, 0, 300.0, 0, 0, 80.0, 1, 0, 0, 0, 0, 0, 0]
+    row = dict(zip(("t", *CANONICAL_STATE_NAMES), state))
+
+    inside = _fly(
+        calisto_robust,
+        example_plain_env,
+        initial_solution={**row, "gimbal.pitch": 0.03, "no_such.control": 1.0},
+        max_time=0.6,
+    )
+    outside = _fly(
+        calisto_robust,
+        example_plain_env,
+        initial_solution={**row, "gimbal.pitch": 0.5},
+        max_time=0.6,
+    )
+
+    assert inside.solution.controls.gimbal.pitch[0, 1] == 0.03
+    assert outside.solution.controls.gimbal.pitch[0, 1] == 0.2
+
+
+def test_a_row_by_name_without_a_state_is_refused(calisto_robust, example_plain_env):
+    row = dict.fromkeys(("t", *CANONICAL_STATE_NAMES), 0.0)
+    del row["vz"]
+    with pytest.raises(ValueError, match=r"\['vz'\] are missing"):
+        _fly(calisto_robust, example_plain_env, initial_solution=row)
+
+
+def _counting_controller():
+    """A controller that counts its runs in its memory and in an output, and
+    stops itself at its tenth run."""
+
+    def count(context):
+        context.memory["runs"] = context.memory.get("runs", 0) + 1
+        context.outputs.counter.runs = context.memory["runs"]
+        if context.memory["runs"] == 10:
+            context.commands.disable()
+
+    return Controller(count, 20, memory={}, outputs={"runs": 0}, name="Counter")
+
+
+def test_a_flight_that_goes_on_from_a_flight_keeps_its_controllers_going(
+    calisto_robust, example_plain_env
+):
+    """The controllers both flights have go on where they were: enabled or
+    not, with their memory and their outputs. Their records start again."""
+    counter = _counting_controller()
+    calisto_robust.add_controller(counter)
+    # 20 samples a second, the first at 0.05 s: 5 runs in the first 0.28 s
+    first = _fly(calisto_robust, example_plain_env, max_time=0.28)
+    assert counter.memory == {"runs": 5}
+
+    second = _fly(calisto_robust, example_plain_env, initial_solution=first)
+
+    # It ran five more times and stopped itself
+    assert counter.memory == {"runs": 10}
+    assert [runs for _, runs in second.event_outputs.counter.runs] == [6, 7, 8, 9, 10]
+    assert counter.disabled_times == [pytest.approx(0.5)]
+    # A flight from the start runs it ten times again
+    _fly(calisto_robust, example_plain_env, max_time=1)
+    assert counter.memory == {"runs": 10}
+    assert counter.enabled_times == []
+
+
+def test_a_row_with_the_events_of_a_flight_keeps_its_controllers_going(
+    calisto_robust, example_plain_env
+):
+    """As Mission hands the controllers of one Flight to the next."""
+    counter = _counting_controller()
+    calisto_robust.add_controller(counter)
+    first = _fly(calisto_robust, example_plain_env, max_time=0.28)
+    row = {**first.solution.at_index(-1), "events": first._event_states}
+
+    _fly(calisto_robust, example_plain_env, initial_solution=row, max_time=1)
+
+    assert counter.memory == {"runs": 10}
+    assert counter.disabled_times == [pytest.approx(0.5)]

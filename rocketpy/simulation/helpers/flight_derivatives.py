@@ -92,13 +92,13 @@ def _effector_thrust(flight, conditions, net_thrust, controls):
     the nozzle exit, all in the body frame.
 
     The motor's net thrust acts along the rocket's axis, through the nozzle
-    exit, which is on the axis moved by the thrust eccentricity. The rocket's
-    thrust effectors, if it has any, then turn the force and move the nozzle
-    exit, each in turn."""
+    exit, which is on the axis moved by the thrust eccentricity. The thrust
+    effectors of the motor, if it has any, then turn the force and move the
+    nozzle exit, each in turn."""
     force = Vector([0, 0, net_thrust])
     nozzle = flight.rocket.nozzle_exit
     names = flight._control_names
-    for effector in flight.rocket._thrust_effectors:
+    for effector in flight.rocket.motor.effectors:
         force, nozzle = effector.thrust_and_nozzle(
             force,
             nozzle,
@@ -545,7 +545,7 @@ def u_dot(flight, t, u, controls, *, post_processing=False, conditions=None):
     # Forces besides the aerodynamic ones and the axial thrust: the sideways
     # thrust of thrust effectors and the force effectors
     extra_x, extra_y = 0.0, 0.0
-    if net_thrust != 0 or flight.rocket._thrust_effectors:
+    if net_thrust != 0 or flight.rocket.motor.effectors:
         # The jet damping below takes the exhaust along the axis, so a nozzle
         # off the axis changes only the thrust's moment here
         thrust_force, thrust_moment, _ = _effector_thrust(
