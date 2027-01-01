@@ -821,7 +821,11 @@ class StochasticModel:
                         "Airfoil angle unit must be 'degrees' or 'radians'."
                     )
                 if isinstance(member[0], list):
-                    shape = np.shape(member[0])
+                    try:
+                        shape = np.shape(member[0])
+                    except ValueError:
+                        # Numpy refuses the rows of different lengths
+                        shape = ()
                     if len(shape) != 2 or shape[1] != 2:
                         raise StochasticValueError(
                             "`airfoil` tuples must have shape (n,2)"
