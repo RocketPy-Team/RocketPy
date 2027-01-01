@@ -138,7 +138,7 @@ def test_a_part_that_splits_close_to_the_rail_does_not_go_back_on_it(
 ):
     """The rocket leaves a 1 m rail and drops its payload 2 cm above it. Its
     own Flight then starts lower than the rail's length, and off the rail."""
-    rocket = _rocket_carrying_a_payload(Event.at_altitude(1.02))
+    rocket = _rocket_carrying_a_payload(Event.at_altitude_agl(1.02))
 
     mission = _mission(rocket, example_plain_env, max_time=1)
 

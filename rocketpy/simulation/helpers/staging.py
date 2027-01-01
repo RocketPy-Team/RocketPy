@@ -77,6 +77,8 @@ def motor_igniting_at(motor, ignition_time):
     otherwise work it out on the copy from values already shifted.
     """
     shifted = deepcopy(motor)
+    # The effectors stay the objects the user added to the motor
+    shifted.effectors = list(motor.effectors)
     for attr_name in _MOTOR_TIME_FUNCTIONS:
         if attr_name == "vacuum_thrust" and attr_name not in vars(motor):
             # Not computed yet, so it is built from the shifted thrust

@@ -716,6 +716,8 @@ class Event:
         set since, its memory and outputs are back at the values it was built
         with, and its records and the times it fired or was turned on and off
         are cleared. A flight calls this on each of its events when it starts.
+        A flight that goes on from another then gives the event what it ended
+        that one with (see ``initial_solution`` in :class:`rocketpy.Flight`).
         """
         self.commands.reset()
         self._enabled = self._initial_enabled
@@ -732,6 +734,27 @@ class Event:
         self._previous_check_values = (None, None, None, ())
         self._previous_state_cache = None
         self._trigger_held = False
+
+    def _ending_state(self):
+        """Return what a flight that goes on from the one the event last flew
+        in starts the event with: whether it is enabled, its memory and its
+        outputs, as they are now.
+
+        They are not copied. :meth:`reset` gives the event a new memory and
+        new outputs, so these stay as they are, and :meth:`_start_with` copies
+        them."""
+        return {
+            "enabled": self._enabled,
+            "memory": self.memory,
+            "outputs": self._outputs,
+        }
+
+    def _start_with(self, state):
+        """Start a flight as ``state``, from :meth:`_ending_state`, says, in
+        place of what :meth:`reset` set."""
+        self._enabled = state["enabled"]
+        self.memory = deepcopy(state["memory"])
+        self._outputs = deepcopy(state["outputs"])
 
     # When the flight checks the event
 
@@ -1038,8 +1061,9 @@ class Event:
 
         The motor is the one of the rocket flying at that moment,
         ``context.rocket.motor``. In a Mission it depends on where the Event
-        is given. As a stage's ``separation``, it is the stage's own motor,
-        so the Event cannot fire before that stage has ignited. As a stage's
+        is given. As a stage's ``separation``, or as the trigger of a
+        parachute or a controller of a stage, it is the stage's own motor, so
+        the Event cannot fire before that stage has ignited. As a stage's
         ``ignition`` or a payload's ``ejection``, it is the motor of the
         bottom stage of what is flying at that moment, or the one that fired
         last while it coasts unlit.
@@ -1059,11 +1083,7 @@ class Event:
         -------
         rocketpy.Event
         """
-        event = cls._ready_made(event_presets.after_burnout(delay), callback, name)
-        # Read by Mission. As a stage's separation, the Event counts from the
-        # burnout of that stage's own motor, not of the one below it.
-        event.waits_for_own_burnout = True
-        return event
+        return cls._ready_made(event_presets.after_burnout(delay), callback, name)
 
     @classmethod
     def _ready_made(cls, moment, callback, name):

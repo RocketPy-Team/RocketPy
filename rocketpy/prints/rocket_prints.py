@@ -220,11 +220,14 @@ class _RocketPrints:
                 f"as context.controls.{snake_case_key(controllable.name)}.<control>"
             )
             print_controls(controllable)
+        for effector in rocket.motor.effectors:
+            print(
+                f"{type(effector).__name__} '{effector.name}', acting on the "
+                "motor's thrust"
+            )
         for effector in rocket.effectors.get_components():
             point = rocket._effector_points.get(effector)
-            if effector in rocket._thrust_effectors:
-                where = "acting on the motor's thrust"
-            elif point is None:
+            if point is None:
                 where = "acting at the center of dry mass"
             else:
                 where = (
@@ -250,5 +253,6 @@ class _RocketPrints:
             or rocket.continuous_controllers
             or rocket.controllables
             or rocket.effectors.get_components()
+            or rocket.motor.effectors
         ):
             self.controls()

@@ -123,8 +123,10 @@ class MultiStageRocket:
             center of dry mass. Build it with the cross-section area and
             diameter of the configuration's widest stage as its reference area and
             length. A ``power_off_drag`` or ``power_on_drag`` given with it
-            is added as the configuration's drag. Default None: the surfaces of the
-            configuration's stages.
+            is added as the configuration's drag. The control surfaces of the
+            stages do nothing while the model replaces them, unless the model
+            has a surface with the same name and controls. Default None: the
+            surfaces of the configuration's stages.
 
         Returns
         -------

@@ -56,6 +56,7 @@ class _Motor:
     burn_out_time = 0.0
     nozzle_radius = 0.05
     thrust = _Scalar(0.0)
+    effectors = ()
 
     def pressure_thrust(self, _pressure):
         return 0.0
@@ -86,7 +87,6 @@ class _Rocket:
         self.nozzle_to_cdm = nozzle_to_cdm
         self.nozzle_exit = Vector([0.0, 0.0, -nozzle_to_cdm])
         self.nozzle_gyration_tensor = Matrix([[0, 0, 0], [0, 0, 0], [0, 0, 0]])
-        self._thrust_effectors = []
         self._force_effectors = []
         self._effector_points = {}
         self._inertia = Matrix(inertia)

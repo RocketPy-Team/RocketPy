@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import requests
 
+from ..control._helpers import initial_controls, was_loaded
+from ..control.controllable import ForceEffector, ThrustEffector
 from ..mathutils.function import Function, funcify_method
 from ..plots.motor_plots import _MotorPlots
 from ..prints.motor_prints import _MotorPrints
@@ -352,9 +354,89 @@ class Motor(ABC):
         self.max_thrust_time = self.thrust.source[max_thrust_index, 0]
         self.average_thrust = self.total_impulse / self.burn_duration
 
+        # The thrust effectors of the motor, in the order they were added
+        self.effectors = []
+
         # Initialize plots and prints object
         self.prints = _MotorPrints(self)
         self.plots = _MotorPlots(self)
+
+    def add_effector(self, effector):
+        """Add a thrust effector, which turns the thrust of this motor: a
+        gimbaled nozzle, jet vanes.
+
+        The effectors of a motor act in turn, in the order they were added.
+        A controller of the rocket sets the controls of an effector as
+        ``context.controls.<name in snake_case>.<control>``.
+
+        Add the effectors before the motor is added to a rocket. The rocket
+        checks the names of their controls against those of its other parts
+        when it takes the motor.
+
+        Parameters
+        ----------
+        effector : ThrustEffector
+            The effector to add.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        TypeError
+            If it is not a :class:`rocketpy.ThrustEffector`, or if it is also
+            a :class:`rocketpy.ForceEffector`, which is added to the rocket.
+        ValueError
+            If it is already on the motor, or if its controls or states could
+            not be told apart from those of another effector of the motor.
+
+        See Also
+        --------
+        :ref:`controllers` : The controllers guide, with a gimbal.
+        """
+        self.effectors.append(self._validate_effector(effector))
+
+    def _validate_effector(self, effector):
+        """Return ``effector`` if it can be added to the motor, and raise
+        otherwise."""
+        if isinstance(effector, ForceEffector):
+            raise TypeError(
+                f"'{effector.name}' pushes the rocket directly, so it is added "
+                "to the rocket: rocket.add_effector(effector, position)."
+            )
+        if not isinstance(effector, ThrustEffector):
+            raise TypeError(
+                f"{effector!r} cannot be added to a motor: an effector of a "
+                "motor changes its thrust, so it is a rocketpy.ThrustEffector."
+            )
+        if any(effector is added for added in self.effectors):
+            raise ValueError(
+                f"The effector '{effector.name}' is already on the motor. To "
+                "have the same effector twice, build it twice."
+            )
+        effector._check_controls()
+        effector._check_states()
+        initial_controls((*self.effectors, effector))
+        names = [
+            name
+            for owner in (*self.effectors, effector)
+            for name in owner._state_names()
+        ]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(
+                f"Two effectors of the motor would have a state named "
+                f"{repeated[0]!r}: give them different names."
+            )
+        return effector
+
+    def _add_saved_effectors(self, data):
+        """Put back the effectors of a saved motor, from what ``to_dict``
+        wrote. One that could not be loaded is left out, with a warning."""
+        for effector in data.get("effectors", []):
+            if was_loaded(effector, "effector", "class"):
+                self.add_effector(effector)
 
     @property
     def burn_time(self):
@@ -1293,6 +1375,7 @@ class Motor(ABC):
             "interpolate": self.interpolate,
             "coordinate_system_orientation": self.coordinate_system_orientation,
             "reference_pressure": self.reference_pressure,
+            "effectors": self.effectors,
         }
 
         if kwargs.get("include_outputs", False):
@@ -2135,7 +2218,7 @@ class GenericMotor(Motor):
 
     @classmethod
     def from_dict(cls, data):
-        return cls(
+        motor = cls(
             thrust_source=data["thrust_source"],
             burn_time=data["burn_time"],
             chamber_radius=data["chamber_radius"],
@@ -2157,3 +2240,5 @@ class GenericMotor(Motor):
             interpolation_method=data["interpolate"],
             reference_pressure=data.get("reference_pressure"),
         )
+        motor._add_saved_effectors(data)
+        return motor

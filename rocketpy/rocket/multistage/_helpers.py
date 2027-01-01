@@ -10,7 +10,7 @@ readings of the last Flight it flew in; each Flight's ``sensor_history``
 keeps its own.
 """
 
-from rocketpy.control.controllable import ThrustEffector
+from rocketpy.control.controllable import ForceEffector
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.rocket._helpers import (
@@ -21,6 +21,7 @@ from rocketpy.rocket.aero_surface.aero_coefficient import AeroCoefficient
 from rocketpy.rocket.aero_surface.air_brakes import AirBrakes
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
 from rocketpy.rocket.rocket import Rocket
+from rocketpy.tools import snake_case_key
 
 
 def build_flight_rocket(
@@ -66,6 +67,13 @@ def build_flight_rocket(
         A PointMassRocket when every stage of the configuration is one, so that the
         configuration flies in 3DOF as its stages do alone. Its payloads count by
         their mass only, whatever their kind.
+
+    Notes
+    -----
+    The Rocket returned has one attribute a Rocket built by hand lacks,
+    ``_events_of_unlit_stages``. It lists the events of the stages that have
+    not ignited, for which "burnout" has not happened yet (see
+    ``event_presets.after_burnout``).
     """
     bottom, bottom_offset = stages[0]
     lone = len(stages) == 1
@@ -141,25 +149,94 @@ def build_flight_rocket(
         rocket.parachutes = [
             copy_parachute(parachute) for parachute in bottom.parachutes
         ]
-    for index, (stage, offset) in enumerate(stages):
+    _check_sensor_names(stages)
+    for stage, offset in stages:
         sign = stage._csys * bottom._csys
         for sensor, position in stage.sensors:
             rocket.add_sensor(sensor, _in_configuration(position, offset, sign))
         for effector, position in stage.effectors:
-            if isinstance(effector, ThrustEffector) and index > 0 and motor is not None:
-                raise NotImplementedError(
-                    f"The thrust effector '{effector.name}' acts on its own "
-                    "stage's motor, which does not fire while the stage rides "
-                    "on a firing stage below it. A stage with a thrust "
-                    "effector cannot ride on a firing stage yet."
-                )
             rocket.add_effector(
                 effector,
                 None if position is None else _in_configuration(position, offset, sign),
             )
         for controller in (*stage._controllers, *stage._continuous_controllers):
             rocket.add_controller(controller)
+    # The stages whose motor is not the one of this Rocket have not ignited
+    unlit = [stage for stage, _ in stages[0 if motor is None else 1 :]]
+    for part in _carried_controllables(stages, unlit, full_body):
+        rocket.add_effector(_CarriedControllable(part))
+    rocket._events_of_unlit_stages = [
+        *(controller for stage in unlit for controller in stage._controllers),
+        # A lone stage flies with its parachutes
+        *(parachute.event for parachute in rocket.parachutes if motor is None),
+    ]
     return rocket
+
+
+class _CarriedControllable(ForceEffector):
+    """An effector that pushes nothing, with the name, the controls and the
+    states of a ``part`` that does not act in the configuration. The
+    controllers of the part go on running, and find its controls in it."""
+
+    def __init__(self, part):
+        super().__init__(
+            controls=part.controls,
+            control_defaults=part.control_defaults,
+            control_limits=part.control_limits,
+            name=part.name,
+        )
+        self.part = part
+        self.states = part.states
+
+    def force_and_moment(self, controls, conditions):
+        return (0, 0, 0), (0, 0, 0)
+
+    def initial_states(self):
+        return self.part.initial_states()
+
+    def state_derivative(self, states, commands, conditions):
+        return self.part.state_derivative(states, commands, conditions)
+
+
+def _carried_controllables(stages, unlit, full_body):
+    """The controllables of the stages that do not act in the configuration,
+    each of which the Rocket gets a ``_CarriedControllable`` for.
+
+    They are the thrust effectors of the ``unlit`` stages, and the control
+    surfaces a ``full_body`` model replaces. A model with a controllable of
+    the same name as a surface it replaces takes the place of that surface."""
+    carried = [effector for stage in unlit for effector in stage.motor.effectors]
+    if full_body is not None:
+        model = full_body if isinstance(full_body, (list, tuple)) else [full_body]
+        modelled = {snake_case_key(surface.name) for surface in model}
+        carried.extend(
+            surface
+            for stage, _ in stages
+            for surface, *_ in stage.aerodynamic_surfaces
+            if not isinstance(surface, AirBrakes)
+            and (surface.controls or surface.states)
+            and snake_case_key(surface.name) not in modelled
+        )
+    return carried
+
+
+def _check_sensor_names(stages):
+    """Raise if two stages have a sensor of the same name.
+
+    A Rocket numbers the sensors that share a name in the order they were
+    added, so a controller would read another stage's sensor while the stages
+    fly together and its own once it flies alone."""
+    seen = {}
+    for index, (stage, _) in enumerate(stages):
+        for name in {sensor.name for sensor, _ in stage.sensors}:
+            if name in seen:
+                raise ValueError(
+                    f"Stages {seen[name] + 1} and {index + 1} of the "
+                    f"configuration, counted from the bottom, both have a "
+                    f"sensor named {name!r}. Give them different names, so "
+                    "that each is read by the same name in every flight."
+                )
+            seen[name] = index
 
 
 def _stack_drag(stages, which, rocket):

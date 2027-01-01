@@ -306,11 +306,13 @@ class RingClusterMotor(Motor):
 
     @classmethod
     def from_dict(cls, data):
-        return cls(
+        motor = cls(
             motor=data["motor"],
             number=data["number"],
             radius=data["radius"],
         )
+        motor._add_saved_effectors(data)
+        return motor
 
     def draw_cluster_layout(self, rocket_radius=None, show=True):
         """Draw the geometric layout of the clustered motors."""

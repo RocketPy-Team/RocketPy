@@ -143,11 +143,12 @@ def test_added_effectors_are_carried_over(
 ):
     """Thrust and force effectors have no stochastic
     version; each generated rocket keeps them and their channels."""
-    calisto_robust.add_effector(gimbal)
+    calisto_robust.motor.add_effector(gimbal)
     calisto_robust.add_effector(push_effector)
     obj = stochastic_calisto.create_object()
-    assert obj.effectors.get_components() == [gimbal, push_effector]
-    assert obj.control_names[-2:] == ("gimbal.pitch", "push.on")
+    assert obj.effectors.get_components() == [push_effector]
+    assert obj.motor.effectors == [gimbal]
+    assert obj.control_names[-2:] == ("push.on", "gimbal.pitch")
 
 
 def test_air_brakes_are_dispersed_once(stochastic_calisto, calisto_air_brakes_clamp_on):

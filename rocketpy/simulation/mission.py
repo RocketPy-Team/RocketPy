@@ -402,7 +402,7 @@ class Mission:
                     stack.handoff_row,
                 )
 
-        staging_events = [_StagingEvent(event) for _, _, event in pending]
+        staging_events = [stack.staging_event(*event) for event in pending]
         flight = self._run_flight(
             stack,
             custom_events=[staging_event.event for staging_event in staging_events],
@@ -448,7 +448,8 @@ class Mission:
             fired,
             ending_state,
             fired_pairs[0][1].context,
-            flight.solution.at_index(-1),
+            # The controllers of each part go on from where they are now
+            {**flight.solution.at_index(-1), "events": flight._event_states},
         )
 
     def _due_at_handoff(self, pending, stack):
@@ -474,7 +475,7 @@ class Mission:
             if (kind, body.name) in handed_on:
                 due.append((kind, body, event))
                 continue
-            staging_event = _StagingEvent(event)
+            staging_event = stack.staging_event(kind, body, event)
             if staging_event.is_true_at(
                 stack.initial_solution, stack.rocket, self.environment
             ):
@@ -827,7 +828,8 @@ class _Stack:
     mission's own, which may be None or a Flight. ``handoff_row`` is the
     last row, by name, of the Flight that ended at the split the stack came
     from. It holds the control inputs and the controllables' states the
-    stack's own Flight starts with. ``due_events`` are the events that fired
+    stack's own Flight starts with, and what its controllers go on with.
+    ``due_events`` are the events that fired
     in the same instant as the one that split the stack it came from, and
     ``handoff_context`` is the context the Flight that ended at that instant
     built there. The first stack has none of the three.
@@ -872,8 +874,9 @@ class _Stack:
         """What the stack's Flight is given as its ``initial_solution``. After
         a split it is ``handoff_row`` with the time and state the stack starts
         at in place of its own, so the Flight starts there with the control
-        inputs and controllables' states the one before it ended with. It
-        starts off the rail, which only the mission's first Flight can be on."""
+        inputs and controllables' states the one before it ended with, and
+        its controllers go on as they were there. It starts off the rail,
+        which only the mission's first Flight can be on."""
         if self.handoff_row is None:
             return self.initial_solution
         start = dict(zip(("t", *CANONICAL_STATE_NAMES), self.initial_solution))
@@ -890,9 +893,7 @@ class _Stack:
         first, and then each deployable's ejection, in the order the
         deployables are carried.
 
-        A separation that waits for its own stage's burnout, as
-        ``Event.after_burnout`` does, races only while that stage is firing. A
-        deployable flying free has no events pending.
+        A deployable flying free has no events pending.
         """
         if not self.stages:
             return []
@@ -901,19 +902,29 @@ class _Stack:
         unlit = self.unlit
         if unlit:
             pending.append(("ignition", bottom, bottom.ignition))
-        for stage in self.stages[:-1]:
-            firing = stage is bottom and not unlit
-            if stage.separation is None or (
-                getattr(stage.separation, "waits_for_own_burnout", False) and not firing
-            ):
-                continue
-            pending.append(("separation", stage, stage.separation))
+        pending.extend(
+            ("separation", stage, stage.separation)
+            for stage in self.stages[:-1]
+            if stage.separation is not None
+        )
         pending.extend(
             ("ejection", deployable, deployable.ejection)
             for deployable in self.deployables
             if deployable.ejection is not None
         )
         return pending
+
+    def staging_event(self, kind, body, event):
+        """The copy of the pending ``event`` that a Flight of this stack is
+        given (see ``_StagingEvent``).
+
+        The separation of a stage that has not ignited is listed in the
+        Rocket with the other events of that stage, so that a burnout it
+        waits for is the one of its own motor."""
+        staging_event = _StagingEvent(event)
+        if kind == "separation" and (body is not self.stages[0] or self.unlit):
+            self.rocket._events_of_unlit_stages.append(staging_event.event)
+        return staging_event
 
     def separate(self, stage, time):
         """Split the stack above ``stage`` at ``time``. Returns the

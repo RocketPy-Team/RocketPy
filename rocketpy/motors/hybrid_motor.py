@@ -720,4 +720,5 @@ class HybridMotor(Motor):
         for tank in data["positioned_tanks"]:
             motor.add_tank(tank["tank"], tank["position"])
 
+        motor._add_saved_effectors(data)
         return motor

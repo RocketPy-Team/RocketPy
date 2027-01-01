@@ -9,6 +9,8 @@ condition, which holds from the moment on. The second crosses zero at the
 moment itself, which lets an Event find the exact time it happened.
 """
 
+import math
+
 
 def at_time(time):
     """The moment the flight reaches ``time``, in seconds."""
@@ -73,10 +75,19 @@ def _vertical_speed(context):
 
 def after_burnout(delay=0.0):
     """``delay`` seconds after the burnout of the motor of the rocket flying
-    at that moment."""
+    at that moment.
+
+    In a Mission, the Rocket of stages flying together has the motor of its
+    bottom stage. An event of a stage that has not ignited yet counts from
+    the burnout of that stage's own motor, which has not happened.
+    """
 
     def time_past_target(context):
-        return context["time"] - (context["rocket"].motor.burn_out_time + delay)
+        rocket = context["rocket"]
+        # Only the Rocket of a configuration of a Mission has this list
+        if context.get("event") in getattr(rocket, "_events_of_unlit_stages", ()):
+            return -math.inf
+        return context["time"] - (rocket.motor.burn_out_time + delay)
 
     return (lambda context: time_past_target(context) >= 0), time_past_target
 

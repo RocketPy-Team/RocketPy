@@ -471,7 +471,7 @@ def test_a_rocket_keeps_its_continuous_controllers(calisto):
     assert calisto.controllers == ()
     assert calisto.control_names == ()
     assert law not in calisto.controllables
-    with pytest.raises(TypeError, match="ThrustEffector or ForceEffector"):
+    with pytest.raises(TypeError, match="not a rocketpy.ForceEffector"):
         calisto.add_effector(ContinuousController(_roll_law))
 
 

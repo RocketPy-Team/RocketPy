@@ -645,7 +645,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             If a Flight object is used, the flight goes on from where that one
             ended. It starts off the rail at that flight's last state, and the
             control inputs and the controllables' states keep the values they
-            had at its end. Controllers, events and sensors start fresh.
+            had at its end. The controllers and the ``custom_events`` that
+            both flights have go on too: each is enabled or not as it was at
+            the end of that flight, with the memory and the outputs it had
+            there. Their records, the parachutes and the sensors start fresh.
 
             If None, the initial solution will start with all null values,
             except for the euler parameters which will be calculated based on
@@ -1012,8 +1015,13 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             # Go on from that flight: start off the rail at its last row. The
             # row holds the 13 states also when that flight ended in a phase
             # integrating fewer.
-            previous = self.initial_solution.solution
-            self.initial_solution = {**previous.at_index(-1), "out_of_rail": True}
+            previous = self.initial_solution
+            self.initial_solution = {
+                **previous.solution.at_index(-1),
+                "out_of_rail": True,
+                # A flight loaded from a file has none
+                "events": getattr(previous, "_event_states", {}),
+            }
         # Whether the flight was told that it starts off the rail
         out_of_rail = False
         if isinstance(self.initial_solution, dict):
@@ -1096,7 +1104,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
         The control inputs in the row are taken for the ones this flight has,
         inside this flight's limits. The whole row is kept for the first
-        phase, which takes the controllables' states from it by name.
+        phase, which takes the controllables' states from it by name. The
+        controllers and events of this flight that the row has under
+        ``"events"``, as a flight keeps them in ``_event_states``, start as
+        they ended that flight.
 
         Raises
         ------
@@ -1115,6 +1126,9 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 self._controls[name] = limited_value(
                     row[name], self._control_limits[name], name
                 )
+        for event in (*self.controllers, *self.custom_events):
+            if event in row.get("events", {}):
+                event._start_with(row["events"][event])
         self._previous_states = row
         return [row[name] for name in names]
 
@@ -1421,6 +1435,12 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         # Copied, since the events are reset if the rocket flies again
         self._records = self.records
         self._event_outputs = self.event_outputs
+        # What a flight that goes on from this one starts each controller and
+        # custom event with
+        self._event_states = {
+            event: event._ending_state()
+            for event in (*self.controllers, *self.custom_events)
+        }
         if self.verbose:
             print(f"\n>>> Simulation Completed at Time: {self.t:3.4f} s")
         logger.info("Simulation completed at time: %.4f s", self.t)
