@@ -471,14 +471,16 @@ class _FreeFormGeometry(_FinGeometry):
         for i in range(points_per_line):
             chord = chord_trail[i] - chord_lead[i]
             y = i * dy
+            # Trapezoidal rule for the roll damping sums: end points count half
+            weight = 0.5 if i in (0, points_per_line - 1) else 1
 
             mac_length += chord * chord
             mac_span += y * chord
             mac_lead += chord_lead[i] * chord
             total_area += chord
-            roll_geometrical_constant += chord_length[i] * (radius + y) ** 2
-            roll_damping_numerator += radius**3 * chord / (radius + y) ** 2
-            roll_damping_denominator += (radius + y) * chord
+            roll_geometrical_constant += weight * chord_length[i] * (radius + y) ** 2
+            roll_damping_numerator += weight * radius**3 * chord / (radius + y) ** 2
+            roll_damping_denominator += weight * (radius + y) * chord
 
             if i > 0:
                 dx = (chord_trail[i] + chord_lead[i]) / 2 - (

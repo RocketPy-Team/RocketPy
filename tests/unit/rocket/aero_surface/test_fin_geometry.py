@@ -4,7 +4,11 @@ import numpy as np
 import pytest
 
 from rocketpy.mathutils.vector_matrix import Vector
-from rocketpy.rocket.aero_surface.fins import TrapezoidalFin, TrapezoidalFins
+from rocketpy.rocket.aero_surface.fins import (
+    FreeFormFins,
+    TrapezoidalFin,
+    TrapezoidalFins,
+)
 from rocketpy.rocket.aero_surface.fins._geometry import (
     _EllipticalGeometry,
     _FreeFormGeometry,
@@ -87,10 +91,9 @@ def test_plural_fins_roll_forcing_scales_with_n():
 def test_plural_fins_roll_damping_matches_strip_integral(
     rocket_radius, root_chord, tip_chord, span
 ):
-    """The roll damping moment of a fin set must equal the sum of the lift of
-    its spanwise strips times their arms, with the lift slope taken per unit of
-    fin area (regression: the slope per unit of reference area was used, which
-    scaled the damping by ``Af / reference_area``)."""
+    """The roll damping moment of a fin set equals the summed lift of its spanwise
+    strips times their arms, with the lift slope per unit of fin area
+    (regression: it was per unit of reference area)."""
     fins = TrapezoidalFins(
         n=4,
         root_chord=root_chord,
@@ -126,6 +129,42 @@ def test_plural_fins_roll_damping_matches_strip_integral(
         Vector([0, 0, roll_rate]),
     )[5]
     np.testing.assert_allclose(roll_moment, -expected, rtol=1e-5)
+
+
+def test_single_fin_roll_damping_matches_fin_set():
+    """A single fin has its set's per-fin roll damping coefficient, with the
+    opposite sign (regression: it was per unit of reference area)."""
+    shape = {"root_chord": 0.12, "tip_chord": 0.04, "span": 0.1}
+    fin = TrapezoidalFin(angular_position=0, rocket_radius=0.0635, **shape)
+    fins = TrapezoidalFins(n=4, rocket_radius=0.0635, **shape)
+
+    np.testing.assert_allclose(
+        fin.roll_parameters[1](0.3), -fins.roll_parameters[1](0.3) / 4
+    )
+
+
+def test_free_form_roll_damping_matches_trapezoidal():
+    """A trapezoid given as shape points has the roll damping of the same
+    trapezoidal fins (regression: the end points of the span counted in full)."""
+    trapezoidal = TrapezoidalFins(
+        n=4,
+        root_chord=0.12,
+        tip_chord=0.04,
+        span=0.1,
+        sweep_length=0.04,
+        rocket_radius=0.0635,
+    )
+    free_form = FreeFormFins(
+        n=4,
+        shape_points=[(0, 0), (0.04, 0.1), (0.08, 0.1), (0.12, 0)],
+        rocket_radius=0.0635,
+    )
+
+    np.testing.assert_allclose(
+        free_form.roll_parameters[1](0.3),
+        trapezoidal.roll_parameters[1](0.3),
+        rtol=1e-3,
+    )
 
 
 def test_trapezoidal_geometry_evaluate_geometrical_parameters(
