@@ -114,7 +114,8 @@ def parse_entries(block: str) -> list[tuple[str, str]]:
     for line in block.splitlines():
         line = line.rstrip()
         last = entries[-1][1] if entries else ""
-        if last.rfind("<!--") > last.rfind("-->"):  # inside an open comment
+        # Inside an open comment. A bullet may quote `<!--`.
+        if last.startswith("<!--") and last.rfind("<!--") > last.rfind("-->"):
             entries[-1] = (entries[-1][0], f"{last}\n{line}")
         elif line.startswith("### "):
             section = line

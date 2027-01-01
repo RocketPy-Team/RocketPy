@@ -275,6 +275,17 @@ def test_validator_rejects_bullets_inside_a_comment():
     assert uc.validate_llm_block(old, hidden_old, 500) is not None
 
 
+def test_validator_accepts_new_entry_after_a_quoted_comment_marker():
+    old = block_with_entry().replace("keep me", "support `<!--` in names")
+    assert "`<!--`" in old
+    assert uc.validate_llm_block(old, add_fixed_entry(old), 500) is None
+    fallback = uc.fallback_update(old, "BUG: x", 500, "Bug")
+    assert uc.validate_llm_block(old, fallback, 500) is None
+    new = old.replace("### Fixed\n", f"### Fixed {link(500)}\n")
+    assert new != old
+    assert uc.validate_llm_block(old, new, 500) is not None
+
+
 def test_validator_accepts_new_entry_with_second_line():
     old = block_with_two_entries()
     for entry in (f"- BUG: x {link(500)}\n  Details.\n", f"- BUG: x\n  {link(500)}\n"):
