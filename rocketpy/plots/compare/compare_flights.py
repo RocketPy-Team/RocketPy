@@ -95,7 +95,7 @@ class CompareFlights(Compare):
             fig.legend()
 
     def positions(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """Plots a comparison of the position of the rocket in the three
         dimensions separately.
@@ -104,7 +104,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 9), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -137,7 +137,11 @@ class CompareFlights(Compare):
             legend=legend,
             title="Comparison of the position of the rocket",
             x_labels=["Time (s)", "Time (s)", "Time (s)"],
-            y_labels=["x (m)", "y (m)", "z (m)"],
+            y_labels=[
+                "X - East (m)",
+                "Y - North (m)",
+                "Z - Altitude Above Sea Level (m)",
+            ],
             x_lim=x_lim,
             y_lim=y_lim,
         )
@@ -148,7 +152,7 @@ class CompareFlights(Compare):
 
     def velocities(
         self,
-        figsize=(7, 10 * 4 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -161,7 +165,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -195,7 +199,12 @@ class CompareFlights(Compare):
             legend=legend,
             title="Comparison of the velocity of the flights",
             x_labels=["Time (s)", "Time (s)", "Time (s)", "Time (s)"],
-            y_labels=["speed (m/s)", "vx (m/s)", "vy (m/s)", "vz (m/s)"],
+            y_labels=[
+                "Speed (m/s)",
+                "Velocity X (m/s)",
+                "Velocity Y (m/s)",
+                "Velocity Z (m/s)",
+            ],
             x_lim=x_lim,
             y_lim=y_lim,
         )
@@ -204,7 +213,7 @@ class CompareFlights(Compare):
 
     def stream_velocities(
         self,
-        figsize=(7, 10 * 4 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -218,7 +227,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10 * 4 / 3), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -271,7 +280,7 @@ class CompareFlights(Compare):
 
     def accelerations(
         self,
-        figsize=(7, 10 * 4 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -284,7 +293,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -319,10 +328,10 @@ class CompareFlights(Compare):
             title="Comparison of the acceleration of the flights",
             x_labels=["Time (s)", "Time (s)", "Time (s)", "Time (s)"],
             y_labels=[
-                "Acceleration (m/s^2)",
-                "ax (m/s^2)",
-                "ay (m/s^2)",
-                "az (m/s^2)",
+                "Acceleration (m/s²)",
+                "Acceleration X (m/s²)",
+                "Acceleration Y (m/s²)",
+                "Acceleration Z (m/s²)",
             ],
             x_lim=x_lim,
             y_lim=y_lim,
@@ -331,7 +340,7 @@ class CompareFlights(Compare):
         show_or_save_plot(filename)
 
     def euler_angles(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """Plots a comparison of the euler angles of the rocket for the different
         flights.
@@ -340,7 +349,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 9), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -387,7 +396,7 @@ class CompareFlights(Compare):
 
     def quaternions(
         self,
-        figsize=(7, 10 * 4 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -400,7 +409,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -447,7 +456,7 @@ class CompareFlights(Compare):
         show_or_save_plot(filename)
 
     def attitude_angles(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """Plots a comparison of the attitude angles of the rocket for the
         different flights.
@@ -456,7 +465,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 9), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -502,7 +511,7 @@ class CompareFlights(Compare):
         show_or_save_plot(filename)
 
     def angular_velocities(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """Plots a comparison of the angular velocities of the rocket for the
         different flights.
@@ -511,7 +520,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 9), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -557,7 +566,7 @@ class CompareFlights(Compare):
         show_or_save_plot(filename)
 
     def angular_accelerations(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """Plots a comparison of the angular accelerations of the rocket for the
         different flights.
@@ -566,7 +575,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 9), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -613,7 +622,7 @@ class CompareFlights(Compare):
 
     def aerodynamic_forces(
         self,
-        figsize=(7, 10 * 2 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -626,7 +635,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -679,7 +688,7 @@ class CompareFlights(Compare):
 
     def aerodynamic_moments(
         self,
-        figsize=(7, 10 * 2 / 3),
+        figsize=(9, 6),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -692,7 +701,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 6), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -737,7 +746,7 @@ class CompareFlights(Compare):
         show_or_save_plot(filename)
 
     def energies(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
+        self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """Plots a comparison of the energies of the rocket for the different
         flights.
@@ -746,7 +755,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 9), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -793,7 +802,7 @@ class CompareFlights(Compare):
 
     def powers(
         self,
-        figsize=(7, 10 * 2 / 3),
+        figsize=(9, 6),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -806,7 +815,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 6), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -848,7 +857,7 @@ class CompareFlights(Compare):
 
     def rail_buttons_forces(
         self,
-        figsize=(7, 10 * 4 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -861,7 +870,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -914,7 +923,7 @@ class CompareFlights(Compare):
 
     def angles_of_attack(
         self,
-        figsize=(7, 10 * 1 / 3),
+        figsize=(9, 4.5),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -927,7 +936,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 4.5), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -970,7 +979,7 @@ class CompareFlights(Compare):
 
     def fluid_mechanics(
         self,
-        figsize=(7, 10 * 4 / 3),
+        figsize=(9, 12),
         x_lim=None,
         y_lim=None,
         legend=True,
@@ -983,7 +992,7 @@ class CompareFlights(Compare):
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 12), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -1035,18 +1044,21 @@ class CompareFlights(Compare):
         show_or_save_plot(filename)
 
     def stability_margin(
-        self, figsize=(7, 10), x_lim=None, y_lim=None, legend=True, filename=None
-    ):  # pylint: disable=unused-argument
-        """Plots the stability margin of the rocket for the different flights.
-        The stability margin here is different than the static margin, it is the
-        difference between the center of pressure and the center of gravity of
-        the rocket varying with time.
+        self, figsize=(9, 4.5), x_lim=None, y_lim=None, legend=True, filename=None
+    ):
+        """Plots a comparison of the stability margin of the rocket along the
+        different flights.
+
+        The stability margin is the distance from the center of mass to the
+        center of pressure, in calibers (rocket diameters), at each instant of
+        the flight. It changes as propellant burns and as the Mach number and
+        the angle of attack change.
 
         Parameters
         ----------
         figsize : tuple, optional
             standard matplotlib figsize to be used in the plots, by default
-            (7, 10), where the tuple means (width, height).
+            (9, 4.5), where the tuple means (width, height).
         x_lim : tuple
             A list of two items, where the first item represents the x axis
             lower limit and second item, the x axis upper limit. If set to
@@ -1068,7 +1080,24 @@ class CompareFlights(Compare):
         None
         """
 
-        logger.warning("This method is not implemented yet.")
+        # Check if key word is used for x_limit
+        x_lim = self.__process_xlim(x_lim)
+
+        # Create the figure
+        super().create_comparison_figure(
+            y_attributes=["stability_margin"],
+            n_rows=1,
+            n_cols=1,
+            figsize=figsize,
+            legend=legend,
+            title="Comparison of the stability margin of the flights",
+            x_labels=["Time (s)"],
+            y_labels=["Stability Margin (c)"],
+            x_lim=x_lim,
+            y_lim=y_lim,
+        )
+
+        show_or_save_plot(filename)
 
     def attitude_frequency(
         self,

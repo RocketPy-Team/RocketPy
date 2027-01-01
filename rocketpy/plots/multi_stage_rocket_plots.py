@@ -161,24 +161,31 @@ class _MultiStageRocketPlots:
         deployable, in the vehicle's coordinate system. Used to annotate
         :meth:`draw`.
 
-        A stage whose parts do not show where it starts or ends (see
-        :func:`_stage_span`) gets no span.
+        ``stages`` run from the bottom of the vehicle to its top. An end that
+        the parts of a stage do not show (see :func:`_stage_ends`) is where
+        the next stage begins: a stage with no nose cone ends at the bottom
+        of the stage above it. A stage that still misses an end gets no span.
         """
         vehicle_csys = self.vehicle.stages[0].rocket._csys
+        # The two ends of every stage that its own parts show
+        ends = [
+            [
+                None if end is None else stage.position + vehicle_csys * end
+                for end in _stage_ends(stage.rocket)
+            ]
+            for stage in stages
+        ]
         stage_spans, deployable_positions = [], []
-        for stage in stages:
+        for index, stage in enumerate(stages):
+            bottom, top = ends[index]
+            if top is None and index + 1 < len(stages):
+                top = ends[index + 1][0]
+            if bottom is None and index > 0:
+                bottom = ends[index - 1][1]
+            if bottom is not None and top is not None:
+                stage_spans.append((stage.name, bottom, top))
             # -1 for a stage whose axis points the other way than the vehicle's
             sign = stage.rocket._csys * vehicle_csys
-            span = _stage_span(stage.rocket)
-            if span is not None:
-                bottom, top = span
-                stage_spans.append(
-                    (
-                        stage.name,
-                        stage.position + sign * bottom,
-                        stage.position + sign * top,
-                    )
-                )
             for deployable, position in stage.rocket.deployables:
                 center_of_mass = position + deployable.rocket.center_of_mass(0)
                 deployable_positions.append(
@@ -310,9 +317,10 @@ class _MultiStageRocketPlots:
         self.draw()
 
 
-def _stage_span(rocket):
-    """Axial span (bottom, top) of a stage's ``rocket``, in its own
-    coordinate system, or None when its parts do not show it.
+def _stage_ends(rocket):
+    """Where a stage's ``rocket`` starts and ends along its axis, as
+    ``(bottom, top)`` measured toward the nose from the origin of its own
+    coordinate system. An end that its parts do not show is None.
 
     The nose cone's tip is the top. The aft-most point among the tails, the
     fins and the motor nozzle is the bottom. When only one end is known, the
@@ -334,18 +342,15 @@ def _stage_span(rocket):
             bottoms.append(upward - max(fin.root_chord for fin in surface.fins))
     if not isinstance(rocket.motor, EmptyMotor):
         bottoms.append(csys * rocket.nozzle_position)
+    top = max(tops) if tops else None
+    bottom = min(bottoms) if bottoms else None
     length = rocket.length
-    if tops and bottoms:
-        top, bottom = max(tops), min(bottoms)
-    elif tops and length is not None:
-        top = max(tops)
-        bottom = top - length
-    elif bottoms and length is not None:
-        bottom = min(bottoms)
-        top = bottom + length
-    else:
-        return None
-    return csys * bottom, csys * top
+    if length is not None:
+        if top is None and bottom is not None:
+            top = bottom + length
+        elif bottom is None and top is not None:
+            bottom = top - length
+    return bottom, top
 
 
 def _plane_filename(filename, plane, planes):

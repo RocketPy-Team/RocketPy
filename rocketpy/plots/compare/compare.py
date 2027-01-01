@@ -1,6 +1,7 @@
 import warnings
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 
 class Compare:
@@ -109,9 +110,11 @@ class Compare:
 
         n_plots = len(y_attributes)
 
-        # Create the matplotlib figure
-        fig = plt.figure(figsize=figsize)
-        fig.suptitle(title, fontsize=16, y=1.02, x=0.5)
+        # Create the matplotlib figure. The constrained layout keeps room for
+        # the title, above the plots, and the legend, below them, inside the
+        # figure, so a saved plot has both.
+        fig = plt.figure(figsize=figsize, layout="constrained")
+        fig.suptitle(title)
 
         # Create the subplots
         ax = []
@@ -158,11 +161,29 @@ class Compare:
             subplot.set_xlabel(x_labels[i])
             subplot.set_ylabel(y_labels[i])
 
-            # Set the limits for the x axis
+            # The horizontal axis spans the curves, with no room left beside
+            # them, unless limits are given
+            subplot.margins(x=0)
             if x_lim:
                 subplot.set_xlim(*x_lim)
             if y_lim:
                 subplot.set_ylim(*y_lim)
+            elif x_lim:
+                # Fit the vertical axis to the part of the curves that shows,
+                # which matplotlib leaves fitted to the whole curves
+                lower, upper = sorted(subplot.get_xlim())
+                shown = [
+                    np.asarray(line.get_ydata(), dtype=float)[
+                        (np.asarray(line.get_xdata()) >= lower)
+                        & (np.asarray(line.get_xdata()) <= upper)
+                    ]
+                    for line in subplot.lines
+                ]
+                shown = np.concatenate(shown) if shown else np.array([])
+                shown = shown[np.isfinite(shown)]
+                if shown.size:
+                    margin = 0.05 * (shown.max() - shown.min()) or 1.0
+                    subplot.set_ylim(shown.min() - margin, shown.max() + margin)
             subplot.grid(True)  # Add a grid to the plot
 
         # Find the two closest integers to the square root of the number of object_list
@@ -173,13 +194,10 @@ class Compare:
         if legend:  # Add a global legend to the figure
             fig.legend(
                 *ax[0].get_legend_handles_labels(),
-                loc="lower center",
+                loc="outside lower center",
                 ncol=n_cols_legend,
                 numpoints=1,
                 frameon=True,
-                bbox_to_anchor=(0.5, 1.05),
             )
-
-        fig.tight_layout()
 
         return fig, ax
