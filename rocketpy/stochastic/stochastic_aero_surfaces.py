@@ -18,7 +18,7 @@ from rocketpy.rocket.aero_surface import (
 )
 
 from .custom_sampler import CustomSampler
-from .stochastic_model import StochasticModel, ValidateAirfoilMixin
+from .stochastic_model import StochasticModel, _validate_airfoil_mixin
 
 
 class StochasticNoseCone(StochasticModel):
@@ -119,7 +119,7 @@ class StochasticNoseCone(StochasticModel):
         return NoseCone(**generated_dict)
 
 
-class StochasticTrapezoidalFins(StochasticModel, ValidateAirfoilMixin):
+class StochasticTrapezoidalFins(StochasticModel, _validate_airfoil_mixin):
     """A Stochastic Trapezoidal Fins class that inherits from StochasticModel.
 
     See Also
@@ -224,7 +224,7 @@ class StochasticTrapezoidalFins(StochasticModel, ValidateAirfoilMixin):
         return TrapezoidalFins(**generated_dict)
 
 
-class StochasticEllipticalFins(StochasticModel, ValidateAirfoilMixin):
+class StochasticEllipticalFins(StochasticModel, _validate_airfoil_mixin):
     """A Stochastic Elliptical Fins class that inherits from StochasticModel.
 
     See Also
@@ -311,7 +311,7 @@ class StochasticEllipticalFins(StochasticModel, ValidateAirfoilMixin):
         return EllipticalFins(**generated_dict)
 
 
-class StochasticFreeFormFins(StochasticModel, ValidateAirfoilMixin):
+class StochasticFreeFormFins(StochasticModel, _validate_airfoil_mixin):
     """A Stochastic Free Form Fins class that inherits from StochasticModel.
 
     See Also
