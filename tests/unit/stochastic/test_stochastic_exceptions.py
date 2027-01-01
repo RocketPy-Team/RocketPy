@@ -19,7 +19,7 @@ from rocketpy.stochastic import (
     StochasticRocket,
 )
 from rocketpy.stochastic.stochastic_model import StochasticModel
-from rocketpy.stochastic.stochastic_model import ValidateAirfoilMixin
+from rocketpy.stochastic.stochastic_model import _validate_airfoil_mixin
 
 ENSEMBLE_ENVIRONMENT = SimpleNamespace(
     atmospheric_model_type="Ensemble", num_ensemble_members=3
@@ -78,12 +78,12 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="custom_sampler",
         ),
         pytest.param(
-            lambda: ValidateAirfoilMixin()._validate_airfoil([("naca", "x", "y")]),
+            lambda: _validate_airfoil_mixin()._validate_airfoil([("naca", "x", "y")]),
             StochasticValueError,
             id="airfoil_tuple_length",
         ),
         pytest.param(
-            lambda: ValidateAirfoilMixin()._validate_airfoil("naca"),
+            lambda: _validate_airfoil_mixin()._validate_airfoil("naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
         ),

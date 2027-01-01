@@ -896,7 +896,7 @@ class StochasticModel:
         print(report_str)
         return report_str
 
-class ValidateAirfoilMixin:
+class _validate_airfoil_mixin:
     def _validate_airfoil(self, airfoil):
             """
             Validate airfoil input.
