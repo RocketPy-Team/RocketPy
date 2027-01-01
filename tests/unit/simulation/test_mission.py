@@ -377,6 +377,57 @@ def test_carrier_parachute_stays_deployed_after_ejection(
     )
 
 
+def test_a_parachute_is_listed_once_in_the_timeline(example_plain_env):
+    """The carrier's drogue deploys before the ejection and again in the
+    Flight that follows. The timeline lists it once, when its trigger first
+    fired, under the body that carries it."""
+    options = {
+        "environment": example_plain_env,
+        "rail_length": 1,
+        "inclination": 90,
+        "max_time": 60,
+    }
+    direct_rocket, mission_rocket = (_two_stage_vehicle()[0].rocket for _ in "ab")
+    for rocket in (direct_rocket, mission_rocket):
+        rocket.add_parachute("drogue", 1.0, "apogee", lag=1.0)
+    direct = Flight(rocket=direct_rocket, **options)
+    vehicle = _carrier_dropping_light_payloads(
+        mission_rocket, Event.at_time(direct.parachute_events[0][0] + 0.5)
+    )
+
+    mission = Mission(vehicle, **options)
+
+    ascent, descent = mission.flights_of("carrier")
+    assert len(ascent.parachute_events) == len(descent.parachute_events) == 1
+    assert [
+        (time, name) for time, name in mission.timeline if name.startswith("parachute")
+    ] == [(ascent.parachute_events[0][0], "parachute:drogue:carrier")]
+
+
+def test_the_timeline_of_a_plain_rocket_lists_the_events_of_its_flight(
+    calisto, example_plain_env
+):
+    calisto.add_parachute("main", 1.0, "apogee")
+    mission = Mission(
+        vehicle=calisto,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+    )
+
+    (flight,) = mission.flights
+    assert mission.timeline == [
+        (0, "ignition:rocket"),
+        (0, "liftoff"),
+        (pytest.approx(flight.out_of_rail_time), "rail_departure"),
+        (pytest.approx(calisto.motor.burn_out_time), "burnout:rocket"),
+        (pytest.approx(flight.apogee_time), "apogee:rocket"),
+        (pytest.approx(flight.parachute_events[0][0]), "parachute:main:rocket"),
+        (pytest.approx(flight.t_final), "impact:rocket"),
+    ]
+
+
 def test_a_replaced_parachute_is_not_deployed_again(example_plain_env, caplog):
     """Once the main replaces the drogue, later configurations fly the main."""
     options = {
@@ -3011,3 +3062,84 @@ def test_a_first_stage_without_a_motor_has_no_ignition(example_plain_env):
     mission = Mission(rocket, example_plain_env, rail_length=5.2, max_time=5)
 
     assert not any(name.startswith("ignition:") for _, name in mission.timeline)
+
+
+def test_summary_takes_each_value_over_the_flights_of_a_stage(example_plain_env):
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    stack, booster_alone = mission.flights_of("booster")
+
+    summary = mission.summary
+
+    assert list(summary) == ["booster", "sustainer"]
+    of_booster = summary["booster"]
+    # The stack separates while climbing, so the booster peaks alone
+    assert of_booster["apogee_agl"] == pytest.approx(booster_alone.apogee)
+    assert of_booster["apogee_time"] == pytest.approx(booster_alone.apogee_time)
+    # Its largest acceleration is the stack's burn and its largest speed is
+    # its own fall
+    assert of_booster["max_acceleration"] == pytest.approx(stack.max_acceleration)
+    assert of_booster["max_speed"] == pytest.approx(booster_alone.max_speed)
+    assert of_booster["t_final"] == pytest.approx(booster_alone.t_final)
+    assert of_booster["y_impact"] == pytest.approx(booster_alone.y_impact)
+    assert of_booster["impact_velocity"] == pytest.approx(booster_alone.impact_velocity)
+    event_times = {name: time for time, name in mission.timeline}
+    assert of_booster["burn_out_time"] == event_times["burnout:booster"]
+    assert of_booster["separation_time"] == event_times["separation:booster"]
+    assert summary["sustainer"]["ignition_time"] == event_times["ignition:sustainer"]
+    # The top stage never separates
+    assert np.isnan(summary["sustainer"]["separation_time"])
+
+
+def test_summary_of_what_is_still_flying_has_no_landing(example_plain_env):
+    vehicle, _, _ = _single_stage_with_deployable_vehicle()
+    mission = _mission(vehicle, example_plain_env, max_time=4)
+
+    summary = mission.summary
+
+    assert list(summary) == ["carrier", "payload"]
+    for values in summary.values():
+        assert values["t_final"] == pytest.approx(4.0)
+        assert np.isnan(
+            [values["x_impact"], values["y_impact"], values["impact_velocity"]]
+        ).all()
+    # A payload is ejected, not separated, and this one has no motor
+    of_payload = summary["payload"]
+    assert "separation_time" not in of_payload
+    assert of_payload["ejection_time"] == pytest.approx(
+        summary["carrier"]["apogee_time"]
+    )
+    assert np.isnan(of_payload["ignition_time"])
+    assert np.isnan(summary["carrier"]["separation_time"])
+
+
+def test_summary_gives_the_apogee_above_ground_level():
+    # Flight.apogee is above sea level. The summary gives the height above
+    # the launch site, as the plots and the list of flights of a Mission do.
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(
+        MultiStageRocket(stages=[booster, sustainer]), Environment(elevation=1400)
+    )
+    sustainer_alone = mission.flights_of("sustainer")[-1]
+
+    apogee_agl = mission.summary["sustainer"]["apogee_agl"]
+
+    assert apogee_agl == pytest.approx(sustainer_alone.apogee - 1400)
+    assert 0 < apogee_agl < 1400
+
+
+def test_summary_gives_the_highest_apogee_of_a_stage_that_peaks_twice(
+    example_plain_env,
+):
+    # The sustainer coasts unlit past a first apogee and ignites while
+    # falling, so it climbs to a second one
+    booster, sustainer = _two_stage_vehicle_igniting_on(Event.at_time(3.0))
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    _, coasting, burning = mission.flights_of("sustainer")
+
+    of_sustainer = mission.summary["sustainer"]
+
+    assert coasting.solution[0][0] < coasting.apogee_time < 3.0
+    assert burning.apogee > coasting.apogee
+    assert of_sustainer["apogee_agl"] == pytest.approx(burning.apogee)
+    assert of_sustainer["apogee_time"] == pytest.approx(burning.apogee_time)

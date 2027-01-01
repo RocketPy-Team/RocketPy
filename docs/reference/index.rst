@@ -18,6 +18,10 @@ This reference manual details functions, modules, methods and attributes include
    classes/sensors/index.rst
    classes/Flight
    classes/Solution
+   classes/MultiStageRocket
+   classes/Stage
+   classes/Deployable
+   classes/Mission
    classes/FlightDataExporter
    classes/Event
    classes/EventContext

@@ -207,8 +207,9 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         Y coordinate (positive north) of the center of mass of the
         rocket when it reaches apogee.
     Flight.apogee : int, float
-        Z coordinate, or altitude, of the center of mass of the
-        rocket when it reaches apogee.
+        Z coordinate of the center of mass of the rocket when it reaches
+        apogee, in meters above sea level. The altitude above ground level
+        is ``Flight.altitude(Flight.apogee_time)``.
     Flight.x_impact : int, float
         X coordinate (positive east) of the center of mass of the
         rocket when it impacts ground.

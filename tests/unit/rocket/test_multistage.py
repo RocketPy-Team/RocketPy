@@ -966,6 +966,41 @@ def test_a_stage_whose_ends_are_unknown_gets_no_span():
     assert stage_spans == []
 
 
+def test_a_stage_with_no_nose_cone_ends_where_the_stage_above_starts():
+    # A lower stage has fins and no nose cone. With no length given, its top
+    # is the bottom of the stage above it, so the drawing shades it too.
+    def fins_only():
+        rocket = Rocket(
+            radius=0.05,
+            mass=1.0,
+            inertia=(0.1, 0.1, 0.002),
+            power_off_drag=0.5,
+            power_on_drag=0.5,
+            center_of_mass_without_motor=0.3,
+        )
+        rocket.add_trapezoidal_fins(
+            n=3, root_chord=0.1, tip_chord=0.04, span=0.05, position=0.1
+        )
+        return rocket
+
+    top = _stage_rocket(0.05, 1.2, nose=True, fins=True)
+    vehicle = MultiStageRocket(
+        stages=[
+            Stage("booster", fins_only()),
+            Stage("sustainer", fins_only(), position=1.0),
+            Stage("third", top, position=2.1),
+        ]
+    )
+
+    stage_spans, _ = vehicle.plots._stage_and_deployable_positions(vehicle.stages)
+
+    assert stage_spans == [
+        ("booster", pytest.approx(0.0), pytest.approx(1.0)),
+        ("sustainer", pytest.approx(1.0), pytest.approx(2.1)),
+        ("third", pytest.approx(2.1), pytest.approx(3.3)),
+    ]
+
+
 def test_draw_does_not_connect_a_tube_across_a_stage_boundary():
     # Rocket.plots.draw() connects whichever surfaces end up adjacent once
     # every stage's surfaces are merged; across a stage boundary that tube

@@ -1,13 +1,15 @@
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.animation import FuncAnimation
-from matplotlib.colors import to_rgb
+from matplotlib.colors import to_hex, to_rgb
+from matplotlib.text import Text
 
-from rocketpy.plots.compare import Compare
+from rocketpy.plots.compare import Compare, CompareFlights
 from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.plots.plot_helpers import (
     show_or_save_animation,
@@ -49,6 +51,161 @@ def test_compare(mock_show, flight_calisto):  # pylint: disable=unused-argument
     )
 
     assert isinstance(fig, plt.Figure)
+
+
+def _stand_in_flight(name, slope):
+    """What a comparison reads from a Flight, without flying one."""
+    time = np.linspace(0, 10, 11)
+    return SimpleNamespace(
+        name=name,
+        t_final=10.0,
+        apogee_time=5.0,
+        z=np.column_stack((time, slope * time)),
+        stability_margin=np.column_stack((time, 2 + slope * time / 10)),
+    )
+
+
+def test_comparison_figure_keeps_its_title_and_legend_inside_the_figure():
+    """A plot saved to a file is cut at the figure's edges, so a title or a
+    legend placed outside them is lost."""
+    comparison = Compare(
+        [_stand_in_flight("first", 1.0), _stand_in_flight("second", 2.0)]
+    )
+
+    fig, _ = comparison.create_comparison_figure(
+        y_attributes=["z"],
+        n_rows=1,
+        n_cols=1,
+        figsize=(7, 5),
+        legend=True,
+        title="Test",
+        x_labels=["Time (s)"],
+        y_labels=["Altitude (m)"],
+        x_lim=None,
+        y_lim=None,
+    )
+    fig.canvas.draw()
+
+    title = fig.findobj(
+        lambda artist: isinstance(artist, Text) and artist.get_text() == "Test"
+    )[0]
+    boxes = [title.get_window_extent(), fig.legends[0].get_window_extent()]
+    for box in boxes:
+        assert fig.bbox.x0 <= box.x0 and box.x1 <= fig.bbox.x1
+        assert fig.bbox.y0 <= box.y0 and box.y1 <= fig.bbox.y1
+    assert not boxes[0].overlaps(boxes[1])
+    plt.close(fig)
+
+
+@patch("matplotlib.pyplot.show")
+def test_compare_flights_plots_the_stability_margin_of_each_flight(
+    mock_show,
+):  # pylint: disable=unused-argument
+    comparison = CompareFlights(
+        [_stand_in_flight("first", 1.0), _stand_in_flight("second", 2.0)]
+    )
+    plt.close("all")
+
+    assert comparison.stability_margin() is None
+
+    axes = plt.gcf().axes
+    assert len(axes) == 1
+    assert axes[0].get_ylabel() == "Stability Margin (c)"
+    assert [line.get_label() for line in axes[0].lines] == ["first", "second"]
+    assert axes[0].lines[1].get_ydata()[-1] == pytest.approx(4.0)
+    plt.close("all")
+
+
+def _comparison_axes(comparison):
+    """The axes of a comparison of the ``z`` of its objects over time."""
+    _, axes = comparison.create_comparison_figure(
+        y_attributes=["z"],
+        n_rows=1,
+        n_cols=1,
+        figsize=(7, 5),
+        legend=True,
+        title="Test",
+        x_labels=["Time (s)"],
+        y_labels=["Altitude (m)"],
+        x_lim=None,
+        y_lim=None,
+    )
+    return axes[0]
+
+
+def test_comparison_names_and_colors_its_curves_as_asked():
+    """Objects that share a color and a name left out of the legend are how a
+    Mission draws the Flights of one stage as one curve."""
+    flights = [_stand_in_flight(name, slope) for name, slope in zip("abc", (1, 2, 3))]
+    comparison = Compare(
+        flights, labels=["lower", "upper", "_nolegend_"], colors=["C3", "C0", "C0"]
+    )
+
+    axes = _comparison_axes(comparison)
+
+    assert [to_hex(line.get_color()) for line in axes.lines] == [
+        to_hex(color) for color in ("C3", "C0", "C0")
+    ]
+    legend = axes.figure.legends[0]
+    assert [text.get_text() for text in legend.get_texts()] == ["lower", "upper"]
+    plt.close("all")
+
+
+def test_comparison_uses_names_and_default_colors_when_none_are_given():
+    flights = [_stand_in_flight("first", 1.0), _stand_in_flight("second", 2.0)]
+
+    axes = _comparison_axes(Compare(flights))
+
+    assert [line.get_label() for line in axes.lines] == ["first", "second"]
+    assert [to_hex(line.get_color()) for line in axes.lines] == [
+        to_hex("C0"),
+        to_hex("C1"),
+    ]
+    plt.close("all")
+
+
+@pytest.mark.parametrize("argument", ["labels", "colors"])
+def test_comparison_needs_one_label_and_one_color_for_each_object(argument):
+    flights = [_stand_in_flight("first", 1.0), _stand_in_flight("second", 2.0)]
+
+    with pytest.raises(ValueError, match=f"{argument} must have one item"):
+        Compare(flights, **{argument: ["only one"]})
+
+
+def test_comparison_with_time_limits_fits_its_vertical_axis_to_what_shows():
+    """A peak outside the time limits must not flatten the curves inside
+    them."""
+    comparison = Compare(
+        [_stand_in_flight("first", 1.0), _stand_in_flight("second", 100.0)]
+    )
+    arguments = {
+        "y_attributes": ["z"],
+        "n_rows": 1,
+        "n_cols": 1,
+        "figsize": (7, 5),
+        "legend": True,
+        "title": "Test",
+        "x_labels": ["Time (s)"],
+        "y_labels": ["Altitude (m)"],
+    }
+
+    _, (cut,) = comparison.create_comparison_figure(
+        **arguments, x_lim=[0, 2], y_lim=None
+    )
+    _, (given,) = comparison.create_comparison_figure(
+        **arguments, x_lim=[0, 2], y_lim=[0, 500]
+    )
+
+    _, (whole,) = comparison.create_comparison_figure(
+        **arguments, x_lim=None, y_lim=None
+    )
+
+    # The curves reach 200 m at 2 s and 1000 m at 10 s
+    assert cut.get_ylim() == pytest.approx((-10, 210))
+    assert given.get_ylim() == pytest.approx((0, 500))
+    # With no limits, the time axis spans the curves with no room beside them
+    assert whole.get_xlim() == pytest.approx((0, 10))
+    plt.close("all")
 
 
 @patch("matplotlib.pyplot.show")
