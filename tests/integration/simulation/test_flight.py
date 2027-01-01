@@ -1090,3 +1090,39 @@ def test_flight_with_fixed_time_parachute_trigger(calisto_robust, example_plain_
     assert deployed.name == "timer_chute"
     # Sampling at 100 Hz; allow one sample interval of slack.
     assert abs(deploy_time - t_deploy) <= 0.02
+
+
+def test_flight_atol_array_zero_and_none(calisto, example_plain_env):
+    """Regression test for #1362: accept NumPy arrays and falsy values for atol."""
+    atol_array = np.full(13, 1e-6)
+    flight_array = Flight(
+        rocket=calisto,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        terminate_on_apogee=True,
+        atol=atol_array,
+    )
+    assert np.array_equal(flight_array.atol, atol_array)
+
+    # With atol=0, Flight must not silently fall back to the default tolerances;
+    # the default LSODA solver fails when error weight is zero at y[0] == 0.
+    with pytest.raises(RuntimeError):
+        Flight(
+            rocket=calisto,
+            environment=example_plain_env,
+            rail_length=5.2,
+            inclination=85,
+            terminate_on_apogee=True,
+            atol=0,
+        )
+
+    flight_default = Flight(
+        rocket=calisto,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        terminate_on_apogee=True,
+        atol=None,
+    )
+    assert flight_default.atol == 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3]

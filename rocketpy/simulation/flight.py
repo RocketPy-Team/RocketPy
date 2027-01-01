@@ -638,7 +638,7 @@ class Flight:
         self.max_time_step = max_time_step
         self.min_time_step = min_time_step
         self.rtol = rtol
-        self.atol = atol or 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3]
+        self.atol = 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3] if atol is None else atol
         self.initial_solution = initial_solution
         # Kept apart: the attribute is filled in with the rail launch state.
         self._initial_solution_given = initial_solution is not None
