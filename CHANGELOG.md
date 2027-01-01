@@ -52,6 +52,7 @@ Attention: The newest changes should be on top -->
 
 ### Changed
 
+- MNT: bring master back into develop [#1417](https://github.com/RocketPy-Team/RocketPy/pull/1417)
 - CI: run the changelog workflow on pushes to develop [#1381](https://github.com/RocketPy-Team/RocketPy/pull/1381)
 - CI: sum up the pull request checks in a single required check [#1401](https://github.com/RocketPy-Team/RocketPy/pull/1401)
 - MNT: bring master back into develop [#1400](https://github.com/RocketPy-Team/RocketPy/pull/1400)
