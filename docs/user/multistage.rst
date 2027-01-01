@@ -454,9 +454,10 @@ The last Flight of a stage is the one in which it lands.
 Plots
 ^^^^^
 
-``mission.plots`` draws all the Flights of the mission together, each as its
-own curve. The trajectory and the altitude plots mark the events of the
-timeline.
+``mission.plots`` draws all the Flights of the mission together. Each stage and
+payload has one color. A stage keeps its color from liftoff to landing, and what
+separates from it starts a curve of another color. The trajectory and the
+altitude plots mark the events of the timeline.
 
 .. jupyter-execute::
 
@@ -540,8 +541,7 @@ A few things to know.
 - Stages can separate in any order. A stage that separates while stages below
   it are still attached leaves together with them.
 - A stage with an ``ignition`` Event has two Flights with the same name, one
-  before its ignition and one after. The plots label the first one
-  ``(coasting)``.
+  before its ignition and one after.
 - A stage below the top one flies with an open top after the stages above it
   have separated. Give it the drag of that shape with ``set_aerodynamics``, as
   done for the first stage above.

@@ -18,9 +18,16 @@ payload and flies both to the ground.
 The Launch Site and the Motor
 -----------------------------
 
+The launch site is 1400 m above sea level, with a wind that grows with altitude.
+
 .. jupyter-execute::
 
     env = Environment(latitude=32.990254, longitude=-106.974998, elevation=1400)
+    env.set_atmospheric_model(
+        type="custom_atmosphere",
+        wind_u=[(0, 2.0), (3000, 6.0), (10000, 12.0)],
+        wind_v=[(0, -1.0), (3000, -3.0), (10000, -5.0)],
+    )
 
     motor = SolidMotor(
         thrust_source="../data/motors/cesaroni/Cesaroni_M1670.eng",
@@ -92,7 +99,8 @@ The Payload
 -----------
 
 The payload's ``Rocket`` has no motor and no fins. It has a drag coefficient and
-two parachutes, which it uses once it flies alone.
+two parachutes, which it uses once it flies alone. It is lighter than the rocket
+and its drogue is larger, so it falls slower and the wind carries it further.
 
 .. jupyter-execute::
 
@@ -105,10 +113,10 @@ two parachutes, which it uses once it flies alone.
         center_of_mass_without_motor=0,
     )
     payload_rocket.add_parachute(
-        "Drogue", cd_s=0.35, trigger="apogee", sampling_rate=105, lag=1.5
+        "Drogue", cd_s=1.0, trigger="apogee", sampling_rate=105, lag=1.5
     )
     payload_rocket.add_parachute(
-        "Main", cd_s=4.0, trigger=800, sampling_rate=105, lag=1.5
+        "Main", cd_s=4.0, trigger=500, sampling_rate=105, lag=1.5
     )
 
 A ``Deployable`` names the payload and gives the :class:`rocketpy.Event` that
@@ -196,8 +204,9 @@ the Flight in which it landed.
 Plots
 -----
 
-``mission.plots`` draws the Flights of the mission together, each as its own
-curve.
+``mission.plots`` draws the Flights of the mission together. The rocket keeps
+one color from liftoff to landing, and the payload starts a curve of another
+color where it is ejected.
 
 .. jupyter-execute::
 
