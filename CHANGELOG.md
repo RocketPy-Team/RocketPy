@@ -67,6 +67,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: raise StochasticValueError for a ragged airfoil curve [#1405](https://github.com/RocketPy-Team/RocketPy/pull/1405)
 - BUG: keep explicit zeros and use radii from motor files in GenericMotor [#1393](https://github.com/RocketPy-Team/RocketPy/pull/1393)
 - BUG: reject changelog rewrites that change existing entries [#1403](https://github.com/RocketPy-Team/RocketPy/pull/1403)
 - BUG: Validate airfoil angle units in fin and stochastic models [#1339](https://github.com/RocketPy-Team/RocketPy/pull/1339)
