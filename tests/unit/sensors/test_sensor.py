@@ -8,7 +8,7 @@ from pytest import approx
 
 from rocketpy import Accelerometer, Environment
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
-from rocketpy.tools import euler313_to_quaternions
+from rocketpy.tools import euler313_to_quaternions, local_to_geodetic
 
 # calisto standard simulation no wind solution index 200
 TIME = 3.338513236767685
@@ -497,29 +497,24 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
     # expected measurement without noise
     relative_position = Vector([0.4, 0.4, 1])
     lat, lon = example_plain_env.latitude, example_plain_env.longitude
-    earth_radius = example_plain_env.earth_radius
-    x, y, z = (Matrix.transformation(U[6:10]) @ relative_position) + Vector(U[0:3])
-    drift = (x**2 + y**2) ** 0.5
-    bearing = (2 * np.pi - np.arctan2(-x, y)) * (180 / np.pi)
-    latitude = np.degrees(
-        np.arcsin(
-            np.sin(np.radians(lat)) * np.cos(drift / earth_radius)
-            + np.cos(np.radians(lat))
-            * np.sin(drift / earth_radius)
-            * np.cos(np.radians(bearing))
-        )
+    ellipsoid = example_plain_env.ellipsoid
+    x, y, altitude = (Matrix.transformation(U[6:10]) @ relative_position) + Vector(
+        U[0:3]
     )
-    longitude = np.degrees(
-        np.radians(lon)
-        + np.arctan2(
-            np.sin(np.radians(bearing))
-            * np.sin(drift / earth_radius)
-            * np.cos(np.radians(lat)),
-            np.cos(drift / earth_radius)
-            - np.sin(np.radians(lat)) * np.sin(np.radians(latitude)),
-        )
+    latitude, longitude = local_to_geodetic(
+        lat,
+        lon,
+        x,
+        y,
+        ellipsoid.semi_major_axis,
+        ellipsoid.flattening,
+        example_plain_env.elevation,
     )
-    altitude = z
+
+    def assert_close_to_expected(measurement):
+        # 5e-5 degrees is about 5.5 m, for a position noise of 1 m
+        assert measurement[:2] == approx((latitude, longitude), abs=5e-5)
+        assert measurement[2] == approx(altitude, abs=3.2)
 
     noisy_gnss.measure(
         time=TIME,
@@ -527,11 +522,9 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
         relative_position=relative_position,
         environment=example_plain_env,
     )
-    assert noisy_gnss.measurement == approx([latitude, longitude, altitude], abs=3.2)
+    assert_close_to_expected(noisy_gnss.measurement)
     assert len(noisy_gnss.measurement) == 3
-    assert noisy_gnss.measured_data[0][1:] == approx(
-        [latitude, longitude, altitude], abs=3.2
-    )
+    assert_close_to_expected(noisy_gnss.measured_data[0][1:])
     assert noisy_gnss.measured_data[0][0] == TIME
 
     # check last measurement considering noise error bounds
@@ -541,11 +534,9 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
         relative_position=relative_position,
         environment=example_plain_env,
     )
-    assert noisy_gnss.measurement == approx([latitude, longitude, altitude], abs=3.2)
+    assert_close_to_expected(noisy_gnss.measurement)
     assert len(noisy_gnss.measurement) == 3
-    assert noisy_gnss.measured_data[1][1:] == approx(
-        [latitude, longitude, altitude], abs=3.2
-    )
+    assert_close_to_expected(noisy_gnss.measured_data[1][1:])
     assert noisy_gnss.measured_data[1][0] == TIME
 
 

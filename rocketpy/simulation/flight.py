@@ -4148,6 +4148,7 @@ class Flight:
             self.y[:, 1],
             self.env.ellipsoid.semi_major_axis,
             self.env.ellipsoid.flattening,
+            self.env.elevation,
         )
         return np.column_stack((self.time, latitude))
 
@@ -4164,6 +4165,7 @@ class Flight:
             self.y[:, 1],
             self.env.ellipsoid.semi_major_axis,
             self.env.ellipsoid.flattening,
+            self.env.elevation,
         )
         return np.column_stack((self.time, longitude))
 

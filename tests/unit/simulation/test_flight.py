@@ -10,6 +10,7 @@ from scipy import optimize
 
 from rocketpy import Components, Environment, Flight, Function, Rocket
 from rocketpy.simulation import FlightDataExporter
+from rocketpy.tools import local_to_geodetic
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -1279,9 +1280,10 @@ def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, at
 def test_latitude_and_longitude_use_ellipsoid_radii_of_curvature(
     calisto, example_spaceport_env
 ):
-    """A short displacement covers y / M radians of latitude and
-    x / (N cos(latitude)) radians of longitude, M and N being the meridian and
-    prime vertical radii of curvature of the ellipsoid at the launch site."""
+    """A short displacement covers y / (M + h) radians of latitude and
+    x / ((N + h) cos(latitude)) radians of longitude, M and N being the meridian
+    and prime vertical radii of curvature of the ellipsoid at the launch site and
+    h the elevation of the site."""
     # Arrange: at mid-latitude and heading northeast, so that a spherical Earth
     # misses both coordinates by more than the tolerance
     flight = Flight(
@@ -1296,8 +1298,8 @@ def test_latitude_and_longitude_use_ellipsoid_radii_of_curvature(
     e2 = f * (2 - f)
     lat0 = np.radians(env.latitude)
     w = np.sqrt(1 - e2 * np.sin(lat0) ** 2)
-    meridian_radius = a * (1 - e2) / w**3
-    prime_vertical_radius = a / w
+    meridian_radius = a * (1 - e2) / w**3 + env.elevation
+    prime_vertical_radius = a / w + env.elevation
     time = flight.t_final
     x, y = flight.x(time), flight.y(time)
 
@@ -1310,3 +1312,8 @@ def test_latitude_and_longitude_use_ellipsoid_radii_of_curvature(
     east = np.radians(longitude - env.longitude) * prime_vertical_radius * np.cos(lat0)
     assert north == pytest.approx(y, abs=0.5)
     assert east == pytest.approx(x, abs=0.5)
+    # The site elevation only moves this short flight by about 0.2 m
+    expected = local_to_geodetic(
+        env.latitude, env.longitude, x, y, a, f, height=env.elevation
+    )
+    assert (latitude, longitude) == pytest.approx(expected, rel=0, abs=1e-8)

@@ -447,14 +447,21 @@ def inverted_haversine(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
 
 
 def local_to_geodetic(
-    lat0, lon0, x, y, semi_major_axis=6378137.0, flattening=1 / 298.257223563
+    lat0,
+    lon0,
+    x,
+    y,
+    semi_major_axis=6378137.0,
+    flattening=1 / 298.257223563,
+    height=0,
 ):
     """Returns the latitude and longitude of a point given by its East and North
-    distances from an origin on the surface of an ellipsoid.
+    distances from an origin on or above the surface of an ellipsoid.
 
     Each distance is turned into an angle using the radius of curvature of the
     ellipsoid at the origin in that direction (meridian for North, prime
-    vertical for East). The two angles are then applied on a sphere with
+    vertical for East) plus the height of the origin, since the distances are
+    measured at that height. The two angles are then applied on a sphere with
     :func:`inverted_haversine`. This approximation is intended for distances
     that are small compared with the size of the Earth.
 
@@ -472,6 +479,9 @@ def local_to_geodetic(
         Semi-major axis of the ellipsoid, in meters. Default is WGS84.
     flattening : float, optional
         Flattening of the ellipsoid. Default is WGS84.
+    height : float, optional
+        Height of the origin above the ellipsoid, in meters. The launch site
+        elevation is a good approximation. Default is 0.
 
     Returns
     -------
@@ -485,8 +495,8 @@ def local_to_geodetic(
     prime_vertical_radius = semi_major_axis / np.sqrt(w_squared)
     meridian_radius = prime_vertical_radius * (1 - eccentricity_squared) / w_squared
 
-    east_angle = x / prime_vertical_radius
-    north_angle = y / meridian_radius
+    east_angle = x / (prime_vertical_radius + height)
+    north_angle = y / (meridian_radius + height)
 
     # On a unit sphere the distance is the angle itself
     return inverted_haversine(

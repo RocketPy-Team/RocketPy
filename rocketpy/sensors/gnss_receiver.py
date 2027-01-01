@@ -87,8 +87,9 @@ class GnssReceiver(ScalarSensor):
         """
         u = kwargs["u"]
         relative_position = kwargs["relative_position"]
-        lat, lon = kwargs["environment"].latitude, kwargs["environment"].longitude
-        ellipsoid = kwargs["environment"].ellipsoid
+        environment = kwargs["environment"]
+        lat, lon = environment.latitude, environment.longitude
+        ellipsoid = environment.ellipsoid
 
         # Get from state u and add relative position
         x, y, z = (Matrix.transformation(u[6:10]) @ relative_position) + Vector(u[0:3])
@@ -99,8 +100,16 @@ class GnssReceiver(ScalarSensor):
 
         # Convert the East (x) and North (y) displacements to lat/lon
         latitude, longitude = local_to_geodetic(
-            lat, lon, x, y, ellipsoid.semi_major_axis, ellipsoid.flattening
+            lat,
+            lon,
+            x,
+            y,
+            ellipsoid.semi_major_axis,
+            ellipsoid.flattening,
+            environment.elevation,
         )
+        # Keep the longitude in [-180, 180) when crossing the antimeridian
+        longitude = (longitude + 180) % 360 - 180
 
         self.measurement = (latitude, longitude, altitude)
         self._save_data((time, *self.measurement))

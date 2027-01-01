@@ -429,6 +429,56 @@ def test_gnss_receiver_position_follows_the_ellipsoid(
     assert longitude == pytest.approx(expected_lon, abs=1e-5 / np.cos(np.radians(lat0)))
 
 
+# End of a path that is 10 km long at 1400 m above the ellipsoid: the geodesic of
+# pyproj.Geod(ellps="WGS84") raised to that height and measured there
+@pytest.mark.parametrize(
+    "lat0, east, north, expected_lat, expected_lon",
+    [
+        (33, 0, 10_000, 33.09014719, 10.0),
+        (33, 10_000, 0, 32.99995416, 10.10698192),
+        (45, 0, 10_000, 45.08996277, 10.0),
+        (45, 10_000, 0, 44.99992961, 10.12680028),
+    ],
+)
+def test_gnss_receiver_position_accounts_for_the_site_elevation(
+    lat0, east, north, expected_lat, expected_lon
+):
+    # Arrange
+    environment = Environment(latitude=lat0, longitude=10, elevation=1400)
+    receiver = GnssReceiver(sampling_rate=1)
+    state = [east, north, 1400, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+    # Act
+    receiver.measure(
+        0, u=state, relative_position=Vector([0, 0, 0]), environment=environment
+    )
+
+    # Assert: within 2e-6 degrees, about 0.2 m; ignoring the elevation is 2 m off
+    latitude, longitude, _ = receiver.measurement
+    assert latitude == pytest.approx(expected_lat, rel=0, abs=2e-6)
+    assert longitude == pytest.approx(expected_lon, rel=0, abs=2e-6)
+
+
+@pytest.mark.parametrize(
+    "lon0, east, expected_lon",
+    [(179.99, 7_000, -179.92122), (-179.99, -7_000, 179.92122)],
+)
+def test_gnss_receiver_wraps_longitude_at_the_antimeridian(lon0, east, expected_lon):
+    # Arrange
+    environment = Environment(latitude=45, longitude=lon0)
+    receiver = GnssReceiver(sampling_rate=1)
+    state = [east, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+    # Act
+    receiver.measure(
+        0, u=state, relative_position=Vector([0, 0, 0]), environment=environment
+    )
+
+    # Assert
+    _, longitude, _ = receiver.measurement
+    assert longitude == pytest.approx(expected_lon, rel=0, abs=1e-4)
+
+
 @pytest.mark.parametrize("lat0", [-89.9, 0, 89.9])
 def test_local_to_geodetic_of_no_displacement_is_the_origin(lat0):
     latitude, longitude = local_to_geodetic(lat0, 179.99, 0.0, 0.0)
