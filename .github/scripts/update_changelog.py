@@ -112,8 +112,10 @@ def parse_entries(block: str) -> Counter[tuple[str, str]]:
     section = ""
     for line in block.splitlines():
         line = line.rstrip()
-        if line in SUBSECTION_ORDER:
+        if line.startswith("### "):
             section = line
+            if line not in SUBSECTION_ORDER:
+                entries.append(("", line))
         elif line.startswith((" ", "\t")) and entries and entries[-1][0] == section:
             entries[-1] = (section, f"{entries[-1][1]}\n{line}")
         elif line:
@@ -222,9 +224,11 @@ def validate_llm_block(old_block: str, new_block: str, number: str | int) -> str
     if len(added) != 1:
         return f"added or changed {len(added)} entries, expected exactly 1"
     section, entry = added[0]
-    if not section or not entry.startswith("- "):
+    if section not in SUBSECTION_ORDER or not entry.startswith("- "):
         return f"recorded the new PR outside of a subsection bullet: {entry!r}"
-    without_link = (section, entry.replace(f" {pr_link(number)}", ""))
+    link = f" {pr_link(number)}"
+    lines = [line.removesuffix(link) for line in entry.split("\n")]
+    without_link = (section, "\n".join(lines))
     missing = list((old_entries - new_entries).elements())
     if missing and missing != [without_link]:
         return f"changed, dropped or moved existing entries: {missing}"

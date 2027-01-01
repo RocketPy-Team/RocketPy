@@ -202,6 +202,34 @@ def test_validator_rejects_new_entry_outside_a_bullet():
         assert uc.validate_llm_block(old, new, 500) is not None, line
 
 
+def test_validator_accepts_link_appended_to_second_line():
+    old = block_with_two_entries()
+    new = old.replace("  More details.\n", f"  More details. {link(500)}\n")
+    assert new != old
+    assert uc.validate_llm_block(old, new, 500) is None
+
+
+def test_validator_rejects_link_inserted_inside_an_entry():
+    old = block_with_two_entries().replace("More details.", "<!-- More details. -->")
+    for before, after in (
+        ("/pull/201)", f"/pull/ {link(500)}201)"),
+        ("BUG: first", f"BUG: fi {link(500)}rst"),
+        ("More details.", f"More details. {link(500)}"),
+    ):
+        new = old.replace(before, after)
+        assert new != old
+        assert uc.validate_llm_block(old, new, 500) is not None, after
+
+
+def test_validator_rejects_entry_moved_out_of_unknown_subsection():
+    header = "### Performance\n\n"
+    old = block_with_two_entries().replace(SECOND_ENTRY, f"\n{header}{SECOND_ENTRY}")
+    new = old.replace(f"\n{header}{SECOND_ENTRY}", f"{SECOND_ENTRY}\n{header}")
+    assert new != old
+    assert uc.validate_llm_block(old, add_fixed_entry(new), 500) is not None
+    assert uc.validate_llm_block(old, add_fixed_entry(old), 500) is None
+
+
 def test_validator_accepts_reordered_entries():
     old = block_with_two_entries()
     new = old.replace(FIRST_ENTRY + SECOND_ENTRY, SECOND_ENTRY + FIRST_ENTRY)
