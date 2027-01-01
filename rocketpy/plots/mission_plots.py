@@ -9,12 +9,9 @@ Notes
   notice.
 """
 
-from collections import Counter
-
 import matplotlib.pyplot as plt
 import numpy as np
 
-from rocketpy.motors.empty_motor import EmptyMotor
 from rocketpy.plots.flight_plots import _FlightPlots
 from rocketpy.plots.plot_helpers import show_or_save_plot
 
@@ -80,7 +77,8 @@ class _MissionPlots:
         figsize : tuple, optional
             Figure size, (width, height) in inches. Default (12, 9).
         legend : bool | None, optional
-            Whether to show the legend, which names every flight. Default
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default
             True; None also shows it.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
@@ -97,8 +95,8 @@ class _MissionPlots:
         """A 3D figure drawn as the 3D trajectory of a single Flight is: one
         line per flight, with its dashed shadows on the ground and on the two
         back walls, the same view and heights above ground level. The flights
-        are labelled so that the legend tells every one apart. Returns the
-        figure and its axes."""
+        have the colors and the legend names of ``_flight_styles``. Returns
+        the figure and its axes."""
         fig = plt.figure(figsize=figsize)
         # Room on the right for the legend, which sits outside the axes
         fig.subplots_adjust(left=0.0, right=0.74, bottom=0.0, top=0.95)
@@ -120,8 +118,9 @@ class _MissionPlots:
             max_z += 1
         if abs(max_xy - min_xy) < 1e-5:
             max_xy += 1
-        for (x, y, z), label in zip((c.T for c in curves), self._flight_labels()):
-            (line,) = ax.plot(x, y, z, label=label, linewidth=2, zorder=2)
+        styles = self._flight_styles(self.mission.flights)
+        for (x, y, z), style in zip((c.T for c in curves), styles):
+            (line,) = ax.plot(x, y, z, linewidth=2, zorder=2, **style)
             shadow = {
                 "color": line.get_color(),
                 "linestyle": "--",
@@ -152,49 +151,66 @@ class _MissionPlots:
             fontsize=8,
         )
 
-    def _flight_labels(self):
-        """A legend label for each flight in ``mission.flights``: its name, and
-        when two flights share a name, " (coasting)" on the one a stage
-        flies unlit before its ignition, then a number if still needed."""
-        flights = self.mission.flights
-        names = [flight.name for flight in flights]
-        stage_names = {stage.name for stage in self.mission.vehicle.stages}
-        labels = []
+    def _flight_styles(self, flights):
+        """The color and the legend name of each of ``flights``, as the
+        keyword arguments of a matplotlib line.
+
+        A Flight has the color of the top stage that flies in it, or of the
+        payload when it flies alone. A stage then keeps one color from
+        liftoff to landing, and what separates from it starts a curve of
+        another color. Each stage and payload is named once in the legend, on
+        the first of ``flights`` drawn in its color."""
+        mission = self.mission
+        stages, payloads = mission.vehicle.stages, mission.vehicle.deployables
+        colors = {
+            body.name: f"C{index}" for index, body in enumerate((*stages, *payloads))
+        }
+        styles, named = [], set()
         for flight in flights:
-            label = flight.name
-            if (
-                names.count(flight.name) > 1
-                and isinstance(flight.rocket.motor, EmptyMotor)
-                and flight.name.split("+")[0] in stage_names
-            ):
-                label += " (coasting)"
-            labels.append(label)
-        return _distinct_labels(labels)
+            name = next(
+                body.name
+                for body in (*reversed(stages), *payloads)
+                if any(
+                    flight is flown
+                    for flown in mission._flights_by_name.get(body.name, [])
+                )
+            )
+            # matplotlib leaves a label that starts with "_" out of the legend
+            label = "_nolegend_" if name in named else name
+            named.add(name)
+            styles.append({"color": colors[name], "label": label})
+        return styles
+
+    def _time_limits(self, x_lim):
+        """The limits of a time axis, with "apogee" in ``x_lim`` replaced by
+        the time of the last apogee of the mission. When no flight reached
+        one, None is returned and the whole mission is shown."""
+        if x_lim is None or "apogee" not in x_lim:
+            return x_lim
+        apogees = [
+            time for time, name in self.mission.timeline if name.startswith("apogee:")
+        ]
+        if not apogees:
+            return None
+        return [max(apogees) if limit == "apogee" else limit for limit in x_lim]
 
     def _over_time(self, plot, figsize, x_lim, y_lim, legend, filename):
         """Draw the comparison plot named ``plot`` for every flight of the
-        mission. In ``x_lim``, "apogee" is the time of the last apogee of the
-        mission. When no flight reached one, the whole mission is shown."""
-        if x_lim is not None and "apogee" in x_lim:
-            apogees = [
-                time
-                for time, name in self.mission.timeline
-                if name.startswith("apogee:")
-            ]
-            x_lim = (
-                [max(apogees) if limit == "apogee" else limit for limit in x_lim]
-                if apogees
-                else None
-            )
+        mission."""
         getattr(self.mission.compare(), plot)(
-            figsize=figsize, x_lim=x_lim, y_lim=y_lim, legend=legend, filename=filename
+            figsize=figsize,
+            x_lim=self._time_limits(x_lim),
+            y_lim=y_lim,
+            legend=legend,
+            filename=filename,
         )
 
     def positions(
         self, figsize=(9, 9), x_lim=None, y_lim=None, legend=True, filename=None
     ):
         """x/y/z vs time, side by side, for every flight in the mission. It
-        is ``mission.compare().positions()``.
+        is ``mission.compare().positions()`` with the altitude above ground
+        level, as in every other plot of a Mission.
 
         Parameters
         ----------
@@ -209,13 +225,29 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the position axis, in meters.
             Default None: matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
         """
-        self._over_time("positions", figsize, x_lim, y_lim, legend, filename)
+        self.mission.compare().create_comparison_figure(
+            y_attributes=["x", "y", "altitude"],
+            n_rows=3,
+            n_cols=1,
+            figsize=figsize,
+            legend=legend,
+            title="Comparison of the position of the rocket",
+            x_labels=["Time (s)", "Time (s)", "Time (s)"],
+            y_labels=[
+                "X - East (m)",
+                "Y - North (m)",
+                "Z - Altitude Above Ground Level (m)",
+            ],
+            x_lim=self._time_limits(x_lim),
+            y_lim=y_lim,
+        )
+        show_or_save_plot(filename)
 
     def velocities(
         self,
@@ -241,8 +273,8 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the velocity axis, in m/s. Default
             None: matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
@@ -273,8 +305,8 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the acceleration axis, in m/s².
             Default None: matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
@@ -306,8 +338,8 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the stability margin axis, in
             calibers. Default None: matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
@@ -339,8 +371,8 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the angle of attack axis, in
             degrees. Default None: matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
@@ -372,8 +404,8 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the force axis, in N. Default None:
             matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
@@ -405,8 +437,8 @@ class _MissionPlots:
             ``(lower, upper)`` limits of the vertical axes. Default None:
             matplotlib chooses them.
         legend : bool, optional
-            Whether to show the legend, which names each flight. Default
-            True.
+            Whether to show the legend, which names the stages and
+            payloads by the color of their curves. Default True.
         filename : str | None, optional
             Path to save the plot to. Default None, which shows it
             instead.
@@ -418,7 +450,8 @@ class _MissionPlots:
         mission, with every timeline event (ignition, burnout, separation,
         ejection, apogee, parachute, impact, ...) marked on the curve of the
         flight it happened in, as the altitude plot of a single Flight marks
-        its events. The legend names the flights and the kinds of event.
+        its events. The legend names the stages and payloads by the color
+        of their curves, and the kinds of event.
 
         Parameters
         ----------
@@ -430,10 +463,11 @@ class _MissionPlots:
         elevation = mission.environment.elevation
         _, ax = plt.subplots(figsize=(12, 6))
 
-        for flight, label in zip(mission.flights, self._flight_labels()):
+        styles = self._flight_styles(mission.flights)
+        for flight, style in zip(mission.flights, styles):
             times = [state[0] for state in flight.solution]
             altitudes = [state[3] - elevation for state in flight.solution]
-            ax.plot(times, altitudes, label=label, linewidth=1.5)
+            ax.plot(times, altitudes, linewidth=1.5, **style)
 
         marks = self._mark_events(
             ax,
@@ -600,28 +634,6 @@ class _MissionPlots:
 
         print("\n\nFluid Mechanics Plots\n")
         self.fluid_mechanics()
-
-
-def _distinct_labels(names):
-    """The names, with every name that appears more than once numbered
-    " (1)", " (2)", ... in order, skipping numbers that would collide with
-    another name, so that no two labels are equal."""
-    counts = Counter(names)
-    used = {name for name in names if counts[name] == 1}
-    last_number = Counter()
-    labels = []
-    for name in names:
-        if counts[name] == 1:
-            labels.append(name)
-            continue
-        number = last_number[name] + 1
-        while f"{name} ({number})" in used:
-            number += 1
-        last_number[name] = number
-        label = f"{name} ({number})"
-        used.add(label)
-        labels.append(label)
-    return labels
 
 
 def _first_covering(flights, time, tolerance=1e-6):

@@ -737,8 +737,11 @@ class Mission:
     def compare(self, *names):
         """Return the comparison plots of the mission's Flights.
 
-        Each Flight is drawn as its own curve over the mission time and is
-        named in the legend, so the curves branch where the vehicle splits.
+        Each Flight is drawn as its own curve over the mission time, so the
+        curves branch where the vehicle splits. A Flight has the color of the
+        top stage that flies in it, or of the payload when it flies alone, so
+        a stage keeps one color from liftoff to landing. The legend names
+        each stage and payload once.
 
         Parameters
         ----------
@@ -765,7 +768,13 @@ class Mission:
             mission.compare().accelerations()
             mission.compare("sustainer").angles_of_attack()
         """
-        return CompareFlights(self.flights_of(*names))
+        flights = self.flights_of(*names)
+        styles = self.plots._flight_styles(flights)
+        return CompareFlights(
+            flights,
+            labels=[style["label"] for style in styles],
+            colors=[style["color"] for style in styles],
+        )
 
     def info(self):
         """Prints out a summary of the data available about the Mission."""

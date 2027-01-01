@@ -9,7 +9,7 @@ from matplotlib.markers import MarkerStyle
 
 from rocketpy import Environment, Event
 from rocketpy.plots.flight_plots import _FlightPlots
-from rocketpy.plots.mission_plots import _EVENT_STYLES, _distinct_labels
+from rocketpy.plots.mission_plots import _EVENT_STYLES
 from rocketpy.rocket.multistage import Deployable, MultiStageRocket, Stage
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.simulation.mission import Mission
@@ -38,12 +38,12 @@ def test_trajectories_3d_plots_every_flight_of_the_mission(example_plain_env):
     assert mission.plots.trajectories_3d(filename=None) is None
 
 
-def test_both_trajectory_plots_share_a_view_and_name_every_flight(
+def test_both_trajectory_plots_share_a_view_and_name_every_stage_once(
     example_plain_env,
 ):
     # trajectories_3d and trajectory_events draw the same flights, so
-    # they look from the same angle, and each has a legend that tells every
-    # flight apart: the sustainer's unlit coast and its burn share a name.
+    # they look from the same angle, and the legend of each names every
+    # stage once, whatever the number of Flights it flew in.
     booster, sustainer = _two_stage_vehicle_igniting_on(Event.at_time(2.5))
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
 
@@ -56,11 +56,9 @@ def test_both_trajectory_plots_share_a_view_and_name_every_flight(
         plt.close("all")
 
     assert views[0] == views[1]
-    flights = labels[0]
-    assert len(flights) == len(mission.flights)
-    assert len(set(flights)) == len(flights)
-    assert "sustainer (coasting)" in flights
-    assert labels[1][: len(flights)] == flights
+    assert len(mission.flights) > 2
+    assert sorted(labels[0]) == ["booster", "sustainer"]
+    assert sorted(labels[1][:2]) == ["booster", "sustainer"]
 
 
 def test_both_trajectory_plots_measure_height_above_the_launch_site():
@@ -110,19 +108,6 @@ def test_trajectories_3d_can_leave_the_legend_out(example_plain_env):
 
     assert plt.gcf().axes[0].get_legend() is None
     plt.close("all")
-
-
-@pytest.mark.parametrize(
-    "names, labels",
-    [
-        (["a", "b"], ["a", "b"]),
-        (["x", "x"], ["x (1)", "x (2)"]),
-        (["x", "x", "x"], ["x (1)", "x (2)", "x (3)"]),
-        (["x", "x (1)", "x"], ["x (2)", "x (1)", "x (3)"]),
-    ],
-)
-def test_flights_sharing_a_name_get_distinct_numbered_labels(names, labels):
-    assert _distinct_labels(names) == labels
 
 
 def test_positions_wraps_the_flights_through_compare_flights(example_plain_env):
@@ -240,8 +225,6 @@ def test_a_plot_over_time_draws_one_curve_per_flight(example_plain_env, plot):
 
     for axes in plt.gcf().axes:
         assert len(axes.lines) == len(mission.flights)
-    labels = [line.get_label() for line in plt.gcf().axes[0].lines]
-    assert labels == [flight.name for flight in mission.flights_of()]
     plt.close("all")
 
 
@@ -320,7 +303,8 @@ def test_timeline_plot_marks_every_event_and_plots_every_flight(example_plain_en
     # The legend names each kind of event once, after the flights.
     labels = [text.get_text() for text in ax.get_legend().get_texts()]
     kinds = list(dict.fromkeys(_EVENT_STYLES[kind][0] for _, kind in marked))
-    assert labels[len(mission.flights) :] == kinds
+    assert sorted(labels[:2]) == ["booster", "sustainer"]
+    assert labels[2:] == kinds
 
     # One curve per flight.
     assert len(ax.lines) == len(mission.flights)
@@ -479,19 +463,77 @@ def test_trajectory_events_plot_runs_for_the_degenerate_single_flight_case(
     assert mission.plots.trajectory_events(filename=None) is None
 
 
-def test_timeline_plot_names_every_flight_apart(example_plain_env):
-    # The sustainer's unlit coast and its burn share a name; the timeline's
-    # legend tells them apart the way both 3D trajectory plots do.
+def _curve_colors(axes, flights):
+    """The color of the curve of each of ``flights``, drawn in that order
+    as the first lines of ``axes``, by the name of the Flight."""
+    return [
+        (flight.name, to_hex(line.get_color()))
+        for flight, line in zip(flights, axes.lines)
+    ]
+
+
+def test_a_stage_keeps_one_color_in_every_plot_of_the_mission(example_plain_env):
+    # A Flight has the color of its top stage, or of the payload flying
+    # alone. The sustainer is then one color from liftoff to landing, through
+    # the separation, its unlit coast, its burn and the ejection, and the
+    # booster and the payload each start a curve of another color.
     booster, sustainer = _two_stage_vehicle_igniting_on(Event.at_time(2.5))
+    payload_rocket = Rocket(
+        radius=0.03,
+        mass=0.3,
+        inertia=(0.01, 0.01, 0.001),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0.0,
+    )
+    sustainer.rocket.add_deployable(
+        Deployable("payload", payload_rocket, ejection=Event.at_time(3.5)), 0.5
+    )
     mission = _mission(MultiStageRocket(stages=[booster, sustainer]), example_plain_env)
+    expected = {
+        "booster+sustainer+payload": "C1",
+        "sustainer+payload": "C1",
+        "sustainer": "C1",
+        "booster": "C0",
+        "payload": "C2",
+    }
 
+    drawn = {}
     mission.plots.timeline(filename=None)
+    drawn["timeline"] = (plt.gca(), mission.flights)
+    mission.plots.velocities()
+    drawn["velocities"] = (plt.gcf().axes[0], mission.flights_of())
 
-    labels = [text.get_text() for text in plt.gca().get_legend().get_texts()]
+    for axes, flights in drawn.values():
+        colors = _curve_colors(axes, flights)
+        assert {name for name, _ in colors} == set(expected)
+        for name, color in colors:
+            assert color == to_hex(expected[name])
+    # The legend of the plots over time names each stage and payload once
+    legend = plt.gcf().legends[0]
+    assert sorted(text.get_text() for text in legend.get_texts()) == [
+        "booster",
+        "payload",
+        "sustainer",
+    ]
     plt.close("all")
-    flights = labels[: len(mission.flights)]
-    assert flights == mission.plots._flight_labels()
-    assert "sustainer (coasting)" in flights
+
+
+def test_mission_positions_give_the_altitude_above_ground_level():
+    # Every altitude of a Mission is above ground level, so the third panel
+    # of positions starts at zero on a pad 1400 m above sea level. The same
+    # Flights compared on their own are above sea level.
+    environment = Environment(elevation=1400)
+    booster, sustainer = _two_stage_vehicle(booster_separation=0.5)
+    mission = _mission(MultiStageRocket(stages=[booster, sustainer]), environment)
+
+    mission.plots.positions()
+
+    altitude = plt.gcf().axes[2]
+    assert "Above Ground Level" in altitude.get_ylabel()
+    assert min(min(line.get_ydata()) for line in altitude.lines) < 1.0
+    assert max(max(line.get_ydata()) for line in altitude.lines) < 1400
+    plt.close("all")
 
 
 def test_events_that_flight_also_marks_look_the_same_in_mission_plots(

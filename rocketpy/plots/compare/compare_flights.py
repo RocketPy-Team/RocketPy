@@ -16,6 +16,14 @@ class CompareFlights(Compare):
     ----------
     flights : list
         A list of Flight objects to be compared.
+    labels : list of str, optional
+        The name of each Flight in the legend of the plots over time, in the
+        order of ``flights``. Default None, which uses the ``name`` of each
+        Flight.
+    colors : list, optional
+        The color of the curves of each Flight in the plots over time, in the
+        order of ``flights``, as matplotlib takes a color. Default None, which
+        gives each Flight the next color of matplotlib.
 
     Attributes
     ----------
@@ -23,19 +31,31 @@ class CompareFlights(Compare):
         A list of Flight objects to be compared.
     """
 
-    def __init__(self, flights):
+    def __init__(self, flights, labels=None, colors=None):
         """Initializes the CompareFlights class.
 
         Parameters
         ----------
         flights : list
             A list of Flight objects to be compared.
+        labels : list of str, optional
+            The name of each Flight in the legend of the plots over time,
+            in the order of ``flights``. A name that starts with an underscore
+            is left out of the legend, as in matplotlib. The trajectory plots
+            name each Flight by its ``name``. Default None, which uses the
+            ``name`` of each Flight.
+        colors : list, optional
+            The color of the curves of each Flight in the plots over time,
+            in the order of ``flights``, as matplotlib takes a color. Flights
+            may share a color. The trajectory plots keep the colors of
+            matplotlib. Default None, which gives each Flight the next color
+            of matplotlib.
 
         Returns
         -------
         None
         """
-        super().__init__(flights)
+        super().__init__(flights, labels=labels, colors=colors)
 
         # Get the maximum time of all the flights
         # Get the maximum apogee time

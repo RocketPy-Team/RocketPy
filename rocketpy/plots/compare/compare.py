@@ -11,21 +11,42 @@ class Compare:
     ----------
     object_list : list
         A list of objects of the same type to be compared.
+    labels : list of str, optional
+        The name of each object in the legend, in the order of
+        ``object_list``. Default None, which uses the ``name`` of each object.
+    colors : list, optional
+        The color of the curves of each object, in the order of
+        ``object_list``, as matplotlib takes a color. Default None, which
+        gives each object the next color of matplotlib.
 
     Attributes
     ----------
     object_list : list
         A list of objects to be compared.
-
+    labels : list of str
+        The name of each object in the legend.
+    colors : list
+        The color of the curves of each object. None is the next color of
+        matplotlib.
     """
 
-    def __init__(self, object_list):
+    def __init__(self, object_list, labels=None, colors=None):
         """Initializes the Compare class.
 
         Parameters
         ----------
         object_list : list
             A list of objects objects to be compared.
+        labels : list of str, optional
+            The name of each object in the legend, in the order of
+            ``object_list``. A name that starts with an underscore is left
+            out of the legend, as in matplotlib. Default None, which uses the
+            ``name`` of each object.
+        colors : list, optional
+            The color of the curves of each object, in the order of
+            ``object_list``, as matplotlib takes a color. Objects may share
+            a color. Default None, which gives each object the next color of
+            matplotlib.
 
         Returns
         -------
@@ -40,6 +61,25 @@ class Compare:
             )
 
         self.object_list = object_list
+        self.labels = self._validate_one_per_object(
+            labels, "labels", [obj.name for obj in object_list]
+        )
+        self.colors = self._validate_one_per_object(
+            colors, "colors", [None] * len(object_list)
+        )
+
+    def _validate_one_per_object(self, values, name, default):
+        """Return ``values`` as a list with one item for each object, or
+        ``default`` when ``values`` is None."""
+        if values is None:
+            return default
+        values = list(values)
+        if len(values) != len(self.object_list):
+            raise ValueError(
+                f"{name} must have one item for each of the "
+                f"{len(self.object_list)} objects compared, got {len(values)}."
+            )
+        return values
 
     # pylint: disable=too-many-statements
     def create_comparison_figure(
@@ -123,19 +163,21 @@ class Compare:
 
         # Adding the plots to each subplot
         if x_attributes:
-            for obj in self.object_list:
+            for obj, label, color in zip(self.object_list, self.labels, self.colors):
                 for i in range(n_plots):
                     try:
                         ax[i].plot(
                             getattr(obj, x_attributes[i])[:, 1],
                             getattr(obj, y_attributes[i])[:, 1],
-                            label=obj.name,
+                            label=label,
+                            color=color,
                         )
                     except IndexError:
                         ax[i].plot(
                             getattr(obj, x_attributes[i]),
                             getattr(obj, y_attributes[i])[:, 1],
-                            label=obj.name,
+                            label=label,
+                            color=color,
                         )
                     except AttributeError as e:
                         raise AttributeError(
@@ -143,13 +185,14 @@ class Compare:
                         ) from e
         else:
             # Adding the plots to each subplot
-            for obj in self.object_list:
+            for obj, label, color in zip(self.object_list, self.labels, self.colors):
                 for i in range(n_plots):
                     try:
                         ax[i].plot(
                             getattr(obj, y_attributes[i])[:, 0],
                             getattr(obj, y_attributes[i])[:, 1],
-                            label=obj.name,
+                            label=label,
+                            color=color,
                         )
                     except AttributeError as e:
                         raise AttributeError(
