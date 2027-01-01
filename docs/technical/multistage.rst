@@ -80,8 +80,9 @@ order,
 #. the ejection of each payload aboard, in the order the payloads are carried.
 
 A separation given as ``Event.after_burnout`` counts from the burnout of its
-own stage. It is pending only while that stage is the bottom stage of the stack
-and has ignited.
+own stage, so it can only fire while that stage is the bottom stage of the
+stack and has ignited. The same holds for ``"burnout"`` in a controller or a
+parachute of a stage.
 
 When the Flight ends
 ~~~~~~~~~~~~~~~~~~~~
@@ -248,7 +249,17 @@ The other parts
      - those of the stage, only when the stack has one stage.
    * - Sensors, controllers and effectors
      - those of every stage, each at its place. They are the same objects
-       that were added to the stages.
+       that were added to the stages. Two stages with a sensor of the same
+       name, or with parts whose control inputs have the same name, cannot fly
+       together.
+   * - Thrust effectors
+     - those of the motor of the bottom stage act on its thrust. Those of the
+       other motors, and of an unlit bottom stage, act on nothing. Their
+       control inputs and states are kept, since their controllers go on
+       running.
+   * - Control surfaces under a ``full_body`` model
+     - replaced with the other surfaces. Their control inputs and states are
+       kept, unless the model has a surface with the same name and controls.
 
 The center of mass of the stack sits off its center line at the mean of the
 ``cm_eccentricity`` of its stages, each weighted by its total mass at its own
@@ -494,11 +505,9 @@ What the model leaves out
 * The rotation of a rocket under a parachute, so a split there hands on no
   angular velocity.
 
-The three cases below raise ``NotImplementedError``.
+The two cases below raise ``NotImplementedError``.
 
 * A payload that carries payloads of its own.
-* A thrust effector on a stage that rides on a burning stage. The effector acts
-  on its own stage's motor, which is off until the stage below has separated.
 * Stacked stages with different sideways offsets of the center of pressure
   (``add_cp_eccentricity``). All the stages of a stack need the same offset, or
   none.

@@ -172,15 +172,15 @@ different scenarios from a specific flight condition.
 
 .. note::
 
-    Events, sensors and controllers start again in the new flight: an event
-    that fired in the previous flight may fire again, and a controller's
-    ``memory`` is back to its initial value.
-
     The control inputs and the states of the rocket's controllables (see
-    :ref:`controllers`) are carried over instead: an air brake left half open
+    :ref:`controllers`) are carried over: an air brake left half open
     stays half open, and a fin that was still moving toward its command keeps
     moving from where it was. Only the control inputs the new flight's rocket
     also has are carried over, each kept within that rocket's limits.
+
+    The controllers and the ``custom_events`` that both flights have also go
+    on from where they were, so an event that fired once does not fire again.
+    Parachutes and sensors start again.
 
 **Starting From a Row by Name**
 

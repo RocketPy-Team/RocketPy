@@ -263,6 +263,8 @@ The ready-made ones are listed in :ref:`readymadeevents`.
   burnout of the motor of that stage. Given as an ``ignition`` or an
   ``ejection``, it counts from the burnout of the motor that is burning, or of
   the last one that burned.
+- For a controller or a parachute of a stage, ``"burnout"`` and
+  ``Event.after_burnout`` also mean the burnout of the motor of that stage.
 - A stage or payload whose Event never fires stays attached. ``Mission`` warns
   and names the Event.
 
@@ -546,13 +548,29 @@ A few things to know.
   have separated. Give it the drag of that shape with ``set_aerodynamics``, as
   done for the first stage above.
 
+Controllers, Effectors and Sensors
+----------------------------------
+
+Each stage keeps the controllers, effectors and sensors of its ``Rocket``
+(:ref:`controllers`). They work in every ``Flight`` the stage is in.
+
+- The controllers of every stage run from liftoff. After a split, each goes on
+  as it was, enabled or not, with its memory and its outputs. The control
+  inputs and the states of the controllables also keep their values.
+- A thrust effector acts on the motor it was added to. What a controller
+  writes to it has no effect until that motor burns.
+- With a ``full_body`` model given to ``set_aerodynamics``, the control
+  surfaces of the stages do nothing while that configuration flies, unless the
+  model has a surface with the same name and controls.
+- Stages that fly together need different names for their sensors and for
+  their parts with controls. ``Mission`` raises an error otherwise.
+
 Not Supported Yet
 -----------------
 
 - A split while the vehicle is still on the launch rail.
 - Two stages of the same configuration burning at once.
 - A payload that carries payloads of its own.
-- A thrust effector on a stage that has a burning stage below it.
 - Stages that fly together with different sideways offsets of the center of
   pressure (``add_cp_eccentricity``).
 - Saving a ``Mission`` or a ``MultiStageRocket`` to a file.
