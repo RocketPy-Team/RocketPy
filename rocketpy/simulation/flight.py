@@ -2509,21 +2509,21 @@ class Flight:
                 alpha, beta, mach, reynolds, omega1, omega2, omega3
             )
 
-        R1, R2 = 0, 0
-        R3 = -0.5 * rho * free_stream_speed**2 * self.rocket.area * cd
+        drag_area = self.rocket.area * cd
 
         for air_brake in self.rocket.air_brakes:
             if air_brake.deployment_level > 0:
                 ab_cd = air_brake.drag_coefficient.get_value_opt(
                     air_brake.deployment_level, mach
                 )
-                ab_force = (
-                    -0.5 * rho * free_stream_speed**2 * air_brake.reference_area * ab_cd
-                )
+                ab_drag_area = air_brake.reference_area * ab_cd
                 if air_brake.override_rocket_drag:
-                    R3 = ab_force
+                    drag_area = ab_drag_area
                 else:
-                    R3 += ab_force
+                    drag_area += ab_drag_area
+
+        # Drag acts along the free stream, not along the axis of the rocket
+        R1, R2, R3 = stream_velocity_body * (0.5 * rho * free_stream_speed * drag_area)
 
         # Velocity in body frame
         vb_body = Kt @ v
