@@ -5,6 +5,8 @@ term except the one under test is exactly zero, which makes the expected
 answer a closed-form Newton-Euler result rather than a recorded trajectory.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -260,3 +262,62 @@ def test_nozzle_gyration_tensor_reduces_to_a_point_mass_flux():
     np.testing.assert_allclose(
         np.array(tensor), np.diag([offset**2, offset**2, 0.0]), atol=1e-15
     )
+
+
+def _drag_acceleration_3dof(velocity, wind, attitude, air_brakes=()):
+    """Return the acceleration of a 3 DOF rocket on which only drag acts."""
+    flight = Flight.__new__(Flight)
+    flight.rocket = _Rocket(
+        mass=MASS,
+        com_to_cdm=COM_TO_CDM,
+        inertia=INERTIA,
+        cp=[0.0, 0.0, 0.0],
+        forces_and_moments=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    flight.rocket.power_off_drag_7d = lambda *_args: 0.5
+    flight.rocket.air_brakes = air_brakes
+    flight.env = _Environment()
+    flight.env.density = _Scalar(1.2)
+    flight.env.wind_velocity_x = _Scalar(wind[0])
+    flight.env.wind_velocity_y = _Scalar(wind[1])
+    state = [0.0, 0.0, 1000.0, *velocity, *attitude, 0.0, 0.0, 0.0]
+    return flight.u_dot_generalized_3dof(0.0, state)[3:6]
+
+
+@pytest.mark.parametrize(
+    "attitude", [[1.0, 0.0, 0.0, 0.0], [0.8, 0.6, 0.0, 0.0]], ids=["upright", "tilted"]
+)
+@pytest.mark.parametrize(
+    "velocity, wind",
+    [
+        ([0.0, 0.0, 100.0], [0.0, 0.0]),
+        ([0.0, 0.0, -100.0], [0.0, 0.0]),
+        ([30.0, -20.0, 100.0], [0.0, 0.0]),
+        ([0.0, 0.0, 100.0], [10.0, -5.0]),
+        ([10.0, -5.0, 0.0], [10.0, -5.0]),
+    ],
+    ids=["climbing", "falling", "sideways", "wind", "drifting with the wind"],
+)
+def test_3dof_drag_acts_along_the_airflow(velocity, wind, attitude):
+    """The drag follows the air, wherever the axis of the rocket points."""
+    airflow = np.array([*wind, 0.0]) - velocity
+    expected = 0.5 * 1.2 * 0.5 * np.linalg.norm(airflow) * airflow / MASS
+    acceleration = _drag_acceleration_3dof(velocity, wind, attitude)
+    np.testing.assert_allclose(acceleration, expected, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("override, drag_area", [(False, 0.5 + 0.3), (True, 0.3)])
+def test_3dof_air_brakes_act_along_the_airflow(override, drag_area):
+    """Air brakes add to the drag of the rocket, or replace it."""
+    air_brake = SimpleNamespace(
+        deployment_level=1.0,
+        reference_area=0.2,
+        drag_coefficient=SimpleNamespace(get_value_opt=lambda _level, _mach: 1.5),
+        override_rocket_drag=override,
+    )
+    velocity = np.array([30.0, -20.0, -100.0])
+    expected = -0.5 * 1.2 * drag_area * np.linalg.norm(velocity) * velocity / MASS
+    acceleration = _drag_acceleration_3dof(
+        velocity, [0.0, 0.0], [0.8, 0.6, 0.0, 0.0], [air_brake]
+    )
+    np.testing.assert_allclose(acceleration, expected, rtol=1e-12)

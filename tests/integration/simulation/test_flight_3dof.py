@@ -224,7 +224,7 @@ def test_point_mass_rocket_3dof_uses_7d_drag_inputs(
     )
 
     t = 10.0
-    u = [0, 0, 100, 50, 5, 0, 1, 0, 0, 0, 0.3, -0.2, 0.1]
+    u = [0, 0, 100, 50, 5, 20, 1, 0, 0, 0, 0.3, -0.2, 0.1]
     u_dot = flight.u_dot_generalized_3dof(t, u)
 
     z = u[2]
@@ -254,7 +254,8 @@ def test_point_mass_rocket_3dof_uses_7d_drag_inputs(
     )
 
     cd_expected = drag_7d(alpha, beta, mach, reynolds, omega1, omega2, omega3)
-    r3_expected = -0.5 * rho * free_stream_speed**2 * rocket.area * cd_expected
+    drag_expected = 0.5 * rho * free_stream_speed**2 * rocket.area * cd_expected
+    r3_expected = drag_expected * stream_velocity_body[2] / free_stream_speed
     az_expected = (
         r3_expected - rocket.total_mass.get_value_opt(t) * gravity
     ) / rocket.total_mass.get_value_opt(t)
@@ -386,3 +387,42 @@ def test_3dof_net_thrust_available(flight_3dof):
     assert hasattr(flight_3dof, "thrust_power"), "thrust_power attribute not found"
     thrust_power = flight_3dof.thrust_power
     assert len(thrust_power) > 0, "thrust_power should have data points"
+
+
+def test_3dof_drag_slows_the_fall(example_plain_env):
+    """Tests that a rocket without parachute falls slower than in vacuum.
+
+    Without weathercocking the rocket keeps pointing up, so it falls tail first.
+
+    Parameters
+    ----------
+    example_plain_env : rocketpy.Environment
+        A basic environment fixture for flight simulation.
+    """
+    motor = PointMassMotor(
+        thrust_source=100,
+        dry_mass=1.0,
+        propellant_initial_mass=0.5,
+        burn_time=2.2,
+    )
+    rocket = PointMassRocket(
+        radius=0.05,
+        mass=2.0,
+        center_of_mass_without_motor=0.1,
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+    )
+    rocket.add_motor(motor, position=0)
+
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=1,
+        inclination=90,
+        simulation_mode="3 DOF",
+    )
+
+    height = flight.apogee - example_plain_env.elevation
+    gravity = example_plain_env.gravity.get_value_opt(example_plain_env.elevation)
+    assert height > 100
+    assert abs(flight.impact_velocity) < 0.95 * (2 * gravity * height) ** 0.5
