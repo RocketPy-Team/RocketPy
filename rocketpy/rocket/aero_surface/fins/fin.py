@@ -243,7 +243,7 @@ class Fin(_BaseFin):
         clf_delta.set_title(
             "Roll moment forcing coefficient derivative vs. Mach number"
         )
-        cld_omega = -(
+        cld_omega = (
             2
             * self.roll_damping_interference_factor
             * self.clalpha_single_fin

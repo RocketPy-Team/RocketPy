@@ -132,20 +132,22 @@ def test_plural_fins_roll_damping_matches_strip_integral(
 
 
 def test_single_fin_roll_damping_matches_fin_set():
-    """A single fin has its set's per-fin roll damping coefficient, with the
-    opposite sign (regression: it was per unit of reference area)."""
+    """A single fin has its set's per-fin roll damping coefficient (regression: it
+    was per unit of reference area, with the opposite sign)."""
     shape = {"root_chord": 0.12, "tip_chord": 0.04, "span": 0.1}
     fin = TrapezoidalFin(angular_position=0, rocket_radius=0.0635, **shape)
     fins = TrapezoidalFins(n=4, rocket_radius=0.0635, **shape)
 
     np.testing.assert_allclose(
-        fin.roll_parameters[1](0.3), -fins.roll_parameters[1](0.3) / 4
+        fin.roll_parameters[1](0.3), fins.roll_parameters[1](0.3) / 4
     )
 
 
-def test_free_form_roll_damping_matches_trapezoidal():
-    """A trapezoid given as shape points has the roll damping of the same
-    trapezoidal fins (regression: the end points of the span counted in full)."""
+@pytest.mark.parametrize("leading_edge_points", [2, 7, 40])
+def test_free_form_matches_trapezoidal(leading_edge_points):
+    """A trapezoid given as shape points has the roll damping and the center of
+    pressure of the same trapezoidal fins, however many points its leading edge has
+    (regression: the end points of the span and the shared ones counted in full)."""
     trapezoidal = TrapezoidalFins(
         n=4,
         root_chord=0.12,
@@ -156,7 +158,14 @@ def test_free_form_roll_damping_matches_trapezoidal():
     )
     free_form = FreeFormFins(
         n=4,
-        shape_points=[(0, 0), (0.04, 0.1), (0.08, 0.1), (0.12, 0)],
+        shape_points=[
+            *zip(
+                np.linspace(0, 0.04, leading_edge_points),
+                np.linspace(0, 0.1, leading_edge_points),
+            ),
+            (0.08, 0.1),
+            (0.12, 0),
+        ],
         rocket_radius=0.0635,
     )
 
@@ -165,6 +174,8 @@ def test_free_form_roll_damping_matches_trapezoidal():
         trapezoidal.roll_parameters[1](0.3),
         rtol=1e-3,
     )
+    np.testing.assert_allclose(free_form.cpz, trapezoidal.cpz, rtol=1e-3)
+    np.testing.assert_allclose(free_form.Yma, trapezoidal.Yma, rtol=1e-3)
 
 
 def test_trapezoidal_geometry_evaluate_geometrical_parameters(
