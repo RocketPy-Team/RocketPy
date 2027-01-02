@@ -67,6 +67,7 @@ class RingClusterMotor(Motor):
         super().__init__(
             thrust_source=scaled_thrust_source,
             nozzle_radius=motor.nozzle_radius,
+            nozzle_position=motor.nozzle_position,
             burn_time=motor.burn_time,
             dry_mass=motor.dry_mass * number,
             dry_inertia=dry_inertia_cluster,
