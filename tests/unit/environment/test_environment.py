@@ -12,12 +12,15 @@ from rocketpy import Environment, Function
 from rocketpy.environment.tools import (
     find_longitude_index,
     geodesic_to_lambert_conformal,
+    geodesic_to_polar_stereographic,
     geodesic_to_utm,
     get_final_date_from_time_array,
     get_initial_date_from_time_array,
     get_interval_date_from_time_array,
     get_pressure_levels_from_file,
     pressure_unit_to_factor,
+    rotate_lambert_conformal_winds,
+    rotate_polar_stereographic_winds,
     utm_to_geodesic,
 )
 from rocketpy.environment.fetchers.windy_fetcher import WINDY_PRESSURE_LEVELS
@@ -626,6 +629,185 @@ def test_geodesic_to_lambert_conformal_km_units_scale_from_meters():
 
     assert np.isclose(x_km, x_meters / 1000.0, atol=1e-8)
     assert np.isclose(y_km, y_meters / 1000.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("central_meridian", [263.0, -97.0])
+def test_lambert_conformal_winds_are_unchanged_on_the_central_meridian(
+    monkeypatch, central_meridian
+):
+    """The grid points to true north on its central meridian, which datasets
+    give either from 0 to 360 or from -180 to 180 degrees."""
+    monkeypatch.setattr(
+        DummyLambertProjection, "longitude_of_central_meridian", central_meridian
+    )
+
+    wind = rotate_lambert_conformal_winds(3.0, 4.0, -97.0, DummyLambertProjection())
+
+    npt.assert_allclose(wind, (3.0, 4.0), atol=1e-12)
+
+
+def _write_rap_like_file(path, longitude):
+    """Write a forecast on the RAP grid, around a site at 40 degrees north, with
+    a wind of 10 m/s along the y axis of the grid."""
+    with netCDF4.Dataset(path, "w") as data:
+        projection = data.createVariable("LambertConformal_Projection", "i4")
+        projection.latitude_of_projection_origin = 25.0
+        projection.longitude_of_central_meridian = 265.0
+        projection.standard_parallel = 25.0
+        projection.earth_radius = 6371229.0
+        x, y = geodesic_to_lambert_conformal(40.0, longitude, projection, "km")
+        coordinates = {
+            "time": ("Hour since 2026-01-01T00:00:00Z", [0.0, 24.0]),
+            "isobaric": ("Pa", [50000.0, 70000.0, 100000.0]),
+            "y": ("km", [y - 20, y - 5, y + 10]),
+            "x": ("km", [x - 20, x - 5, x + 10]),
+        }
+        for name, (units, values) in coordinates.items():
+            data.createDimension(name, len(values))
+            variable = data.createVariable(name, "f8", (name,))
+            variable.units = units
+            variable[:] = values
+        for name, profile in {
+            "Temperature_isobaric": [253.0, 268.0, 288.0],
+            "Geopotential_height_isobaric": [5600.0, 3000.0, 100.0],
+            "u-component_of_wind_isobaric": [0.0, 0.0, 0.0],
+            "v-component_of_wind_isobaric": [10.0, 10.0, 10.0],
+        }.items():
+            variable = data.createVariable(name, "f8", tuple(coordinates))
+            variable[:] = np.array(profile)[None, :, None, None]
+
+
+@pytest.mark.parametrize("atmosphere_type", ["forecast", "ensemble"])
+@pytest.mark.parametrize(
+    "longitude, expected_heading",
+    [
+        (-119.0, 349.857),  # west of the central meridian, at 95 degrees west
+        (-95.0, 0.0),
+        (-71.0, 10.143),
+    ],
+)
+def test_lambert_conformal_forecast_wind_is_relative_to_true_north(
+    tmp_path, atmosphere_type, longitude, expected_heading
+):
+    """A wind along the y axis of the RAP grid blows to true north only on the
+    central meridian. Its speed does not change."""
+    path = str(tmp_path / "rap.nc")
+    _write_rap_like_file(path, longitude)
+    env = Environment(date=(2026, 1, 1, 12), latitude=40.0, longitude=longitude)
+
+    env.set_atmospheric_model(type=atmosphere_type, file=path, dictionary="RAP")
+
+    heading = np.degrees(
+        np.arctan2(env.wind_velocity_x(3000), env.wind_velocity_y(3000))
+    )
+    assert (heading - expected_heading + 180) % 360 - 180 == pytest.approx(0, abs=1e-3)
+    assert env.wind_speed(3000) == pytest.approx(10)
+
+
+class DummyPolarStereographicProjection:
+    """Projection of the RRFS 13 km grid."""
+
+    latitude_of_projection_origin = 90.0
+    longitude_of_projection_origin = 248.0
+    scale_factor_at_projection_origin = 0.9330127018922193
+    earth_radius = 6371229.0
+
+
+@pytest.mark.parametrize(
+    "lat, lon, expected_x, expected_y",
+    [
+        # On the y axis, where the scale is true at 60 degrees north, the
+        # distance to the pole is exactly half the Earth radius
+        (60.0, 248.0, 0.0, -3185614.5),
+        (60.0, -112.0, 0.0, -3185614.5),
+        # Computed with pyproj 3, +proj=stere +lat_0=90 +lon_0=248
+        # +k_0=0.9330127018922193 +R=6371229
+        (28.5, -80.6, 3685172.739, -6037282.110),
+        (35.35, -117.8, -620776.401, -6111429.797),
+    ],
+)
+def test_geodesic_to_polar_stereographic(lat, lon, expected_x, expected_y):
+    """Tests the projection against known coordinates, in m and in km."""
+    projection = DummyPolarStereographicProjection()
+
+    x, y = geodesic_to_polar_stereographic(lat, lon, projection)
+    x_km, y_km = geodesic_to_polar_stereographic(lat, lon, projection, "km")
+
+    npt.assert_allclose((x, y), (expected_x, expected_y), atol=0.01)
+    npt.assert_allclose((x_km, y_km), (x / 1000, y / 1000))
+
+
+def test_polar_stereographic_rejects_projections_away_from_the_north_pole(monkeypatch):
+    """Only grids centered on the north pole are supported."""
+    monkeypatch.setattr(
+        DummyPolarStereographicProjection, "latitude_of_projection_origin", -90.0
+    )
+    projection = DummyPolarStereographicProjection()
+
+    with pytest.raises(ValueError, match="north pole"):
+        geodesic_to_polar_stereographic(-60.0, 0.0, projection)
+    with pytest.raises(ValueError, match="north pole"):
+        rotate_polar_stereographic_winds(3.0, 4.0, 0.0, projection)
+
+
+def _write_rrfs_like_file(path, x, y):
+    """Write a forecast on the RRFS grid, around the given point in km, with a
+    wind of 10 m/s along the y axis of the grid."""
+    with netCDF4.Dataset(path, "w") as data:
+        projection = data.createVariable("PolarStereographic_Projection", "i4")
+        for name in (
+            "latitude_of_projection_origin",
+            "longitude_of_projection_origin",
+            "scale_factor_at_projection_origin",
+            "earth_radius",
+        ):
+            setattr(projection, name, getattr(DummyPolarStereographicProjection, name))
+        coordinates = {
+            "time": ("Hour since 2026-12-01T00:00:00Z", [0.0, 24.0]),
+            "isobaric": ("Pa", [50000.0, 70000.0, 100000.0]),
+            "y": ("km", [y - 20, y - 5, y + 10]),
+            "x": ("km", [x - 20, x - 5, x + 10]),
+        }
+        for name, (units, values) in coordinates.items():
+            data.createDimension(name, len(values))
+            variable = data.createVariable(name, "f8", (name,))
+            variable.units = units
+            variable[:] = values
+        for name, profile in {
+            "Temperature_isobaric": [253.0, 268.0, 288.0],
+            "Geopotential_height_isobaric": [5600.0, 3000.0, 100.0],
+            "u-component_of_wind_isobaric": [0.0, 0.0, 0.0],
+            "v-component_of_wind_isobaric": [10.0, 10.0, 10.0],
+        }.items():
+            variable = data.createVariable(name, "f8", tuple(coordinates))
+            variable[:] = np.array(profile)[None, :, None, None]
+
+
+@pytest.mark.parametrize("atmosphere_type", ["forecast", "ensemble"])
+@pytest.mark.parametrize(
+    "latitude, longitude, x, y, expected_heading",
+    [
+        (28.5, -80.6, 3685172.739 / 1000, -6037282.110 / 1000, 31.4),
+        (60.0, -112.0, 0.0, -3185.6145, 0.0),
+        (35.35, -117.8, -620776.401 / 1000, -6111429.797 / 1000, 354.2),
+    ],
+)
+def test_polar_stereographic_forecast_wind_is_relative_to_true_north(
+    tmp_path, atmosphere_type, latitude, longitude, x, y, expected_heading
+):  # pylint: disable=too-many-arguments
+    """A wind along the y axis of the RRFS grid blows to true north only at 112
+    degrees west. Its speed does not change."""
+    path = str(tmp_path / "rrfs.nc")
+    _write_rrfs_like_file(path, x, y)
+    env = Environment(date=(2026, 12, 1, 12), latitude=latitude, longitude=longitude)
+
+    env.set_atmospheric_model(type=atmosphere_type, file=path, dictionary="RRFS")
+
+    heading = np.degrees(
+        np.arctan2(env.wind_velocity_x(3000), env.wind_velocity_y(3000))
+    )
+    assert (heading - expected_heading + 180) % 360 - 180 == pytest.approx(0, abs=1e-3)
+    assert env.wind_speed(3000) == pytest.approx(10)
 
 
 def test_find_longitude_index_accepts_lower_grid_boundary():
@@ -1366,7 +1548,7 @@ def test_wind_heading_direction_wraparound_interpolation(example_plain_env):
     assert np.isclose(mid_heading2, 0.0) or np.isclose(mid_heading2, 360.0)
 
 
-@pytest.mark.parametrize("shortcut_name", ["AIGFS", "HRRR"])
+@pytest.mark.parametrize("shortcut_name", ["AIGFS", "HRRR", "RRFS"])
 def test_forecast_shortcut_and_dictionary_are_case_insensitive(
     monkeypatch, shortcut_name
 ):
@@ -1427,6 +1609,7 @@ def test_weather_model_mapping_get_is_case_insensitive():
         ("NAM", 1),
         ("RAP", 1),
         ("HRRR", 1),
+        ("RRFS", 1),
         ("AIGFS", 1),
     ],
 )

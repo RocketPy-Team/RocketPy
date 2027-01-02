@@ -36,6 +36,9 @@ the following dimensions and variables:
 - Wind - V Component (as a function of Time, Pressure Levels, Latitude and Longitude)
 
 Some projected grids also require a ``projection`` key in the mapping.
+With ``"LambertConformal_Projection"`` and ``"PolarStereographic_Projection"``,
+the wind components are read as relative to the grid, as in NAM, RAP, HRRR and
+RRFS files, and converted to true east and north.
 
 
 For example, let's imagine we want to use a forecast model available via an
@@ -93,6 +96,7 @@ Instead of a custom dictionary, you can pass a built-in mapping name in the
 - ``"NAM"``
 - ``"RAP"``
 - ``"HRRR"``
+- ``"RRFS"``
 - ``"HIRESW"`` (mapping available; latest-model shortcut currently disabled)
 - ``"GEFS"`` (mapping available; latest-model shortcut currently disabled)
 - ``"MERRA2"``

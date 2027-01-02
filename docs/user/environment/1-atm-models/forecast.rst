@@ -6,7 +6,7 @@ Forecasts
 Weather forecasts can be used to set the atmospheric model in RocketPy.
 
 Here, we will showcase how to import global forecasts such as GFS, as well as
-local forecasts like RAP and HRRR for North America, all available through
+local forecasts like RAP, HRRR and RRFS for North America, all available through
 OPeNDAP on the `UCAR THREDDS <https://thredds.ucar.edu/>`_ server.
 Other generic forecasts can also be imported.
 
@@ -119,8 +119,8 @@ NAM is a regional forecast model focused on North America.
 .. danger::
 
     **NAM shortcut unavailable**: UCAR THREDDS stopped publishing NAM on
-    2026-11-03, so ``file="NAM"`` now raises a ``ValueError``. Use RAP or HRRR
-    for North America, or GFS anywhere.
+    2026-11-03, so ``file="NAM"`` now raises a ``ValueError``. NOAA replaced
+    NAM with RRFS. Use RRFS, RAP or HRRR for North America, or GFS anywhere.
 
 If you have a NAM dataset from another provider (or a local copy), you can
 still load it explicitly by passing the path/URL in ``file`` and ``"NAM"`` or
@@ -182,7 +182,8 @@ weather predictions.
 .. danger::
 
     **HIRESW shortcut unavailable**: ``file="HIRESW"`` is currently disabled in
-    RocketPy because NOMADS OPeNDAP is deactivated for this endpoint.
+    RocketPy because NOMADS OPeNDAP is deactivated for this endpoint. NOAA
+    replaced HIRESW with RRFS, described below.
 
 If you have a HIRESW-compatible dataset from another provider (or a local copy),
 you can still load it explicitly by passing the path/URL in ``file`` and an
@@ -215,6 +216,35 @@ SpacePort America coordinates used above will be reused here.
 
     HRRR is a high-resolution regional model with approximately 2.5 km grid
     spacing over CONUS. Availability depends on upstream THREDDS data services.
+
+
+Rapid Refresh Forecast System (RRFS)
+------------------------------------
+
+RRFS is the regional model for North America that replaced NAM and HIRESW. It
+runs every hour, and its 00, 06, 12 and 18 UTC runs forecast up to 84 hours
+ahead, which is longer than RAP and HRRR.
+
+RocketPy supports RRFS through a dedicated THREDDS shortcut, which uses the
+dataset with a 13 km grid. You need to specify latitude and longitude points
+within North America.
+
+.. code-block:: python
+
+    env_rrfs = Environment(
+        date=tomorrow,
+        latitude=32.988528,
+        longitude=-106.975056,
+    )
+    env_rrfs.set_atmospheric_model(type="forecast", file="RRFS")
+    env_rrfs.plots.atmospheric_model()
+
+.. warning::
+
+    This dataset has only 9 pressure levels, from 1000 to 200 hPa, so its
+    profiles are coarse and stop near 12 km above sea level. Above that height,
+    pressure, temperature and wind keep their last value. Use GFS for flights
+    that go higher.
 
 
 Using Windy Atmosphere

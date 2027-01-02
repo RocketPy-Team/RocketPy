@@ -200,6 +200,28 @@ def convert_wind_speed_direction_to_components(wind_speed, wind_direction):
     )
 
 
+def _lambert_conformal_cone(projection_variable):
+    """Return the first standard parallel, in radians, and the cone constant of
+    a Lambert conformal projection."""
+    standard_parallel = projection_variable.standard_parallel
+    if np.ndim(standard_parallel) == 0:
+        standard_parallels = [float(standard_parallel)]
+    else:
+        standard_parallels = np.asarray(standard_parallel, dtype=float).tolist()
+
+    if len(standard_parallels) >= 2:
+        phi_1 = math.radians(standard_parallels[0])
+        phi_2 = math.radians(standard_parallels[1])
+        n = math.log(math.cos(phi_1) / math.cos(phi_2)) / math.log(
+            math.tan(math.pi / 4 + phi_2 / 2) / math.tan(math.pi / 4 + phi_1 / 2)
+        )
+    else:
+        phi_1 = math.radians(standard_parallels[0])
+        n = math.sin(phi_1)
+
+    return phi_1, n
+
+
 def geodesic_to_lambert_conformal(lat, lon, projection_variable, x_units="m"):
     """Convert geodesic coordinates to Lambert conformal projected coordinates.
 
@@ -226,21 +248,7 @@ def geodesic_to_lambert_conformal(lat, lon, projection_variable, x_units="m"):
     lat_origin = math.radians(float(projection_variable.latitude_of_projection_origin))
     lon_origin = math.radians(float(projection_variable.longitude_of_central_meridian))
 
-    standard_parallel = projection_variable.standard_parallel
-    if np.ndim(standard_parallel) == 0:
-        standard_parallels = [float(standard_parallel)]
-    else:
-        standard_parallels = np.asarray(standard_parallel, dtype=float).tolist()
-
-    if len(standard_parallels) >= 2:
-        phi_1 = math.radians(standard_parallels[0])
-        phi_2 = math.radians(standard_parallels[1])
-        n = math.log(math.cos(phi_1) / math.cos(phi_2)) / math.log(
-            math.tan(math.pi / 4 + phi_2 / 2) / math.tan(math.pi / 4 + phi_1 / 2)
-        )
-    else:
-        phi_1 = math.radians(standard_parallels[0])
-        n = math.sin(phi_1)
+    phi_1, n = _lambert_conformal_cone(projection_variable)
 
     earth_radius = float(getattr(projection_variable, "earth_radius", 6371229.0))
     f_const = (math.cos(phi_1) * math.tan(math.pi / 4 + phi_1 / 2) ** n) / n
@@ -255,6 +263,138 @@ def geodesic_to_lambert_conformal(lat, lon, projection_variable, x_units="m"):
     if str(x_units).lower().startswith("km"):
         return x_meters / 1000.0, y_meters / 1000.0
     return x_meters, y_meters
+
+
+def _rotate_grid_winds(wind_u, wind_v, angle):
+    """Return the wind components towards true east and true north, given the
+    ones along the grid axes and the angle, in radians, from the y axis of the
+    grid to true north, positive counterclockwise."""
+    return (
+        wind_u * math.cos(angle) + wind_v * math.sin(angle),
+        wind_v * math.cos(angle) - wind_u * math.sin(angle),
+    )
+
+
+def rotate_lambert_conformal_winds(wind_u, wind_v, lon, projection_variable):
+    """Convert winds along the axes of a Lambert conformal grid to winds towards
+    true east and true north.
+
+    The y axis of the grid points to true north only on the central meridian.
+    NCEP models on these grids, such as RAP and HRRR, give the wind components
+    along the grid axes.
+
+    Parameters
+    ----------
+    wind_u : float or numpy.ndarray
+        Wind component along the x axis of the grid.
+    wind_v : float or numpy.ndarray
+        Wind component along the y axis of the grid.
+    lon : float
+        Longitude in degrees.
+    projection_variable : netCDF4.Variable
+        Projection variable containing Lambert conformal metadata.
+
+    Returns
+    -------
+    tuple
+        Wind components ``(u, v)`` towards true east and true north.
+
+    References
+    ----------
+    https://rapidrefresh.noaa.gov/faq/HRRR.faq.html
+    """
+    _, n = _lambert_conformal_cone(projection_variable)
+    lon_origin = float(projection_variable.longitude_of_central_meridian)
+    angle = n * math.radians((lon - lon_origin + 180) % 360 - 180)
+    return _rotate_grid_winds(wind_u, wind_v, angle)
+
+
+def _check_north_polar_stereographic(projection_variable):
+    """Raise an error if the projection is not centered on the north pole."""
+    if float(projection_variable.latitude_of_projection_origin) != 90:
+        raise ValueError(
+            "Only polar stereographic projections centered on the north pole "
+            "are supported."
+        )
+
+
+def geodesic_to_polar_stereographic(lat, lon, projection_variable, x_units="m"):
+    """Convert geodesic coordinates to north polar stereographic projected
+    coordinates.
+
+    Parameters
+    ----------
+    lat : float
+        Latitude in degrees.
+    lon : float
+        Longitude in degrees, ranging from -180 to 180 or from 0 to 360.
+    projection_variable : netCDF4.Variable
+        Projection variable containing the origin and scale factor of the
+        projection.
+    x_units : str, optional
+        Units used by the dataset x coordinate. Supported values are meters
+        and kilometers. Default is "m".
+
+    Returns
+    -------
+    tuple
+        Projected coordinates ``(x, y)`` in the same units as ``x_units``.
+
+    Raises
+    ------
+    ValueError
+        If the projection is not centered on the north pole.
+    """
+    _check_north_polar_stereographic(projection_variable)
+    earth_radius = float(getattr(projection_variable, "earth_radius", 6371229.0))
+    scale_factor = float(projection_variable.scale_factor_at_projection_origin)
+    theta = math.radians(
+        lon - float(projection_variable.longitude_of_projection_origin)
+    )
+
+    rho = (
+        2 * earth_radius * scale_factor * math.tan(math.pi / 4 - math.radians(lat) / 2)
+    )
+    x_meters = rho * math.sin(theta)
+    y_meters = -rho * math.cos(theta)
+
+    if str(x_units).lower().startswith("km"):
+        return x_meters / 1000.0, y_meters / 1000.0
+    return x_meters, y_meters
+
+
+def rotate_polar_stereographic_winds(wind_u, wind_v, lon, projection_variable):
+    """Convert winds along the axes of a north polar stereographic grid to winds
+    towards true east and true north.
+
+    The y axis of the grid points to true north only on the longitude of the
+    projection origin. The RRFS model gives the wind components along the grid
+    axes.
+
+    Parameters
+    ----------
+    wind_u : float or numpy.ndarray
+        Wind component along the x axis of the grid.
+    wind_v : float or numpy.ndarray
+        Wind component along the y axis of the grid.
+    lon : float
+        Longitude in degrees.
+    projection_variable : netCDF4.Variable
+        Projection variable containing the origin of the projection.
+
+    Returns
+    -------
+    tuple
+        Wind components ``(u, v)`` towards true east and true north.
+
+    Raises
+    ------
+    ValueError
+        If the projection is not centered on the north pole.
+    """
+    _check_north_polar_stereographic(projection_variable)
+    lon_origin = float(projection_variable.longitude_of_projection_origin)
+    return _rotate_grid_winds(wind_u, wind_v, math.radians(lon - lon_origin))
 
 
 ## These functions are meant to be used with netcdf4 datasets

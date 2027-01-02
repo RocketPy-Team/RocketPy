@@ -20,6 +20,10 @@ from rocketpy.environment import fetchers
             fetchers.fetch_rap_file_return_dataset,
             "https://thredds.ucar.edu/thredds/dodsC/grib/NCEP/RAP/CONUS_13km/Best",
         ),
+        (
+            fetchers.fetch_rrfs_file_return_dataset,
+            "https://thredds.ucar.edu/thredds/dodsC/grib/NCEP/RRFS/NA_13km/Best",
+        ),
     ],
 )
 def test_fetcher_returns_dataset_on_first_attempt(fetcher, expected_url, monkeypatch):
@@ -65,8 +69,15 @@ def test_fetch_gfs_retries_then_succeeds(monkeypatch):
     assert sleep_calls == [2, 4]
 
 
-def test_fetch_rap_raises_runtime_error_after_max_attempts(monkeypatch):
-    """Raise RuntimeError when all RAP attempts fail with OSError."""
+@pytest.mark.parametrize(
+    "model, fetcher",
+    [
+        ("RAP", fetchers.fetch_rap_file_return_dataset),
+        ("RRFS", fetchers.fetch_rrfs_file_return_dataset),
+    ],
+)
+def test_fetcher_raises_runtime_error_after_max_attempts(monkeypatch, model, fetcher):
+    """Raise RuntimeError when all attempts fail with OSError."""
     # Arrange
     sleep_calls = []
 
@@ -78,9 +89,9 @@ def test_fetch_rap_raises_runtime_error_after_max_attempts(monkeypatch):
 
     # Act / Assert
     with pytest.raises(
-        RuntimeError, match="Unable to load latest weather data for RAP"
+        RuntimeError, match=f"Unable to load latest weather data for {model} "
     ):
-        fetchers.fetch_rap_file_return_dataset(max_attempts=2, base_delay=2)
+        fetcher(max_attempts=2, base_delay=2)
 
     assert sleep_calls == [2, 4]
 
