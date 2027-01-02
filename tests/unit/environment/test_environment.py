@@ -2322,3 +2322,42 @@ def test_custom_atmosphere_with_constant_pressure_raises():
         env.set_atmospheric_model(
             type="custom_atmosphere", pressure=pressure, wind_u=0, wind_v=0
         )
+
+
+def test_callable_pressure_gives_barometric_height_near_the_ground():
+    """The barometric height of a callable pressure profile is discretized
+    over the pressures between the ground and the maximum expected height."""
+    # Arrange
+    env = Environment()
+
+    # Act
+    env.set_atmospheric_model(
+        type="custom_atmosphere",
+        pressure=lambda h: 101325 * np.exp(-h / 8000),
+        wind_u=0,
+        wind_v=0,
+    )
+
+    # Assert
+    for height in (0, 500, 1000, 10000):
+        assert env.barometric_height(env.pressure(height)) == pytest.approx(
+            height, abs=10
+        )
+
+
+def test_sounding_with_repeated_lowest_pressure_gives_finite_height():
+    """Repeated pressure levels loaded from a sounding or forecast are
+    dropped before the barometric height is built."""
+    # Arrange
+    env = Environment()
+    pressure_and_height = np.array(
+        [[100000, 0], [100000, 50], [90000, 1000], [80000, 2000]], dtype=float
+    )
+
+    # Act
+    env._Environment__set_barometric_height_function(pressure_and_height)
+
+    # Assert
+    assert env.barometric_height(100000) == pytest.approx(0)
+    assert env.barometric_height(99950) == pytest.approx(5)
+    assert env.barometric_height(100050) == pytest.approx(-5)
