@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from pytest import approx
 
-from rocketpy import Accelerometer, Environment
+from rocketpy import Accelerometer, Environment, Gyroscope
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.tools import euler313_to_quaternions
 
@@ -271,7 +271,7 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     measurement is (ax,ay,az) and if measured_data is [(t, (ax,ay,az)), ...]
     """
 
-    # calculate acceleration at sensor position in inertial frame
+    # calculate acceleration at sensor position in the rocket frame
     relative_position = Vector([0.4, 0.4, 1])
     # An accelerometer reports proper acceleration: the inertial acceleration
     # less the local gravitational field. Gravity points down, so the term it
@@ -280,8 +280,9 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
     inertial_acceleration = Vector(U_DOT[3:6]) - Vector([0, 0, -gravity])
     omega = Vector(U[10:13])
     omega_dot = Vector(U_DOT[10:13])
+    rocket_rotation = Matrix.transformation(U[6:10]).transpose
     acceleration = (
-        inertial_acceleration
+        rocket_rotation @ inertial_acceleration
         + Vector.cross(omega_dot, relative_position)
         + Vector.cross(omega, Vector.cross(omega, relative_position))
     )
@@ -298,9 +299,8 @@ def test_noisy_rotated_accelerometer(noisy_rotated_accelerometer, example_plain_
         euler313_to_quaternions(*np.deg2rad([60, 60, 60]))
     )
     total_rotation = sensor_rotation @ cross_axis_sensitivity
-    rocket_rotation = Matrix.transformation(U[6:10]).transpose
     # expected measurement without noise
-    ax, ay, az = total_rotation @ (rocket_rotation @ acceleration)
+    ax, ay, az = total_rotation @ acceleration
     # expected measurement with constant bias
     ax += 0.5
     ay += 0.5
@@ -426,6 +426,109 @@ def test_accelerometer_without_gravity_does_not_need_environment():
     )
 
     assert accelerometer.measurement == approx([0, 0, 0], abs=1e-12)
+
+
+UPRIGHT = [1, 0, 0, 0]
+TILTED_90_DEG_ABOUT_X = [0.5**0.5, 0.5**0.5, 0, 0]
+TILTED_90_DEG_ABOUT_Y = [0.5**0.5, 0, 0.5**0.5, 0]
+
+
+@pytest.mark.parametrize(
+    "attitude", [UPRIGHT, TILTED_90_DEG_ABOUT_X, TILTED_90_DEG_ABOUT_Y]
+)
+@pytest.mark.parametrize(
+    "omega, omega_dot, expected",
+    [
+        ([2, 0, 0], [0, 0, 0], [0, 0, -4]),  # centripetal, towards the axis
+        ([0, 0, 0], [3, 0, 0], [0, -3, 0]),  # tangential
+    ],
+)
+def test_accelerometer_rotational_terms_do_not_depend_on_attitude(
+    attitude, omega, omega_dot, expected
+):
+    """A sensor 1 m up the body z axis of a rocket rotating about body x reads
+    the same acceleration in the body axes at any attitude.
+    """
+    accelerometer = Accelerometer(sampling_rate=100)
+    accelerometer.measure(
+        time=0,
+        u=[0] * 6 + attitude + omega,
+        u_dot=[0] * 10 + omega_dot,
+        relative_position=Vector([0, 0, 1]),
+    )
+
+    assert accelerometer.measurement == approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "attitude, expected",
+    [
+        (UPRIGHT, [0, 0, 10]),
+        (TILTED_90_DEG_ABOUT_X, [0, 10, 0]),
+        (TILTED_90_DEG_ABOUT_Y, [-10, 0, 0]),
+    ],
+)
+def test_accelerometer_rotates_linear_acceleration_to_body_axes(attitude, expected):
+    """A vertical acceleration is read on the body axis that points up."""
+    accelerometer = Accelerometer(sampling_rate=100)
+    accelerometer.measure(
+        time=0,
+        u=[0] * 6 + attitude + [0] * 3,
+        u_dot=[0, 0, 0, 0, 0, 10] + [0] * 7,
+        relative_position=Vector([0, 0, 1]),
+    )
+
+    assert accelerometer.measurement == approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "attitude, expected",
+    [
+        (UPRIGHT, [0, 0, 10]),
+        (TILTED_90_DEG_ABOUT_X, [0, 10, 0]),
+        (TILTED_90_DEG_ABOUT_Y, [-10, 0, 0]),
+    ],
+)
+def test_gyroscope_acceleration_sensitivity_follows_attitude(attitude, expected):
+    """A vertical acceleration shifts the gyroscope reading along whichever
+    body axis points up, leaving the horizontal axes unaffected.
+    """
+    gyroscope = Gyroscope(sampling_rate=100, acceleration_sensitivity=1)
+    gyroscope.measure(
+        time=0,
+        u=[0] * 6 + attitude + [0] * 3,
+        u_dot=[0, 0, 0, 0, 0, 10] + [0] * 7,
+        relative_position=Vector([0, 0, 1]),
+    )
+
+    assert gyroscope.measurement == approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "attitude", [UPRIGHT, TILTED_90_DEG_ABOUT_X, TILTED_90_DEG_ABOUT_Y]
+)
+@pytest.mark.parametrize(
+    "omega, omega_dot, expected",
+    [
+        ([2, 0, 0], [0, 0, 0], [2, 0, -4]),  # centripetal, towards the axis
+        ([0, 0, 0], [3, 0, 0], [0, -3, 0]),  # tangential
+    ],
+)
+def test_gyroscope_rotational_terms_do_not_depend_on_attitude(
+    attitude, omega, omega_dot, expected
+):
+    """The acceleration that a gyroscope 1 m up the body z axis feels from the
+    rotation of the rocket shifts its reading equally at any attitude.
+    """
+    gyroscope = Gyroscope(sampling_rate=100, acceleration_sensitivity=1)
+    gyroscope.measure(
+        time=0,
+        u=[0] * 6 + attitude + omega,
+        u_dot=[0] * 10 + omega_dot,
+        relative_position=Vector([0, 0, 1]),
+    )
+
+    assert gyroscope.measurement == approx(expected, abs=1e-12)
 
 
 def test_noisy_rotated_gyroscope(noisy_rotated_gyroscope, example_plain_env):

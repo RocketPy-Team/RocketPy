@@ -1,6 +1,6 @@
 import numpy as np
 
-from ..mathutils.vector_matrix import Vector
+from ..mathutils.vector_matrix import Matrix, Vector
 from ..prints.sensors_prints import _GyroscopePrints
 from ..sensors.sensor import InertialSensor
 
@@ -244,14 +244,18 @@ class Gyroscope(InertialSensor):
 
         # Apply acceleration sensitivity
         if self.acceleration_sensitivity != Vector.zeros():
-            W += self.apply_acceleration_sensitivity(omega, u_dot, relative_position)
+            W += self.apply_acceleration_sensitivity(
+                omega, u_dot, relative_position, u[6:10]
+            )
 
         W = self.quantize(W)
 
         self.measurement = tuple([*W])
         self._save_data((time, *W))
 
-    def apply_acceleration_sensitivity(self, omega, u_dot, relative_position):
+    def apply_acceleration_sensitivity(
+        self, omega, u_dot, relative_position, quaternion
+    ):
         """
         Apply acceleration sensitivity to the sensor measurement
 
@@ -263,6 +267,9 @@ class Gyroscope(InertialSensor):
             The time derivative of the state vector
         relative_position : Vector
             The vector from the rocket's center of mass to the sensor
+        quaternion : list
+            The attitude of the rocket, as the quaternion ``(e0, e1, e2, e3)``
+            of the state vector
 
         Returns
         -------
@@ -275,9 +282,10 @@ class Gyroscope(InertialSensor):
         # Angular accel of rocket in body frame
         omega_dot = Vector(u_dot[10:13])
 
-        # Acceleration felt in sensor
+        # Acceleration at sensor position in rocket frame
+        inertial_to_body = Matrix.transformation(quaternion).transpose
         A = (
-            inertial_acceleration
+            inertial_to_body @ inertial_acceleration
             + Vector.cross(omega_dot, relative_position)
             + Vector.cross(omega, Vector.cross(omega, relative_position))
         )

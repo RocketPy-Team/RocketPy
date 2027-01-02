@@ -249,22 +249,19 @@ class Accelerometer(InertialSensor):
         # Vector from rocket cdm to sensor in rocket frame
         r = relative_position
 
-        # Angular velocity and accel of rocket
+        # Angular velocity and accel of rocket in rocket frame
         omega = Vector(u[10:13])
         omega_dot = Vector(u_dot[10:13])
 
-        # Measured acceleration at sensor position in inertial frame
+        # Measured acceleration at sensor position in rocket frame
+        inertial_to_body = Matrix.transformation(u[6:10]).transpose
         A = (
-            inertial_acceleration
+            inertial_to_body @ inertial_acceleration
             + Vector.cross(omega_dot, r)
             + Vector.cross(omega, Vector.cross(omega, r))
         )
         # Transform to sensor frame
-        inertial_to_sensor = (
-            self._total_rotation_sensor_to_body
-            @ Matrix.transformation(u[6:10]).transpose
-        )
-        A = inertial_to_sensor @ A
+        A = self._total_rotation_sensor_to_body @ A
 
         # Apply noise + bias and quantize
         A = self.apply_noise(A)
