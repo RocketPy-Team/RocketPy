@@ -308,9 +308,10 @@ class GenericSurface(Controllable):
             only appears after burnout. Accepts:
 
             - ``"always"`` (default): the surface always contributes force.
-            - ``"power_on"``: only while the motor is burning (up to the motor's
-              burn-out time).
-            - ``"power_off"``: only after the motor has burned out.
+            - ``"power_on"``: only while the motor is burning, from its
+              burn start time to its burn-out time.
+            - ``"power_off"``: only while the motor is not burning, before
+              it ignites or after it has burned out.
 
             To switch a surface on or off at any other moment, such as apogee,
             use an event: see ``active`` below.
@@ -529,7 +530,8 @@ class GenericSurface(Controllable):
             or the surface's own ``active`` setting when there is none.
         """
         if self.active_during != "always":
-            powered = t < flight.rocket.motor.burn_out_time
+            motor = flight.rocket.motor
+            powered = motor.burn_start_time <= t < motor.burn_out_time
             if powered != (self.active_during == "power_on"):
                 return False
         for time, active in reversed(flight._surface_switches.get(self, ())):

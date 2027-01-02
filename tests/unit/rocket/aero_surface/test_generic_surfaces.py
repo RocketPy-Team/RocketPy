@@ -375,7 +375,9 @@ def _active_at(surface, t, burn_out_time=3.0):
     burns out at ``burn_out_time``. Uses a stand-in flight exposing only what
     ``is_active`` reads, so no real Flight is built."""
     flight = SimpleNamespace(
-        rocket=SimpleNamespace(motor=SimpleNamespace(burn_out_time=burn_out_time)),
+        rocket=SimpleNamespace(
+            motor=SimpleNamespace(burn_start_time=0.0, burn_out_time=burn_out_time)
+        ),
         _surface_switches={},
     )
     return surface.is_active(t, flight)

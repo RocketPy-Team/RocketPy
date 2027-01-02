@@ -12,12 +12,14 @@ def _surface(name, **kwargs):
     return GenericSurface(1.0, 1.0, {}, name=name, **kwargs)
 
 
-def _flight(*surfaces, burn_out_time=3.0):
+def _flight(*surfaces, burn_out_time=3.0, burn_start_time=0.0):
     """A stand-in flight of a rocket holding the surfaces: only what
     activation reads, so no real Flight is built."""
     rocket = SimpleNamespace(
         aerodynamic_surfaces=[(surface, None) for surface in surfaces],
-        motor=SimpleNamespace(burn_out_time=burn_out_time),
+        motor=SimpleNamespace(
+            burn_start_time=burn_start_time, burn_out_time=burn_out_time
+        ),
     )
     return SimpleNamespace(rocket=rocket, _surface_switches={})
 
@@ -83,6 +85,23 @@ def test_a_switched_on_surface_still_follows_its_motor_phase():
 
     assert base.is_active(2.0, flight) is False  # on, but the motor still burns
     assert base.is_active(3.0, flight) is True
+
+
+def test_a_surface_follows_its_motor_phase_before_the_motor_ignites():
+    powered = _surface("powered", active_during="power_on")
+    unpowered = _surface("unpowered", active_during="power_off")
+    flight = _flight(powered, unpowered, burn_out_time=3.0, burn_start_time=2.0)
+
+    assert [powered.is_active(t, flight) for t in (1.0, 2.0, 3.0)] == [
+        False,
+        True,
+        False,
+    ]
+    assert [unpowered.is_active(t, flight) for t in (1.0, 2.0, 3.0)] == [
+        True,
+        False,
+        True,
+    ]
 
 
 def test_switching_does_not_change_the_surface_itself():
