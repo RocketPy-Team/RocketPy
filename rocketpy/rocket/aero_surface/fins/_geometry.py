@@ -442,6 +442,10 @@ class _FreeFormGeometry(_FinGeometry):
                 chord_lead[i] = min(chord_lead[i], x)
                 chord_trail[i] = max(chord_trail[i], x)
 
+                # A station shared by two segments counts once
+                last = i == points_per_line - 1
+                if not (min(y1, y2) <= y < max(y1, y2) or (last and y1 != y2)):
+                    continue
                 if y1 < y2:
                     chord_length[i] -= x
                 else:
@@ -471,14 +475,16 @@ class _FreeFormGeometry(_FinGeometry):
         for i in range(points_per_line):
             chord = chord_trail[i] - chord_lead[i]
             y = i * dy
+            # Trapezoidal rule: end points count half
+            weight = 0.5 if i in (0, points_per_line - 1) else 1
 
-            mac_length += chord * chord
-            mac_span += y * chord
-            mac_lead += chord_lead[i] * chord
-            total_area += chord
-            roll_geometrical_constant += chord_length[i] * (radius + y) ** 2
-            roll_damping_numerator += radius**3 * chord / (radius + y) ** 2
-            roll_damping_denominator += (radius + y) * chord
+            mac_length += weight * chord * chord
+            mac_span += weight * y * chord
+            mac_lead += weight * chord_lead[i] * chord
+            total_area += weight * chord
+            roll_geometrical_constant += weight * chord_length[i] * (radius + y) ** 2
+            roll_damping_numerator += weight * radius**3 * chord / (radius + y) ** 2
+            roll_damping_denominator += weight * (radius + y) * chord
 
             if i > 0:
                 dx = (chord_trail[i] + chord_lead[i]) / 2 - (
