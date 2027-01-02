@@ -3381,9 +3381,10 @@ class Function:  # pylint: disable=too-many-public-methods
         if self._source_type is SourceType.ARRAY:
             # Assuming domain is sorted, range must also be
             y_data = self.y_array
-            # Both ascending and descending order means Function is bijective
+            # Strictly ascending or descending order means Function is
+            # bijective: two equal consecutive values map to the same output
             y_data_diff = np.diff(y_data)
-            return np.all(y_data_diff >= 0) or np.all(y_data_diff <= 0)
+            return np.all(y_data_diff > 0) or np.all(y_data_diff < 0)
         else:
             raise TypeError(
                 "`is_strictly_bijective()` method only supports Functions "

@@ -2459,3 +2459,28 @@ def test_function_regular_grid_rejects_non_finite_values():
             ),
             interpolation="regular_grid",
         )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        [[0, 0], [1, 1], [2, 1], [3, 2]],
+        [[0, 2], [1, 1], [2, 1], [3, 0]],
+        [[0, 1], [1, 1]],
+    ],
+)
+def test_is_strictly_bijective_rejects_flat_segments(source):
+    """Two equal consecutive outputs make a Function non-bijective, so it has
+    no inverse."""
+    func = Function(source)
+
+    assert not func.is_strictly_bijective()
+    with pytest.raises(ValueError, match="not bijective"):
+        func.inverse_function()
+
+
+def test_is_strictly_bijective_accepts_monotonic_functions():
+    """Strictly increasing and decreasing Functions are bijective."""
+    assert Function([[0, 0], [1, 1], [2, 4]]).is_strictly_bijective()
+    assert Function([[0, 3], [1, 2], [2, 1]]).is_strictly_bijective()
+    assert np.isclose(Function([[0, 3], [1, 2], [2, 1]]).inverse_function()(1.5), 1.5)

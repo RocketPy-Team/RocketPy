@@ -604,6 +604,11 @@ class Environment:
         )
 
     def __set_barometric_height_function(self, source):
+        if not callable(source):
+            # Source rows are (pressure, height).
+            source = self.__drop_repeated_pressure_levels(
+                np.asarray(source, dtype=float)[:, (1, 0)]
+            )[:, (1, 0)]
         self.barometric_height = Function(
             source,
             inputs="Pressure (Pa)",
@@ -765,18 +770,66 @@ class Environment:
 
     def __reset_barometric_height_function(self):
         # NOTE: this assumes self.pressure and max_expected_height are already set.
-        self.barometric_height = self.pressure.inverse_function()
+        pressure = self.pressure
+        if pressure.is_array_source():
+            levels = self.__drop_repeated_pressure_levels(pressure.source)
+            if len(levels) < len(pressure.source):
+                pressure = Function(
+                    levels,
+                    inputs=pressure.__inputs__,
+                    outputs=pressure.__outputs__,
+                    interpolation=pressure.__interpolation__,
+                    extrapolation=pressure.__extrapolation__,
+                )
+        self.barometric_height = pressure.inverse_function()
         if not self.barometric_height.is_array_source():
-            # discretize to speed up flight simulation
+            # discretize to speed up flight simulation, over the pressures
+            # between the ground and the maximum expected height
+            pressure_range = sorted(
+                (self.pressure(0), self.pressure(self.max_expected_height))
+            )
+            if pressure_range[0] == pressure_range[1]:
+                # constant pressure: there is no range of pressures to cover
+                pressure_range = [0, self.max_expected_height]
             self.barometric_height.set_discrete(
-                0,
-                self.max_expected_height,
+                *pressure_range,
                 100,
                 extrapolation="constant",
                 mutate_self=True,
             )
         self.barometric_height.set_inputs("Pressure (Pa)")
         self.barometric_height.set_outputs("Height Above Sea Level (m)")
+
+    @staticmethod
+    def __drop_repeated_pressure_levels(levels):
+        """Keeps only the lowest level of each run of equal pressures, so that
+        the height can be computed from the pressure. Soundings often repeat a
+        pressure at consecutive heights, and the height at such a pressure is
+        ambiguous.
+
+        Parameters
+        ----------
+        levels : numpy.ndarray
+            Array of (height, pressure) rows.
+
+        Returns
+        -------
+        numpy.ndarray
+            The rows sorted by height, without the repeated levels.
+
+        Raises
+        ------
+        ValueError
+            If the pressure is the same at every height.
+        """
+        levels = levels[np.argsort(levels[:, 0], kind="stable")]
+        keep = np.concatenate(([True], np.diff(levels[:, 1]) != 0))
+        if len(levels) > 1 and np.count_nonzero(keep) < 2:
+            raise ValueError(
+                "The pressure profile has the same pressure at every height, "
+                "so the height cannot be computed from the pressure."
+            )
+        return levels[keep]
 
     def __reset_wind_speed_function(self):
         # NOTE: assume wind_velocity_x and wind_velocity_y as Function objects
