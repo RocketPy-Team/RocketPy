@@ -3,7 +3,12 @@
 import numpy as np
 import pytest
 
-from rocketpy.rocket.aero_surface.fins import TrapezoidalFin, TrapezoidalFins
+from rocketpy.rocket.aero_surface.fins import (
+    EllipticalFins,
+    FreeFormFins,
+    TrapezoidalFin,
+    TrapezoidalFins,
+)
 from rocketpy.rocket.aero_surface.fins._geometry import (
     _EllipticalGeometry,
     _FreeFormGeometry,
@@ -221,9 +226,7 @@ def test_elliptical_geometry_evaluate_geometrical_parameters(
     owner = calisto_elliptical_fin
     expected_area = np.pi * owner.root_chord / 2 * owner.span / 2
     expected_aspect_ratio = 2 * owner.span**2 / expected_area
-    expected_mid_aerodynamic_span = (
-        owner.span / (3 * np.pi) * np.sqrt(9 * np.pi**2 - 64)
-    )
+    expected_mid_aerodynamic_span = 4 * owner.span / (3 * np.pi)
     expected_roll_constant = (
         owner.root_chord
         * owner.span
@@ -381,3 +384,47 @@ def test_free_form_geometry_get_data_returns_expected_outputs(
     assert data_with_outputs["mac_lead"] == pytest.approx(
         calisto_free_form_fin.mac_lead
     )
+
+
+@pytest.mark.parametrize("span, root_chord", [(0.05, 0.12), (0.1, 0.12), (0.2, 0.2)])
+def test_elliptical_fins_roll_forcing_matches_strip_integral(span, root_chord):
+    """The roll forcing arm is the chord-weighted mean distance to the roll axis.
+
+    The expected arm is integrated numerically over the fin shape. The same
+    outline given as a free form fin must lead to nearly the same arm (its strip
+    sum is 1.8% low).
+    """
+    # Arrange
+    n, radius, diameter = 4, 0.0635, 0.127
+    elliptical = EllipticalFins(
+        n=n, span=span, root_chord=root_chord, rocket_radius=radius, cant_angle=1
+    )
+    theta = np.linspace(np.pi, 0, 401)
+    free_form = FreeFormFins(
+        n=n,
+        shape_points=[
+            (root_chord / 2 * (1 + float(np.cos(t))), span * float(np.sin(t)))
+            for t in theta
+        ],
+        rocket_radius=radius,
+        cant_angle=1,
+    )
+
+    # Act
+    # Midpoint rule in y = span * sin(t), which has no singular slope at the tip
+    step = np.pi / 2 / 2000
+    t_mid = (np.arange(2000) + 0.5) * step
+    weight = np.cos(t_mid) ** 2  # chord * dy, up to a constant
+    arm = np.sum(weight * (radius + span * np.sin(t_mid))) / np.sum(weight)
+    forcing = elliptical.roll_parameters[0](0.3)
+
+    # Assert
+    expected = (
+        elliptical.roll_forcing_interference_factor
+        * n
+        * arm
+        * elliptical.clalpha_single_fin(0.3)
+        / diameter
+    )
+    assert forcing == pytest.approx(expected, rel=1e-5)
+    assert elliptical.Yma == pytest.approx(free_form.Yma, rel=2.5e-2)

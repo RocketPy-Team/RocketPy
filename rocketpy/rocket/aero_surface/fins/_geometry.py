@@ -212,7 +212,9 @@ class _EllipticalGeometry(_FinGeometry):
         Af = (np.pi * owner.root_chord / 2 * owner.span) / 2
         gamma_c = 0
         AR = 2 * owner.span**2 / Af
-        Yma = owner.span / (3 * np.pi) * np.sqrt(9 * np.pi**2 - 64)
+        # Area centroid, where the lift of a canted fin acts. The span at which the
+        # local chord equals the mean aerodynamic chord is a different point here.
+        Yma = 4 * owner.span / (3 * np.pi)
         roll_geometrical_constant = (
             owner.root_chord
             * owner.span
