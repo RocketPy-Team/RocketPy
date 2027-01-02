@@ -49,7 +49,7 @@ class Gyroscope(InertialSensor):
         frame of reference.
     normal_vector : Vector
         The normal vector of the sensor in the rocket frame of reference.
-    _random_walk_drift : Vector
+    _placement_drifts : list of Vector
         The random walk drift of the sensor in rad/s.
     measurement : float
         The measurement of the sensor after quantization, noise and temperature
