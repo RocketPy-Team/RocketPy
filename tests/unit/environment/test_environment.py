@@ -574,6 +574,34 @@ def test_geodesic_coordinate_geodesic_to_utm_converts_coordinate():
     assert east_west_hemis == "W"
 
 
+@pytest.mark.parametrize(
+    "lon, expected_zone",
+    [
+        (-180.5, 60),
+        (-180, 1),
+        (-74, 18),
+        (-3, 30),
+        (0, 31),
+        (5.9, 31),
+        (6, 32),
+        (8, 32),
+        (180, 1),
+    ],
+)
+def test_geodesic_to_utm_zone(lon, expected_zone):
+    """Tests that the zone is the standard one and that x is measured from its
+    central meridian, for longitudes on both sides of it and on zone edges."""
+    x, y, utm_zone, _, hemis, _ = geodesic_to_utm(lat=45, lon=lon)
+
+    assert utm_zone == expected_zone
+    # A zone reaches 3 degrees from its central meridian, about 236 km at 45°
+    assert abs(x - 500000) < 237000
+    computed_lat, computed_lon = utm_to_geodesic(x, y, utm_zone, hemis)
+    assert computed_lat == pytest.approx(45, abs=1e-5)
+    # 180° and -180° are the same meridian
+    assert (computed_lon - lon + 180) % 360 == pytest.approx(180, abs=1e-5)
+
+
 def test_utm_to_geodesic_converts_coordinates():
     """Tests the utm_to_geodesic method within the Environment
     class and checks the conversion results from UTM to geodesic

@@ -937,32 +937,28 @@ def geodesic_to_utm(lat, lon, semi_major_axis=6378137.0, flattening=1 / 298.2572
         North coordinate, always positive
     utm_zone : int
         The number of the UTM zone of the point of analysis, can vary
-        between 1 and 60
+        between 1 and 60. The special zones around Norway and Svalbard are
+        not handled
     utm_letter : string
         The letter of the UTM zone of the point of analysis, can vary
         between C and X, omitting the letters "I" and "O"
     hemis : string
         Returns "S" for southern hemisphere and "N" for Northern hemisphere
     EW : string
-        Returns "W" for western hemisphere and "E" for eastern hemisphere
+        Returns "W" for western hemisphere, "E" for eastern hemisphere and
+        "W|E" at longitude 0
     """
     # Calculate the central meridian of UTM zone
-    if lon != 0:
-        signal = lon / abs(lon)
-        if signal > 0:
-            aux = lon - 3
-            aux = aux * signal
-            div = aux // 6
-            lon_mc = div * 6 + 3
-            EW = "E"  # pylint: disable=invalid-name
-        else:
-            aux = lon + 3
-            aux = aux * signal
-            div = aux // 6
-            lon_mc = (div * 6 + 3) * signal
-            EW = "W"  # pylint: disable=invalid-name
+    # Zones are 6 degrees wide, starting at 180° W
+    lon_mc = lon // 6 * 6 + 3
+    # 180° E is the west edge of zone 1, so wrap the zone into 1 to 60
+    utm_zone = (int((lon_mc + 183) / 6) - 1) % 60 + 1
+
+    if lon > 0:
+        EW = "E"  # pylint: disable=invalid-name
+    elif lon < 0:
+        EW = "W"  # pylint: disable=invalid-name
     else:
-        lon_mc = 3
         EW = "W|E"  # pylint: disable=invalid-name
 
     # Evaluate the hemisphere and determine the N coordinate at the Equator
@@ -1014,10 +1010,6 @@ def geodesic_to_utm(lat, lon, semi_major_axis=6378137.0, flattening=1 / 298.2572
     # Convert the output lat and lon to degrees
     lat = lat * 180 / np.pi
     lon = lon * 180 / np.pi
-    lon_mc = lon_mc * 180 / np.pi
-
-    # Calculate the UTM zone number
-    utm_zone = int((lon_mc + 183) / 6)
 
     # Calculate the UTM zone letter
     letters = "CDEFGHJKLMNPQRSTUVWXX"
