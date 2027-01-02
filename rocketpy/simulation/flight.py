@@ -11,6 +11,7 @@ from scipy.optimize import brentq
 
 from ..mathutils.function import Function, funcify_method
 from ..mathutils.vector_matrix import Matrix, Vector
+from ..motors.empty_motor import EmptyMotor
 from ..motors.point_mass_motor import PointMassMotor
 from ..plots.flight_plots import _FlightPlots
 from ..prints.flight_prints import _FlightPrints
@@ -1875,6 +1876,12 @@ class Flight:
 
         return -wind_u * np.cos(heading_rad) + wind_v * np.sin(heading_rad)
 
+    def __is_power_on(self, t):
+        """Whether the power-on drag applies at time t. A rocket with no motor
+        never burns, although its EmptyMotor has a burn time."""
+        motor = self.rocket.motor
+        return t < motor.burn_out_time and not isinstance(motor, EmptyMotor)
+
     def __compute_drag_7d_inputs(
         self,
         stream_velocity_body,
@@ -2224,7 +2231,7 @@ class Flight:
             rho,
             dynamic_viscosity,
         )
-        if t < self.rocket.motor.burn_out_time:
+        if self.__is_power_on(t):
             drag_coeff = self.rocket.power_on_drag_7d(
                 alpha,
                 beta,
@@ -2500,7 +2507,7 @@ class Flight:
         )
 
         # Drag computation
-        if t < self.rocket.motor.burn_out_time:
+        if self.__is_power_on(t):
             cd = self.rocket.power_on_drag_7d(
                 alpha, beta, mach, reynolds, omega1, omega2, omega3
             )
@@ -2747,7 +2754,7 @@ class Flight:
             dynamic_viscosity,
         )
 
-        if self.rocket.motor.burn_start_time < t < self.rocket.motor.burn_out_time:
+        if self.rocket.motor.burn_start_time < t and self.__is_power_on(t):
             pressure = self.env.pressure.get_value_opt(z)
             net_thrust = max(
                 self.rocket.motor.thrust.get_value_opt(t)

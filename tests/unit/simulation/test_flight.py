@@ -8,7 +8,14 @@ import numpy as np
 import pytest
 from scipy import optimize
 
-from rocketpy import Components, Environment, Flight, Function, Rocket
+from rocketpy import (
+    Components,
+    Environment,
+    Flight,
+    Function,
+    PointMassRocket,
+    Rocket,
+)
 from rocketpy.simulation import FlightDataExporter
 
 plt.rcParams.update({"figure.max_open_warning": 0})
@@ -1274,3 +1281,34 @@ def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, at
     """The message must name the length, not the zeros."""
     with pytest.raises(ValueError, match="wrong shape"):
         Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
+
+
+@pytest.mark.parametrize("rocket_class", [Rocket, PointMassRocket])
+def test_rocket_without_motor_flies_with_power_off_drag(
+    rocket_class, example_plain_env
+):
+    """A rocket with no motor never burns, so its power-on drag must not change
+    the flight, not even in the first second (#1437)."""
+
+    def fly(power_on_drag):
+        inertia = {"inertia": (1, 1, 0.01)} if rocket_class is Rocket else {}
+        rocket = rocket_class(
+            radius=0.05,
+            mass=5,
+            center_of_mass_without_motor=0,
+            power_off_drag=0.3,
+            power_on_drag=power_on_drag,
+            **inertia,
+        )
+        return Flight(
+            rocket=rocket,
+            environment=example_plain_env,
+            rail_length=1,
+            initial_solution=[0, 0, 0, 2000, 0, 0, 100, 1, 0, 0, 0, 0, 0, 0],
+            max_time=0.9,
+        )
+
+    same_drag = fly(power_on_drag=0.3)
+    other_drag = fly(power_on_drag=3)
+
+    assert other_drag.vz(0.8) == pytest.approx(same_drag.vz(0.8))
