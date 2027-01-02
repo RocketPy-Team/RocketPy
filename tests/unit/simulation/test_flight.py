@@ -1117,6 +1117,25 @@ def test_max_acceleration_power_on_time_when_flight_ends_before_ignition():
     assert flight.max_acceleration_power_off > 0
 
 
+def test_max_acceleration_power_off_time_when_flight_ends_during_burn(
+    calisto_robust, example_plain_env
+):
+    """Verify a flight terminating during motor burn falls back to the final time."""
+    flight = Flight(
+        rocket=calisto_robust,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        max_time=1.0,
+    )
+
+    assert flight.max_acceleration_power_off_time == pytest.approx(flight.t_final)
+    assert (
+        0.0 <= flight.max_acceleration_power_on_time < flight.rocket.motor.burn_out_time
+    )
+
+
 # ---------------------------------------------------------------------------
 # The equations of motion themselves, evaluated on a fixed state
 # ---------------------------------------------------------------------------
