@@ -898,39 +898,48 @@ class StochasticModel:
 
 class _validate_airfoil_mixin:
     def _validate_airfoil(self, airfoil):
-            """
-            Validate airfoil input.
-    
-            Parameters
-            ----------
-            airfoil : list[tuple]
-                List of tuples with two items.
-    
-            Raises
-            ------
-            StochasticTypeError, StochasticValueError
-                If the input is not in a valid format.
-            """
-            if airfoil is not None:
-                if not (
-                    isinstance(airfoil, list)
-                    and all(isinstance(member, tuple) for member in airfoil)
-                ):
-                    raise StochasticTypeError("`airfoil` must be a list of tuples")
-                for member in airfoil:
-                    if not len(member) == 2:
-                        raise StochasticValueError("`airfoil` tuples must have length 2")
-                    if not isinstance(member[1], str):
-                        raise StochasticTypeError(
-                            "`airfoil` tuples must have a string as the second item"
+        """
+        Validate airfoil input.
+
+        Parameters
+        ----------
+        airfoil : list[tuple]
+            List of tuples with two items.
+
+        Raises
+        ------
+        StochasticTypeError, StochasticValueError
+            If the input is not in a valid format.
+        """
+        if airfoil is not None:
+            if not (
+                isinstance(airfoil, list)
+                and all(isinstance(member, tuple) for member in airfoil)
+            ):
+                raise StochasticTypeError("`airfoil` must be a list of tuples")
+            for member in airfoil:
+                if not len(member) == 2:
+                    raise StochasticValueError("`airfoil` tuples must have length 2")
+                if not isinstance(member[1], str):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string as the second item"
+                    )
+                if member[1] not in ("degrees", "radians"):
+                    raise StochasticValueError(
+                        "Airfoil angle unit must be 'degrees' or 'radians'."
+                    )
+                if isinstance(member[0], list):
+                    try:
+                        shape = np.shape(member[0])
+                    except ValueError:
+                        # Numpy refuses the rows of different lengths
+                        shape = ()
+                    if len(shape) != 2 or shape[1] != 2:
+                        raise StochasticValueError(
+                            "`airfoil` tuples must have shape (n,2)"
                         )
-                    if isinstance(member[0], list):
-                        if len(np.shape(member[0])) != 2 and np.shape(member[0])[1] != 2:
-                            raise StochasticValueError(
-                                "`airfoil` tuples must have shape (n,2)"
-                            )
-                    elif not isinstance(member[0], str) and not callable(member[0]):
-                        raise StochasticTypeError(
-                            "`airfoil` tuples must have a string or Function as "
-                            "the first item"
-                        )
+                elif not isinstance(member[0], str) and not callable(member[0]):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string or Function as "
+                        "the first item"
+                    )
