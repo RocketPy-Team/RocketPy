@@ -446,6 +446,149 @@ def inverted_haversine(lat0, lon0, distance, bearing, earth_radius=6.3781e6):
     return lat1_deg, lon1_deg
 
 
+def local_to_geodetic(
+    lat0,
+    lon0,
+    x,
+    y,
+    semi_major_axis=6378137.0,
+    flattening=1 / 298.257223563,
+    height=0,
+):
+    """Returns the latitude and longitude of a point given by its East and North
+    distances from an origin on or above the surface of an ellipsoid.
+
+    Each distance is turned into an angle using the radius of curvature of the
+    ellipsoid at the origin in that direction (meridian for North, prime
+    vertical for East) plus the height of the origin, since the distances are
+    measured at that height. The two angles are then applied on a sphere with
+    :func:`inverted_haversine`. This approximation is intended for distances
+    that are small compared with the size of the Earth.
+
+    Parameters
+    ----------
+    lat0 : float
+        Origin latitude coordinate, in degrees.
+    lon0 : float
+        Origin longitude coordinate, in degrees.
+    x : float, numpy.ndarray
+        Distance from the origin towards East, in meters.
+    y : float, numpy.ndarray
+        Distance from the origin towards North, in meters.
+    semi_major_axis : float, optional
+        Semi-major axis of the ellipsoid, in meters. Default is WGS84.
+    flattening : float, optional
+        Flattening of the ellipsoid. Default is WGS84.
+    height : float, optional
+        Height of the origin above the ellipsoid, in meters. The launch site
+        elevation is a good approximation. Default is 0.
+
+    Returns
+    -------
+    lat1 : float, numpy.ndarray
+        New latitude coordinate, in degrees.
+    lon1 : float, numpy.ndarray
+        New longitude coordinate, in degrees.
+    """
+    eccentricity_squared = flattening * (2 - flattening)
+    w_squared = 1 - eccentricity_squared * np.sin(np.deg2rad(lat0)) ** 2
+    prime_vertical_radius = semi_major_axis / np.sqrt(w_squared)
+    meridian_radius = prime_vertical_radius * (1 - eccentricity_squared) / w_squared
+
+    east_angle = x / (prime_vertical_radius + height)
+    north_angle = y / (meridian_radius + height)
+
+    # On a unit sphere the distance is the angle itself
+    return inverted_haversine(
+        lat0,
+        lon0,
+        np.hypot(east_angle, north_angle),
+        np.rad2deg(np.arctan2(east_angle, north_angle)),
+        earth_radius=1.0,
+    )
+
+
+def geodetic_to_local(
+    lat0,
+    lon0,
+    lat1,
+    lon1,
+    semi_major_axis=6378137.0,
+    flattening=1 / 298.257223563,
+    height=0,
+):
+    """Returns the East and North distances from an origin to a point given by
+    its latitude and longitude. This is the inverse of :func:`local_to_geodetic`,
+    which also describes the Earth model and the remaining parameters.
+
+    Parameters
+    ----------
+    lat0 : float
+        Origin latitude coordinate, in degrees.
+    lon0 : float
+        Origin longitude coordinate, in degrees.
+    lat1 : float, numpy.ndarray
+        Point latitude coordinate, in degrees.
+    lon1 : float, numpy.ndarray
+        Point longitude coordinate, in degrees. It does not need to follow the
+        same convention as ``lon0``.
+    semi_major_axis : float, optional
+        Semi-major axis of the ellipsoid, in meters. Default is WGS84.
+    flattening : float, optional
+        Flattening of the ellipsoid. Default is WGS84.
+    height : float, optional
+        Height of the origin above the ellipsoid, in meters. Default is 0.
+
+    Returns
+    -------
+    x : float, numpy.ndarray
+        Distance from the origin towards East, in meters.
+    y : float, numpy.ndarray
+        Distance from the origin towards North, in meters.
+    """
+    eccentricity_squared = flattening * (2 - flattening)
+    w_squared = 1 - eccentricity_squared * np.sin(np.deg2rad(lat0)) ** 2
+    prime_vertical_radius = semi_major_axis / np.sqrt(w_squared)
+    meridian_radius = prime_vertical_radius * (1 - eccentricity_squared) / w_squared
+
+    # Great circle distance (as an angle) and bearing on a unit sphere
+    lat0_rad, lat1_rad = np.deg2rad(lat0), np.deg2rad(lat1)
+    delta_lon = np.deg2rad(lon1 - lon0)
+    east = np.cos(lat1_rad) * np.sin(delta_lon)
+    north = np.cos(lat0_rad) * np.sin(lat1_rad) - np.sin(lat0_rad) * np.cos(
+        lat1_rad
+    ) * np.cos(delta_lon)
+    angle = np.arctan2(
+        np.hypot(east, north),
+        np.sin(lat0_rad) * np.sin(lat1_rad)
+        + np.cos(lat0_rad) * np.cos(lat1_rad) * np.cos(delta_lon),
+    )
+    bearing = np.arctan2(east, north)
+
+    return (
+        angle * np.sin(bearing) * (prime_vertical_radius + height),
+        angle * np.cos(bearing) * (meridian_radius + height),
+    )
+
+
+def _site_geometry(environment):
+    """Returns the ``semi_major_axis``, ``flattening`` and ``height`` arguments
+    of :func:`local_to_geodetic` for a launch site. ``environment`` may be an
+    ``Environment`` or a ``StochasticEnvironment``, whose nominal elevation is
+    used. Whatever it does not define falls back to WGS84 at zero height.
+    """
+    nominal = getattr(environment, "_nominal", None)
+    elevation = (
+        nominal("elevation") if nominal else getattr(environment, "elevation", 0)
+    )
+    ellipsoid = getattr(getattr(environment, "obj", environment), "ellipsoid", None)
+    geometry = {"height": elevation}
+    if ellipsoid is not None:
+        geometry["semi_major_axis"] = ellipsoid.semi_major_axis
+        geometry["flattening"] = ellipsoid.flattening
+    return geometry
+
+
 def mercator_to_wgs84(x, y, earth_radius=6.3781e6):
     """Convert Web Mercator (EPSG:3857) coordinates to WGS84 (EPSG:4326) coordinates.
 
@@ -472,8 +615,14 @@ def mercator_to_wgs84(x, y, earth_radius=6.3781e6):
     return lat, lon
 
 
-def convert_local_extent_to_wgs84(
-    local_extent, origin_lat, origin_lon, earth_radius=6.3781e6
+def convert_local_extent_to_wgs84(  # pylint: disable=unused-argument
+    local_extent,
+    origin_lat,
+    origin_lon,
+    earth_radius=6.3781e6,
+    semi_major_axis=6378137.0,
+    flattening=1 / 298.257223563,
+    height=0,
 ):
     """Convert local extent to geographic extent (latitude/longitude bounding box).
 
@@ -489,7 +638,14 @@ def convert_local_extent_to_wgs84(
     origin_lon : float
         Origin longitude in degrees.
     earth_radius : float, optional
-        Earth's radius in meters. Default value is 6.3781e6.
+        Not used. Kept so that existing calls keep working: the conversion uses
+        the ellipsoid, as :func:`local_to_geodetic` does.
+    semi_major_axis : float, optional
+        Semi-major axis of the ellipsoid, in meters. Default is WGS84.
+    flattening : float, optional
+        Flattening of the ellipsoid. Default is WGS84.
+    height : float, optional
+        Height of the origin above the ellipsoid, in meters. Default is 0.
 
     Returns
     -------
@@ -506,11 +662,14 @@ def convert_local_extent_to_wgs84(
     req_lats, req_lons = [], []
 
     for x, y in corners_xy:
-        dist = (x**2 + y**2) ** 0.5
-        # Calculate bearing: 0 is North (Y), 90 is East (X)
-        bearing = np.degrees(np.arctan2(x, y))
-        lat, lon = inverted_haversine(
-            origin_lat, origin_lon, dist, bearing, earth_radius
+        lat, lon = local_to_geodetic(
+            origin_lat,
+            origin_lon,
+            x,
+            y,
+            semi_major_axis,
+            flattening,
+            height,
         )
         req_lats.append(lat)
         req_lons.append(lon)
@@ -519,7 +678,13 @@ def convert_local_extent_to_wgs84(
 
 
 def convert_mercator_extent_to_local(
-    mercator_extent, origin_lat, origin_lon, earth_radius=6.3781e6
+    mercator_extent,
+    origin_lat,
+    origin_lon,
+    earth_radius=6.3781e6,
+    semi_major_axis=6378137.0,
+    flattening=1 / 298.257223563,
+    height=0,
 ):
     """Convert Mercator extent to local extent (coordinates relative to origin).
 
@@ -535,7 +700,14 @@ def convert_mercator_extent_to_local(
     origin_lon : float
         Origin longitude in degrees.
     earth_radius : float, optional
-        Earth's radius in meters. Default value is 6.3781e6.
+        Radius of the Mercator sphere, in meters. Default value is 6.3781e6. Web
+        Mercator uses 6378137. It does not affect the local distances.
+    semi_major_axis : float, optional
+        Semi-major axis of the ellipsoid, in meters. Default is WGS84.
+    flattening : float, optional
+        Flattening of the ellipsoid. Default is WGS84.
+    height : float, optional
+        Height of the origin above the ellipsoid, in meters. Default is 0.
 
     Returns
     -------
@@ -550,29 +722,20 @@ def convert_mercator_extent_to_local(
         mercator_extent[1], mercator_extent[3], earth_radius
     )  # Top-Right
 
-    # Calculate X/Y meters relative to origin (lat0, lon0) using haversine
-    # X = Distance along longitude (East-West)
-    # Y = Distance along latitude (North-South)
-
-    # Calculate X min (Left)
-    x_min = haversine(origin_lat, origin_lon, origin_lat, bg_lon_min, earth_radius)
-    if bg_lon_min < origin_lon:
-        x_min = -x_min
-
-    # Calculate X max (Right)
-    x_max = haversine(origin_lat, origin_lon, origin_lat, bg_lon_max, earth_radius)
-    if bg_lon_max < origin_lon:
-        x_max = -x_max
-
-    # Calculate Y min (Bottom)
-    y_min = haversine(origin_lat, origin_lon, bg_lat_min, origin_lon, earth_radius)
-    if bg_lat_min < origin_lat:
-        y_min = -y_min
-
-    # Calculate Y max (Top)
-    y_max = haversine(origin_lat, origin_lon, bg_lat_max, origin_lon, earth_radius)
-    if bg_lat_max < origin_lat:
-        y_max = -y_max
+    # X is measured along the origin latitude and Y along the origin longitude
+    geometry = (semi_major_axis, flattening, height)
+    x_min, _ = geodetic_to_local(
+        origin_lat, origin_lon, origin_lat, bg_lon_min, *geometry
+    )
+    x_max, _ = geodetic_to_local(
+        origin_lat, origin_lon, origin_lat, bg_lon_max, *geometry
+    )
+    _, y_min = geodetic_to_local(
+        origin_lat, origin_lon, bg_lat_min, origin_lon, *geometry
+    )
+    _, y_max = geodetic_to_local(
+        origin_lat, origin_lon, bg_lat_max, origin_lon, *geometry
+    )
 
     return [x_min, x_max, y_min, y_max]
 
@@ -702,7 +865,13 @@ def generate_monte_carlo_ellipses(
 
 
 def generate_monte_carlo_ellipses_coordinates(
-    ellipses, origin_lat, origin_lon, resolution=100
+    ellipses,
+    origin_lat,
+    origin_lon,
+    resolution=100,
+    semi_major_axis=6378137.0,
+    flattening=1 / 298.257223563,
+    height=0,
 ):
     """Generate a list of latitude and longitude points for each ellipse in
     ellipses.
@@ -717,6 +886,12 @@ def generate_monte_carlo_ellipses_coordinates(
         Longitude of the origin of the coordinate system.
     resolution : int, optional
         Number of points to generate for each ellipse, by default 100
+    semi_major_axis : float, optional
+        Semi-major axis of the ellipsoid, in meters. Default is WGS84.
+    flattening : float, optional
+        Flattening of the ellipsoid. Default is WGS84.
+    height : float, optional
+        Height of the origin above the ellipsoid, in meters. Default is 0.
 
     Returns
     -------
@@ -726,22 +901,20 @@ def generate_monte_carlo_ellipses_coordinates(
     """
     return [
         __convert_to_lat_lon(
-            __generate_ellipse_points(ell, resolution), origin_lat, origin_lon
+            __generate_ellipse_points(ell, resolution),
+            origin_lat,
+            origin_lon,
+            (semi_major_axis, flattening, height),
         )
         for ell in ellipses
     ]
 
 
-def __convert_to_lat_lon(points: list, origin_lat: float, origin_lon: float):
+def __convert_to_lat_lon(
+    points: list, origin_lat: float, origin_lon: float, geometry: tuple
+):
     return [
-        inverted_haversine(
-            origin_lat,
-            origin_lon,
-            math.sqrt(x**2 + y**2),
-            math.degrees(math.atan2(x, y)),
-            earth_radius=6.3781e6,
-        )
-        for x, y in points
+        local_to_geodetic(origin_lat, origin_lon, x, y, *geometry) for x, y in points
     ]
 
 

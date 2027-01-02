@@ -1614,3 +1614,31 @@ def test_export_ellipses_to_kml_needs_two_points(tmp_path, export_type):
             str(tmp_path / "ellipses.kml"), 0, 0, type=export_type
         )
     assert not (tmp_path / "ellipses.kml").exists()
+
+
+def test_export_ellipses_to_kml_uses_the_launch_site_ellipsoid(tmp_path):
+    """The ellipses are placed as the flight's latitude and longitude are."""
+    mc = MockMonteCarlo()
+    mc.environment = types.SimpleNamespace(
+        elevation=1400,
+        ellipsoid=types.SimpleNamespace(
+            semi_major_axis=6378160.0, flattening=1 / 298.25
+        ),
+    )
+    mc.results = {"x_impact": [0, 100, 200, 100], "y_impact": [0, 100, 0, -100]}
+
+    with patch.object(
+        mc_module,
+        "generate_monte_carlo_ellipses_coordinates",
+        wraps=mc_module.generate_monte_carlo_ellipses_coordinates,
+    ) as coordinates:
+        mc.export_ellipses_to_kml(
+            str(tmp_path / "ellipses.kml"), 33, -106.97, type="impact"
+        )
+
+    assert coordinates.call_args.kwargs == {
+        "resolution": 100,
+        "height": 1400,
+        "semi_major_axis": 6378160.0,
+        "flattening": 1 / 298.25,
+    }

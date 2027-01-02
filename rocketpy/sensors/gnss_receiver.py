@@ -1,6 +1,4 @@
-import math
-
-from rocketpy.tools import inverted_haversine
+from rocketpy.tools import local_to_geodetic
 
 from ..mathutils.vector_matrix import Matrix, Vector
 from ..prints.sensors_prints import _GnssReceiverPrints
@@ -89,8 +87,9 @@ class GnssReceiver(ScalarSensor):
         """
         u = kwargs["u"]
         relative_position = kwargs["relative_position"]
-        lat, lon = kwargs["environment"].latitude, kwargs["environment"].longitude
-        earth_radius = kwargs["environment"].earth_radius
+        environment = kwargs["environment"]
+        lat, lon = environment.latitude, environment.longitude
+        ellipsoid = environment.ellipsoid
 
         # Get from state u and add relative position
         x, y, z = (Matrix.transformation(u[6:10]) @ relative_position) + Vector(u[0:3])
@@ -99,12 +98,19 @@ class GnssReceiver(ScalarSensor):
         y = self._rng.normal(y, self.position_accuracy)
         altitude = self._rng.normal(z, self.altitude_accuracy)
 
-        # Convert x and y to latitude and longitude
-        drift = (x**2 + y**2) ** 0.5
-        bearing = (2 * math.pi - math.atan2(-x, y)) * (180 / math.pi)
-
-        # Applies the haversine equation to find final lat/lon coordinates
-        latitude, longitude = inverted_haversine(lat, lon, drift, bearing, earth_radius)
+        # Convert the East (x) and North (y) displacements to lat/lon
+        latitude, longitude = local_to_geodetic(
+            lat,
+            lon,
+            x,
+            y,
+            ellipsoid.semi_major_axis,
+            ellipsoid.flattening,
+            environment.elevation,
+        )
+        # Wrap in the convention of the site longitude: [0, 360) or [-180, 180)
+        lower = 0 if lon > 180 else -180
+        longitude = (longitude - lower) % 360 + lower
 
         self.measurement = (latitude, longitude, altitude)
         self._save_data((time, *self.measurement))

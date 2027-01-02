@@ -2,9 +2,11 @@
 
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pytest
 
 from rocketpy.plots.flight_plots import _FlightPlots
+from rocketpy.tools import geodetic_to_local
 
 
 def mocked_folium():
@@ -14,7 +16,7 @@ def mocked_folium():
     folium.PolyLine.return_value = MagicMock()
     folium.Marker.return_value = MagicMock()
     folium.TileLayer.return_value = MagicMock()
-    folium.Circle.return_value = MagicMock()
+    folium.Polygon.return_value = MagicMock()
     folium.FeatureGroup.return_value = MagicMock()
     folium.LayerControl.return_value = MagicMock()
     return folium
@@ -61,7 +63,7 @@ def test_trajectory_on_map_builds_map_with_mocked_folium(flight_calisto_robust):
     assert folium.TileLayer.call_count == 2
     folium.LayerControl.assert_called_once()
     # No safety circles and no title unless explicitly requested.
-    folium.Circle.assert_not_called()
+    folium.Polygon.assert_not_called()
     mock_map.get_root.assert_not_called()
     mock_map.save.assert_not_called()
 
@@ -94,15 +96,31 @@ def test_trajectory_on_map_skips_apogee_when_not_detected(flight_calisto_robust)
 
 
 def test_trajectory_on_map_draws_safety_radii(flight_calisto_robust):
-    """safety_radii= should draw one circle per radius on the launch site."""
+    """safety_radii= should draw one ring per radius around the launch site, on
+    the same Earth model as the ground track.
+    """
     folium = mocked_folium()
 
     with patch_folium(folium):
         flight_calisto_robust.plots.trajectory_on_map(safety_radii=[2500, 5000])
 
-    assert folium.Circle.call_count == 2
-    radii = [call.kwargs["radius"] for call in folium.Circle.call_args_list]
-    assert radii == [2500.0, 5000.0]
+    assert folium.Polygon.call_count == 2
+    env = flight_calisto_robust.env
+    for call, radius in zip(folium.Polygon.call_args_list, [2500, 5000], strict=True):
+        assert call.kwargs["color"] == "orange"
+        assert call.kwargs["fill"] is False
+        assert call.kwargs["tooltip"] == f"R{radius} m"
+        latitudes, longitudes = np.array(call.kwargs["locations"]).T
+        x, y = geodetic_to_local(
+            env.latitude,
+            env.longitude,
+            latitudes,
+            longitudes,
+            env.ellipsoid.semi_major_axis,
+            env.ellipsoid.flattening,
+            env.elevation,
+        )
+        assert np.hypot(x, y) == pytest.approx(radius, abs=0.01)
     folium.FeatureGroup.assert_called_once_with(name="Safety radii")
 
 

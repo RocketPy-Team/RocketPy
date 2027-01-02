@@ -10,6 +10,7 @@ from PIL import UnidentifiedImageError
 from scipy.stats import bootstrap
 
 from ..tools import (
+    _site_geometry,
     convert_local_extent_to_wgs84,
     convert_mercator_extent_to_local,
     generate_monte_carlo_ellipses,
@@ -68,6 +69,9 @@ class _MonteCarloPlots:
         # cause projection mismatches, resulting in the map being offset or scaled
         # incorrectly relative to the data points.
         earth_radius = 6378137.0
+
+        # Web Mercator tiles are indexed with longitudes in [-180, 180)
+        origin_lon = (origin_lon + 180) % 360 - 180
 
         return origin_lat, origin_lon, earth_radius
 
@@ -160,8 +164,9 @@ class _MonteCarloPlots:
         origin_lat, origin_lon, earth_radius = self._get_environment_coordinates()
         source_provider = self._resolve_map_provider(background, contextily)
         local_extent = [xlim[0], xlim[1], ylim[0], ylim[1]]
+        geometry = _site_geometry(self.monte_carlo.environment)
         west, south, east, north = convert_local_extent_to_wgs84(
-            local_extent, origin_lat, origin_lon, earth_radius
+            local_extent, origin_lat, origin_lon, **geometry
         )
 
         try:
@@ -204,7 +209,7 @@ class _MonteCarloPlots:
                 f"  - Error Detail: {str(e)}"
             ) from e
         local_extent = convert_mercator_extent_to_local(
-            mercator_extent, origin_lat, origin_lon, earth_radius
+            mercator_extent, origin_lat, origin_lon, earth_radius, **geometry
         )
 
         return bg, local_extent

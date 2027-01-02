@@ -12,7 +12,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import to_rgb
 
-from ..tools import import_optional_dependency
+from ..tools import (
+    _site_geometry,
+    geodetic_to_local,
+    import_optional_dependency,
+    local_to_geodetic,
+)
 from .plot_helpers import show_or_save_plot
 
 logger = logging.getLogger(__name__)
@@ -265,7 +270,13 @@ class _FlightPlots:
             ).add_to(flight_map)
 
         if safety_radii:
-            self.__add_safety_circles(folium, flight_map, launch, safety_radii)
+            self.__add_safety_circles(
+                folium,
+                flight_map,
+                launch,
+                safety_radii,
+                _site_geometry(self.flight.env),
+            )
 
         if title:
             self.__add_map_title(folium, flight_map, title)
@@ -359,17 +370,24 @@ class _FlightPlots:
         return [[south, west], [north, east]]
 
     @staticmethod
-    def __add_safety_circles(folium, flight_map, launch, safety_radii):
+    def __add_safety_circles(folium, flight_map, launch, safety_radii, geometry):
         """Draw range safety circles centred on the launch site.
 
         They live in their own feature group so that the layer control can
         toggle them without hiding the trajectory.
         """
         safety_group = folium.FeatureGroup(name="Safety radii")
+        # Polygons rather than folium.Circle, which is drawn on a sphere
+        azimuths = np.linspace(0, 2 * np.pi, 360, endpoint=False)
         for radius in safety_radii:
-            folium.Circle(
-                location=launch,
-                radius=float(radius),
+            latitudes, longitudes = local_to_geodetic(
+                *launch,
+                float(radius) * np.sin(azimuths),
+                float(radius) * np.cos(azimuths),
+                **geometry,
+            )
+            folium.Polygon(
+                locations=list(zip(latitudes.tolist(), longitudes.tolist())),
                 color="orange",
                 tooltip=f"R{float(radius):.0f} m",
                 fill=False,
@@ -866,15 +884,16 @@ class _FlightPlots:
         if coordinates != "latlon":
             raise ValueError("ground image coordinates must be 'enu' or 'latlon'.")
 
-        latitude = float(self.flight.env.latitude)
-        longitude = float(self.flight.env.longitude)
-        earth_radius = 6_371_000.0
-        east_bounds = (
-            earth_radius
-            * np.cos(np.radians(latitude))
-            * np.radians(np.array([west, east]) - longitude)
+        env = self.flight.env
+        latitude = float(env.latitude)
+        longitude = float(env.longitude)
+        geometry = _site_geometry(env)
+        east_bounds, _ = geodetic_to_local(
+            latitude, longitude, latitude, np.array([west, east]), **geometry
         )
-        north_bounds = earth_radius * np.radians(np.array([south, north]) - latitude)
+        _, north_bounds = geodetic_to_local(
+            latitude, longitude, np.array([south, north]), longitude, **geometry
+        )
         return (*east_bounds, *north_bounds)
 
     @staticmethod

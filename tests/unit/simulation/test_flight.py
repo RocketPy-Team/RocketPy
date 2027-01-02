@@ -10,6 +10,7 @@ from scipy import optimize
 
 from rocketpy import Components, Environment, Flight, Function, Rocket
 from rocketpy.simulation import FlightDataExporter
+from rocketpy.tools import local_to_geodetic
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -1274,3 +1275,45 @@ def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, at
     """The message must name the length, not the zeros."""
     with pytest.raises(ValueError, match="wrong shape"):
         Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
+
+
+def test_latitude_and_longitude_use_ellipsoid_radii_of_curvature(
+    calisto, example_spaceport_env
+):
+    """A short displacement covers y / (M + h) radians of latitude and
+    x / ((N + h) cos(latitude)) radians of longitude, M and N being the meridian
+    and prime vertical radii of curvature of the ellipsoid at the launch site and
+    h the elevation of the site."""
+    # Arrange: at mid-latitude and heading northeast, so that a spherical Earth
+    # misses both coordinates by more than the tolerance
+    flight = Flight(
+        calisto,
+        example_spaceport_env,
+        rail_length=5.2,
+        inclination=85,
+        heading=45,
+    )
+    env = flight.env
+    a, f = env.ellipsoid.semi_major_axis, env.ellipsoid.flattening
+    e2 = f * (2 - f)
+    lat0 = np.radians(env.latitude)
+    w = np.sqrt(1 - e2 * np.sin(lat0) ** 2)
+    meridian_radius = a * (1 - e2) / w**3 + env.elevation
+    prime_vertical_radius = a / w + env.elevation
+    time = flight.t_final
+    x, y = flight.x(time), flight.y(time)
+
+    # Act
+    latitude = flight.latitude(time)
+    longitude = flight.longitude(time)
+
+    # Assert: compared in meters
+    north = np.radians(latitude - env.latitude) * meridian_radius
+    east = np.radians(longitude - env.longitude) * prime_vertical_radius * np.cos(lat0)
+    assert north == pytest.approx(y, abs=0.5)
+    assert east == pytest.approx(x, abs=0.5)
+    # The site elevation only moves this short flight by about 0.2 m
+    expected = local_to_geodetic(
+        env.latitude, env.longitude, x, y, a, f, height=env.elevation
+    )
+    assert (latitude, longitude) == pytest.approx(expected, rel=0, abs=1e-8)

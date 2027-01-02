@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 from pytest import approx
 
-from rocketpy import Accelerometer, Environment
+from rocketpy import Accelerometer, Environment, GnssReceiver
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
-from rocketpy.tools import euler313_to_quaternions
+from rocketpy.tools import euler313_to_quaternions, local_to_geodetic
 
 # calisto standard simulation no wind solution index 200
 TIME = 3.338513236767685
@@ -497,29 +497,24 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
     # expected measurement without noise
     relative_position = Vector([0.4, 0.4, 1])
     lat, lon = example_plain_env.latitude, example_plain_env.longitude
-    earth_radius = example_plain_env.earth_radius
-    x, y, z = (Matrix.transformation(U[6:10]) @ relative_position) + Vector(U[0:3])
-    drift = (x**2 + y**2) ** 0.5
-    bearing = (2 * np.pi - np.arctan2(-x, y)) * (180 / np.pi)
-    latitude = np.degrees(
-        np.arcsin(
-            np.sin(np.radians(lat)) * np.cos(drift / earth_radius)
-            + np.cos(np.radians(lat))
-            * np.sin(drift / earth_radius)
-            * np.cos(np.radians(bearing))
-        )
+    ellipsoid = example_plain_env.ellipsoid
+    x, y, altitude = (Matrix.transformation(U[6:10]) @ relative_position) + Vector(
+        U[0:3]
     )
-    longitude = np.degrees(
-        np.radians(lon)
-        + np.arctan2(
-            np.sin(np.radians(bearing))
-            * np.sin(drift / earth_radius)
-            * np.cos(np.radians(lat)),
-            np.cos(drift / earth_radius)
-            - np.sin(np.radians(lat)) * np.sin(np.radians(latitude)),
-        )
+    latitude, longitude = local_to_geodetic(
+        lat,
+        lon,
+        x,
+        y,
+        ellipsoid.semi_major_axis,
+        ellipsoid.flattening,
+        example_plain_env.elevation,
     )
-    altitude = z
+
+    def assert_close_to_expected(measurement):
+        # 5e-5 degrees is about 5.5 m, for a position noise of 1 m
+        assert measurement[:2] == approx((latitude, longitude), abs=5e-5)
+        assert measurement[2] == approx(altitude, abs=3.2)
 
     noisy_gnss.measure(
         time=TIME,
@@ -527,11 +522,9 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
         relative_position=relative_position,
         environment=example_plain_env,
     )
-    assert noisy_gnss.measurement == approx([latitude, longitude, altitude], abs=3.2)
+    assert_close_to_expected(noisy_gnss.measurement)
     assert len(noisy_gnss.measurement) == 3
-    assert noisy_gnss.measured_data[0][1:] == approx(
-        [latitude, longitude, altitude], abs=3.2
-    )
+    assert_close_to_expected(noisy_gnss.measured_data[0][1:])
     assert noisy_gnss.measured_data[0][0] == TIME
 
     # check last measurement considering noise error bounds
@@ -541,11 +534,9 @@ def test_noisy_gnss(noisy_gnss, example_plain_env):
         relative_position=relative_position,
         environment=example_plain_env,
     )
-    assert noisy_gnss.measurement == approx([latitude, longitude, altitude], abs=3.2)
+    assert_close_to_expected(noisy_gnss.measurement)
     assert len(noisy_gnss.measurement) == 3
-    assert noisy_gnss.measured_data[1][1:] == approx(
-        [latitude, longitude, altitude], abs=3.2
-    )
+    assert_close_to_expected(noisy_gnss.measured_data[1][1:])
     assert noisy_gnss.measured_data[1][0] == TIME
 
 
@@ -729,3 +720,86 @@ def test_export_multiple_sensors_json(
 
     os.remove(f"{file_name}_1")
     os.remove(f"{file_name}_2")
+
+
+# 10 km from the launch site, computed with pyproj.Geod(ellps="WGS84").fwd
+@pytest.mark.parametrize(
+    "lat0, east, north, expected_lat, expected_lon",
+    [
+        (0, 0, 10_000, 0.09043695, 10.0),
+        (0, 10_000, 0, 0.0, 10.08983153),
+        (33, 0, 10_000, 33.09016705, 10.0),
+        (33, 10_000, 0, 32.99995414, 10.10700538),
+        (45, 0, 10_000, 45.08998256, 10.0),
+        (45, 10_000, 0, 44.99992958, 10.12682807),
+        (80, 0, 10_000, 80.08955739, 10.0),
+        (80, 10_000, 0, 79.99960314, 10.51562357),
+    ],
+)
+def test_gnss_receiver_position_follows_the_ellipsoid(
+    lat0, east, north, expected_lat, expected_lon
+):
+    # Arrange
+    environment = Environment(latitude=lat0, longitude=10)
+    receiver = GnssReceiver(sampling_rate=1)
+    state = [east, north, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+    # Act
+    receiver.measure(
+        0, u=state, relative_position=Vector([0, 0, 0]), environment=environment
+    )
+
+    # Assert: within 1e-5 degrees, about 1 m
+    latitude, longitude, _ = receiver.measurement
+    assert latitude == pytest.approx(expected_lat, abs=1e-5)
+    assert longitude == pytest.approx(expected_lon, abs=1e-5 / np.cos(np.radians(lat0)))
+
+
+# End of a path that is 10 km long at 1400 m above the ellipsoid: the geodesic of
+# pyproj.Geod(ellps="WGS84") raised to that height and measured there
+@pytest.mark.parametrize(
+    "lat0, east, north, expected_lat, expected_lon",
+    [
+        (33, 0, 10_000, 33.09014719, 10.0),
+        (33, 10_000, 0, 32.99995416, 10.10698192),
+        (45, 0, 10_000, 45.08996277, 10.0),
+        (45, 10_000, 0, 44.99992961, 10.12680028),
+    ],
+)
+def test_gnss_receiver_position_accounts_for_the_site_elevation(
+    lat0, east, north, expected_lat, expected_lon
+):
+    # Arrange
+    environment = Environment(latitude=lat0, longitude=10, elevation=1400)
+    receiver = GnssReceiver(sampling_rate=1)
+    state = [east, north, 1400, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+    # Act
+    receiver.measure(
+        0, u=state, relative_position=Vector([0, 0, 0]), environment=environment
+    )
+
+    # Assert: within 2e-6 degrees, about 0.2 m; ignoring the elevation is 2 m off
+    latitude, longitude, _ = receiver.measurement
+    assert latitude == pytest.approx(expected_lat, rel=0, abs=2e-6)
+    assert longitude == pytest.approx(expected_lon, rel=0, abs=2e-6)
+
+
+@pytest.mark.parametrize(
+    "lon0, east, expected_lon",
+    [(179.99, 7_000, -179.92122), (-179.99, -7_000, 179.92122), (253, 0, 253)],
+)
+def test_gnss_receiver_wraps_longitude_at_the_antimeridian(lon0, east, expected_lon):
+    # Arrange
+    environment = Environment(latitude=45, longitude=lon0)
+    receiver = GnssReceiver(sampling_rate=1)
+    state = [east, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+
+    # Act
+    receiver.measure(
+        0, u=state, relative_position=Vector([0, 0, 0]), environment=environment
+    )
+
+    # Assert
+    _, longitude, _ = receiver.measurement
+    assert longitude == pytest.approx(expected_lon, rel=0, abs=1e-4)
