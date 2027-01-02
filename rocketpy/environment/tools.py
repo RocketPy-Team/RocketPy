@@ -200,6 +200,28 @@ def convert_wind_speed_direction_to_components(wind_speed, wind_direction):
     )
 
 
+def _lambert_conformal_cone(projection_variable):
+    """Return the first standard parallel, in radians, and the cone constant of
+    a Lambert conformal projection."""
+    standard_parallel = projection_variable.standard_parallel
+    if np.ndim(standard_parallel) == 0:
+        standard_parallels = [float(standard_parallel)]
+    else:
+        standard_parallels = np.asarray(standard_parallel, dtype=float).tolist()
+
+    if len(standard_parallels) >= 2:
+        phi_1 = math.radians(standard_parallels[0])
+        phi_2 = math.radians(standard_parallels[1])
+        n = math.log(math.cos(phi_1) / math.cos(phi_2)) / math.log(
+            math.tan(math.pi / 4 + phi_2 / 2) / math.tan(math.pi / 4 + phi_1 / 2)
+        )
+    else:
+        phi_1 = math.radians(standard_parallels[0])
+        n = math.sin(phi_1)
+
+    return phi_1, n
+
+
 def geodesic_to_lambert_conformal(lat, lon, projection_variable, x_units="m"):
     """Convert geodesic coordinates to Lambert conformal projected coordinates.
 
@@ -226,21 +248,7 @@ def geodesic_to_lambert_conformal(lat, lon, projection_variable, x_units="m"):
     lat_origin = math.radians(float(projection_variable.latitude_of_projection_origin))
     lon_origin = math.radians(float(projection_variable.longitude_of_central_meridian))
 
-    standard_parallel = projection_variable.standard_parallel
-    if np.ndim(standard_parallel) == 0:
-        standard_parallels = [float(standard_parallel)]
-    else:
-        standard_parallels = np.asarray(standard_parallel, dtype=float).tolist()
-
-    if len(standard_parallels) >= 2:
-        phi_1 = math.radians(standard_parallels[0])
-        phi_2 = math.radians(standard_parallels[1])
-        n = math.log(math.cos(phi_1) / math.cos(phi_2)) / math.log(
-            math.tan(math.pi / 4 + phi_2 / 2) / math.tan(math.pi / 4 + phi_1 / 2)
-        )
-    else:
-        phi_1 = math.radians(standard_parallels[0])
-        n = math.sin(phi_1)
+    phi_1, n = _lambert_conformal_cone(projection_variable)
 
     earth_radius = float(getattr(projection_variable, "earth_radius", 6371229.0))
     f_const = (math.cos(phi_1) * math.tan(math.pi / 4 + phi_1 / 2) ** n) / n
@@ -255,6 +263,43 @@ def geodesic_to_lambert_conformal(lat, lon, projection_variable, x_units="m"):
     if str(x_units).lower().startswith("km"):
         return x_meters / 1000.0, y_meters / 1000.0
     return x_meters, y_meters
+
+
+def rotate_lambert_conformal_winds(wind_u, wind_v, lon, projection_variable):
+    """Convert winds along the axes of a Lambert conformal grid to winds towards
+    true east and true north.
+
+    The y axis of the grid points to true north only on the central meridian.
+    NCEP models on these grids, such as RAP and HRRR, give the wind components
+    along the grid axes.
+
+    Parameters
+    ----------
+    wind_u : float or numpy.ndarray
+        Wind component along the x axis of the grid.
+    wind_v : float or numpy.ndarray
+        Wind component along the y axis of the grid.
+    lon : float
+        Longitude in degrees.
+    projection_variable : netCDF4.Variable
+        Projection variable containing Lambert conformal metadata.
+
+    Returns
+    -------
+    tuple
+        Wind components ``(u, v)`` towards true east and true north.
+
+    References
+    ----------
+    https://rapidrefresh.noaa.gov/faq/HRRR.faq.html
+    """
+    _, n = _lambert_conformal_cone(projection_variable)
+    lon_origin = float(projection_variable.longitude_of_central_meridian)
+    angle = n * math.radians((lon - lon_origin + 180) % 360 - 180)
+    return (
+        wind_u * math.cos(angle) + wind_v * math.sin(angle),
+        wind_v * math.cos(angle) - wind_u * math.sin(angle),
+    )
 
 
 ## These functions are meant to be used with netcdf4 datasets

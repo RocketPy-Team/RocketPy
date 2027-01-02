@@ -57,6 +57,7 @@ from rocketpy.environment.tools import (
     load_atmosphere,
     mask_and_clean_dataset,
     pressure_unit_to_factor,
+    rotate_lambert_conformal_winds,
     save_atmosphere,
 )
 from rocketpy.environment.weather_model_mapping import WeatherModelMapping
@@ -86,7 +87,7 @@ _FORECASTS_IN_MEMORY = {}
 _MAX_FORECASTS_IN_MEMORY = 100
 # Format version included in atmosphere cache keys; bump whenever processed
 # profiles or cached attributes change so stale entries on disk are bypassed.
-_ATMOSPHERE_CACHE_VERSION = 2
+_ATMOSPHERE_CACHE_VERSION = 3
 # What process_forecast_reanalysis always sets on the Environment. Kept apart:
 # the elevation, set only when the model has a surface height, and
 # wind_heading and wind_direction, which are built from their unwrapped
@@ -3048,6 +3049,11 @@ class Environment:
                 "Unable to read wind-v component. Check file and dictionary."
             ) from e
 
+        if dictionary.get("projection") == "LambertConformal_Projection":
+            wind_us, wind_vs = rotate_lambert_conformal_winds(
+                wind_us, wind_vs, self.longitude, projection_variable
+            )
+
         # Prepare for bilinear interpolation
         x, y = target_lat, lon
         x1, y1 = float(lat_array[lat_index - 1]), float(lon_array[lon_index - 1])
@@ -3808,6 +3814,11 @@ class Environment:
             raise ValueError(
                 "Unable to read wind-v component. Check file and dictionary."
             ) from e
+
+        if dictionary.get("projection") == "LambertConformal_Projection":
+            wind_us, wind_vs = rotate_lambert_conformal_winds(
+                wind_us, wind_vs, self.longitude, projection_variable
+            )
 
         if not has_ensemble_dimension:
             geopotentials = np.expand_dims(geopotentials, axis=0)
