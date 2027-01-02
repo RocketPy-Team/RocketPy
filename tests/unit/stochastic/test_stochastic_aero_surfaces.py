@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -381,3 +383,37 @@ def test_stochastic_rail_buttons_create_object(stochastic_rail_buttons):
     """
     obj = stochastic_rail_buttons.create_object()
     assert isinstance(obj, RailButtons)
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        np.array([[-5, -0.5], [0, 0], [5, 0.5]]),
+        Path("data/airfoils/e473-10e6-degrees.csv"),
+    ],
+    ids=["ndarray", "path"],
+)
+def test_stochastic_fins_accept_airfoil_source(source):
+    """The stochastic model accepts the same sources as the fin class."""
+    geometry = {
+        "n": 4,
+        "root_chord": 0.12,
+        "tip_chord": 0.04,
+        "span": 0.1,
+        "rocket_radius": 0.0635,
+    }
+    airfoil = (source, "degrees")
+    expected = TrapezoidalFins(**geometry, airfoil=airfoil)
+
+    stochastic = StochasticTrapezoidalFins(
+        TrapezoidalFins(**geometry), airfoil=[airfoil]
+    )
+    created = stochastic.create_object()
+
+    assert created.clalpha(0) == pytest.approx(expected.clalpha(0))
+
+
+def test_stochastic_fins_reject_wrong_shape_airfoil_array(calisto_trapezoidal_fins):
+    with pytest.raises(StochasticValueError):
+        StochasticTrapezoidalFins(
+            calisto_trapezoidal_fins, airfoil=[(np.zeros((3, 3)), "degrees")]
+        )
