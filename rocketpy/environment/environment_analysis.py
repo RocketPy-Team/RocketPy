@@ -2805,7 +2805,10 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         """
         Exports the mean profiles of the weather data to a file in order to it
         be used as inputs on Environment Class by using the custom_atmosphere
-        model.
+        model. The heights in the profiles are above sea level. Heights and
+        values are in the units of the analysis unit system, while
+        ``custom_atmosphere`` expects meters, pascals, kelvins and meters per
+        second.
 
         Parameters
         ----------
@@ -2824,12 +2827,12 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
 
         for hour, temp_profile in self.average_temperature_profile_by_hour.items():
             flipped_temperature_dict[hour] = np.column_stack(
-                (temp_profile[1], temp_profile[0])
+                (temp_profile[1] + self.converted_elevation, temp_profile[0])
             ).tolist()
 
         for hour, pressure_profile in self.average_pressure_profile_by_hour.items():
             flipped_pressure_dict[hour] = np.column_stack(
-                (pressure_profile[1], pressure_profile[0])
+                (pressure_profile[1] + self.converted_elevation, pressure_profile[0])
             ).tolist()
 
         for (
@@ -2837,7 +2840,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             wind_x_profile,
         ) in self.average_wind_velocity_x_profile_by_hour.items():
             flipped_wind_x_dict[hour] = np.column_stack(
-                (wind_x_profile[1], wind_x_profile[0])
+                (wind_x_profile[1] + self.converted_elevation, wind_x_profile[0])
             ).tolist()
 
         for (
@@ -2845,7 +2848,7 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             wind_y_profile,
         ) in self.average_wind_velocity_y_profile_by_hour.items():
             flipped_wind_y_dict[hour] = np.column_stack(
-                (wind_y_profile[1], wind_y_profile[0])
+                (wind_y_profile[1] + self.converted_elevation, wind_y_profile[0])
             ).tolist()
 
         self.export_dictionary = {
@@ -2874,8 +2877,10 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
             )
         logger.info(
             "Your Environment Analysis file was saved: %s.json. "
-            "You can use it to set a customAtmosphere atmospheric model.",
+            "You can use it to set a custom_atmosphere atmospheric model: heights "
+            "are above sea level, in the units of the %s unit system.",
             filename,
+            self.unit_system_string,
         )
 
     @classmethod
@@ -2953,7 +2958,9 @@ class EnvironmentAnalysis:  # pylint: disable=too-many-public-methods
         elevation_si = convert_units(
             self.converted_elevation, self.unit_system["length"], "m"
         )
-        altitude_si = convert_units(self.altitude_list, self.unit_system["length"], "m")
+        altitude_si = elevation_si + convert_units(
+            self.altitude_list, self.unit_system["length"], "m"
+        )
         # Recalculating pressure profile using numpy.percentile
         pressures = [
             day_dict[hour]["pressure"](self.altitude_list)
