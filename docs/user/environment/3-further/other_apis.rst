@@ -36,6 +36,8 @@ the following dimensions and variables:
 - Wind - V Component (as a function of Time, Pressure Levels, Latitude and Longitude)
 
 Some projected grids also require a ``projection`` key in the mapping.
+With ``"LambertConformal_Projection"``, the wind components are read as relative
+to the grid, as in NAM, RAP and HRRR files, and converted to true east and north.
 
 
 For example, let's imagine we want to use a forecast model available via an
