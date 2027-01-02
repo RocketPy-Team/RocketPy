@@ -485,19 +485,46 @@ def test_accelerometer_rotates_linear_acceleration_to_body_axes(attitude, expect
     "attitude, expected",
     [
         (UPRIGHT, [0, 0, 10]),
-        (TILTED_90_DEG_ABOUT_X, [0, 0, 0]),
-        (TILTED_90_DEG_ABOUT_Y, [0, 0, 0]),
+        (TILTED_90_DEG_ABOUT_X, [0, 10, 0]),
+        (TILTED_90_DEG_ABOUT_Y, [-10, 0, 0]),
     ],
 )
 def test_gyroscope_acceleration_sensitivity_follows_attitude(attitude, expected):
-    """A gyroscope sensitive only along z is not affected by a vertical
-    acceleration when its z axis is horizontal.
+    """A vertical acceleration shifts the gyroscope reading along whichever
+    body axis points up, leaving the horizontal axes unaffected.
     """
-    gyroscope = Gyroscope(sampling_rate=100, acceleration_sensitivity=[0, 0, 1])
+    gyroscope = Gyroscope(sampling_rate=100, acceleration_sensitivity=1)
     gyroscope.measure(
         time=0,
         u=[0] * 6 + attitude + [0] * 3,
         u_dot=[0, 0, 0, 0, 0, 10] + [0] * 7,
+        relative_position=Vector([0, 0, 1]),
+    )
+
+    assert gyroscope.measurement == approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize(
+    "attitude", [UPRIGHT, TILTED_90_DEG_ABOUT_X, TILTED_90_DEG_ABOUT_Y]
+)
+@pytest.mark.parametrize(
+    "omega, omega_dot, expected",
+    [
+        ([2, 0, 0], [0, 0, 0], [2, 0, -4]),  # centripetal, towards the axis
+        ([0, 0, 0], [3, 0, 0], [0, -3, 0]),  # tangential
+    ],
+)
+def test_gyroscope_rotational_terms_do_not_depend_on_attitude(
+    attitude, omega, omega_dot, expected
+):
+    """The acceleration that a gyroscope 1 m up the body z axis feels from the
+    rotation of the rocket shifts its reading equally at any attitude.
+    """
+    gyroscope = Gyroscope(sampling_rate=100, acceleration_sensitivity=1)
+    gyroscope.measure(
+        time=0,
+        u=[0] * 6 + attitude + omega,
+        u_dot=[0] * 10 + omega_dot,
         relative_position=Vector([0, 0, 1]),
     )
 
