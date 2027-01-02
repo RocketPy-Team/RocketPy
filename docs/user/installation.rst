@@ -196,6 +196,15 @@ Once installed, you can build a map from a :class:`rocketpy.Flight` object:
 
 See :ref:`flightusage` for full details and parameter descriptions.
 
+**Excel files** — import flight data from ``.xlsx``, ``.xls`` and ``.xlsb``
+files with ``rocketpy.simulation.FlightDataImporter``, using
+`pandas <https://pandas.pydata.org/>`_ with ``openpyxl``, ``xlrd`` and
+``pyxlsb``:
+
+.. code-block:: shell
+
+    pip install rocketpy[excel]
+
 **All extras** — install every optional dependency at once:
 
 .. code-block:: shell

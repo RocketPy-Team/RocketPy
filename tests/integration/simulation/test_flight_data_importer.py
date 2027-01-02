@@ -1,9 +1,15 @@
 """Tests the FlightDataImporter class from rocketpy.simulation module."""
 
+import shutil
+import sys
+
 import numpy as np
 import pytest
 
 from rocketpy.simulation import FlightDataImporter
+
+EXCEL_FILE = "tests/fixtures/flight/data/flight_data"
+EXCEL_COLUMNS = {"Time_(s)": "time", "Altitude_(m)": "z"}
 
 
 def test_flight_importer_bella_lui():
@@ -195,3 +201,129 @@ def test_flight_importer_second_read_keeps_first_file(tmp_path):
 
     assert fd.first_value(0.5) == pytest.approx(2, rel=1e-9)
     assert fd.second_value(30) == pytest.approx(2, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "name, content",
+    [
+        ("README.md", b"# Launch day\nNotes, with a comma\n"),
+        (".DS_Store", b"\x00\x00\x00\x01Bud1\x00\xff\xfe"),
+        ("plot.png", b"\x89PNG\r\n\x1a\n"),
+        ("._altimeter.csv", b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X\x00\xb0"),
+    ],
+)
+def test_flight_importer_folder_ignores_other_files(tmp_path, name, content):
+    """Only the data files of a folder are read, as documented."""
+    (tmp_path / "altimeter.csv").write_text("time,z\n0,0\n1,10\n", encoding="utf-8")
+    (tmp_path / "gnss.TXT").write_text("time,vz\n0,5\n1,15\n", encoding="utf-8")
+    (tmp_path / name).write_bytes(content)
+
+    fd = FlightDataImporter(paths=str(tmp_path))
+
+    assert fd.z(1) == pytest.approx(10)
+    assert fd.vz(1) == pytest.approx(15)
+
+
+def test_flight_importer_folder_without_data_files_warns(tmp_path, caplog):
+    """A folder with nothing to read is reported instead of silently ignored."""
+    (tmp_path / "README.md").write_text("Launch day", encoding="utf-8")
+
+    fd = FlightDataImporter(paths=str(tmp_path))
+
+    assert not fd.flight_attributes
+    assert "No flight data files" in caplog.text
+
+
+def test_flight_importer_accepts_uppercase_extension(tmp_path):
+    """The extension of a file is not case sensitive."""
+    path = tmp_path / "LOG.CSV"
+    path.write_text("time,z\n0,0\n1,10\n", encoding="utf-8")
+
+    assert FlightDataImporter(paths=str(path)).z(1) == pytest.approx(10)
+
+
+@pytest.mark.parametrize("as_list", [False, True])
+@pytest.mark.parametrize("folder", [False, True])
+def test_flight_importer_accepts_path_objects(tmp_path, folder, as_list):
+    """Files and folders can be given as pathlib.Path, alone or in a list."""
+    file = tmp_path / "log.csv"
+    file.write_text("time,z\n0,0\n1,10\n", encoding="utf-8")
+    path = tmp_path if folder else file
+
+    fd = FlightDataImporter(paths=[path] if as_list else path)
+
+    assert fd.z(1) == pytest.approx(10)
+
+
+@pytest.mark.parametrize("extension", [".xlsx", ".xls", ".xlsb"])
+def test_flight_importer_reads_excel(extension):
+    """The first sheet of an Excel file is read like a .csv file."""
+    path = EXCEL_FILE + extension
+
+    fd = FlightDataImporter(paths=path, columns_map=EXCEL_COLUMNS)
+
+    # The blank row of the sheet is skipped
+    np.testing.assert_array_equal(fd.time, [0, 1, 2])
+    assert fd.z(1) == pytest.approx(10.5)
+    assert fd.z(2) == pytest.approx(30)
+
+
+def test_flight_importer_excel_cells_that_are_not_numbers():
+    """Text and dates are read as nan, as in a .csv file."""
+    path = EXCEL_FILE + ".xlsx"
+
+    fd = FlightDataImporter(paths=path, columns_map=EXCEL_COLUMNS)
+
+    assert fd._original_columns[path] == ("Time_(s)", "Altitude_(m)", "Event", "Date")
+    assert np.isnan(fd._data[path][:, 2:]).all()
+
+
+def test_flight_importer_excel_converts_units():
+    """The units also apply to the columns of an Excel file."""
+    fd = FlightDataImporter(
+        paths=EXCEL_FILE + ".xlsx",
+        columns_map=EXCEL_COLUMNS,
+        units={"Time_(s)": "min", "Altitude_(m)": "ft"},
+    )
+
+    np.testing.assert_allclose(fd.time, [0, 60, 120])
+    assert fd.z(60) == pytest.approx(10.5 * 0.3048)
+
+
+def test_flight_importer_folder_with_excel_files(tmp_path):
+    """Excel files of a folder are read, except the "~$" files that Excel
+    creates while a workbook is open."""
+    shutil.copy(EXCEL_FILE + ".xlsx", tmp_path / "LOG.XLSX")
+    (tmp_path / "~$LOG.XLSX").write_bytes(b"\x05user")
+    (tmp_path / "gnss.csv").write_text("Time (s),vz\n0,5\n1,15\n", encoding="utf-8")
+
+    fd = FlightDataImporter(paths=tmp_path, columns_map={**EXCEL_COLUMNS, "vz": "vz"})
+
+    assert fd.z(1) == pytest.approx(10.5)
+    assert fd.vz(1) == pytest.approx(15)
+
+
+@pytest.mark.parametrize(
+    "extension, module",
+    [
+        (".xlsx", "pandas"),
+        (".xlsx", "openpyxl"),
+        (".xls", "xlrd"),
+        (".xlsb", "pyxlsb"),
+    ],
+)
+def test_flight_importer_excel_without_optional_dependency(
+    monkeypatch, tmp_path, caplog, extension, module
+):
+    """Without the "excel" extra, an Excel file given directly raises an error,
+    and one in a folder is ignored with a warning."""
+    monkeypatch.setitem(sys.modules, module, None)
+    shutil.copy(EXCEL_FILE + extension, tmp_path)
+    (tmp_path / "gnss.csv").write_text("time,vz\n0,5\n1,15\n", encoding="utf-8")
+
+    with pytest.raises(ImportError, match=r"pip install rocketpy\[excel\]"):
+        FlightDataImporter(paths=EXCEL_FILE + extension, columns_map=EXCEL_COLUMNS)
+
+    assert FlightDataImporter(paths=tmp_path).vz(1) == pytest.approx(15)
+    assert "flight_data" + extension in caplog.text
+    assert "pip install rocketpy[excel]" in caplog.text
