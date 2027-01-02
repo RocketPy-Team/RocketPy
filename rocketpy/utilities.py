@@ -869,6 +869,10 @@ def save_to_rpy(flight: "Flight", filename: str, include_outputs=False):
 def load_from_rpy(filename: str, resimulate=False):
     """Loads the saved data from a .rpy file into a Flight object.
 
+    If the file has custom subclasses of RocketPy classes, import the modules
+    that define them before loading it. Otherwise, they are loaded as
+    dictionaries, with a warning.
+
     Parameters
     ----------
     filename : str

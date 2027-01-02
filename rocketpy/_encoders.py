@@ -151,6 +151,13 @@ class RocketPyDecoder(json.JSONDecoder):
                         setattr(new_obj, "__rpy_hash", hash_)
                     return new_obj
             except (ImportError, AttributeError, TypeError) as exc:
+                # A constructor outside of RocketPy may not take the saved
+                # fields, but in RocketPy's own ones this is a real error
+                if (
+                    isinstance(exc, TypeError)
+                    and signature["module"].split(".")[0] == "rocketpy"
+                ):
+                    raise
                 warnings.warn(
                     "Could not reconstruct a RocketPy object from the stored "
                     f"signature {signature!r}: {exc}. Returning the raw data "

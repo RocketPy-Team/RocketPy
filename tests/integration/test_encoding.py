@@ -464,6 +464,15 @@ def test_nested_class_that_cannot_be_rebuilt_loads_as_data(record):
     assert isinstance(loaded, dict)
 
 
+def test_rocketpy_constructor_error_is_not_hidden(calisto_trapezoidal_fins):
+    """Bad data for RocketPy's own classes stops the load with its real error."""
+    data = json.loads(json.dumps(calisto_trapezoidal_fins, cls=RocketPyEncoder))
+    data["span"] = None
+
+    with pytest.raises(TypeError):
+        json.loads(json.dumps(data), cls=RocketPyDecoder)
+
+
 @pytest.mark.parametrize(
     "signature",
     [None, "NoseCone", {"module": "rocketpy"}, {"name": "NoseCone"}],
