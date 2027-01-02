@@ -7,8 +7,15 @@ import numpy as np
 from scipy.signal import savgol_filter
 
 from rocketpy import Environment, Flight, Function, Rocket, SolidMotor
+from tests.acceptance.flight_metrics import altitude_curve_error, time_to_apogee_error
 
 mpl.rc("figure", max_open_warning=0)  # Prevent matplotlib warnings
+
+# Limits of the accepted errors (issue #1260).  Each limit is the error measured
+# when the test was written plus a small margin, so that a change that makes the
+# flight worse fails.  Tighten the limit when a change makes the flight better.
+APOGEE_TIME_LIMIT = 0.08  # seconds; measured error 0.074 s
+ALTITUDE_CURVE_LIMIT = 0.011  # RMSE / measured apogee; measured error 0.0103
 
 
 def test_bella_lui_rocket_data_asserts_acceptance():
@@ -277,9 +284,25 @@ def test_bella_lui_rocket_data_asserts_acceptance():
         / max(acceleration_kalt_filt)
         < 0.05
     )
-    assert (
-        abs(apogee_time_measured - apogee_time_simulated) / apogee_time_simulated < 0.02
+    # Shared metric definitions (issue #1260).  The record starts with the
+    # rocket on the pad, so its liftoff time is the first sample; RocketPy
+    # measures time from the start of the rail motion, so liftoff is at t = 0.
+    apogee_time_metric = time_to_apogee_error(
+        simulated_liftoff_time=0.0,
+        simulated_apogee_time=apogee_time_simulated,
+        measured_liftoff_time=float(time_kalt[0]),
+        measured_apogee_time=float(apogee_time_measured),
     )
+    altitude_curve_metric = altitude_curve_error(
+        simulated_time=test_flight.solution_array[:, 0],
+        simulated_altitude=test_flight.solution_array[:, 3] - env.elevation,
+        measured_time=time_kalt,
+        measured_altitude=altitude_kalt,
+        simulated_liftoff_time=0.0,
+        measured_liftoff_time=float(time_kalt[0]),
+    )
+    apogee_time_metric.check(APOGEE_TIME_LIMIT)
+    altitude_curve_metric.check(ALTITUDE_CURVE_LIMIT)
     # Guarantee the impact velocity is within 30% of the real data.
     # Use the last 5 real points to avoid outliers
     assert (
