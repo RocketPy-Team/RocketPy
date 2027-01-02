@@ -67,6 +67,7 @@ Attention: The newest changes should be on top -->
 
 ### Fixed
 
+- BUG: keep and log the full position of stochastic surfaces [#1394](https://github.com/RocketPy-Team/RocketPy/pull/1394)
 - BUG: raise StochasticValueError for a ragged airfoil curve [#1405](https://github.com/RocketPy-Team/RocketPy/pull/1405)
 - BUG: keep explicit zeros and use radii from motor files in GenericMotor [#1393](https://github.com/RocketPy-Team/RocketPy/pull/1393)
 - BUG: reject changelog rewrites that change existing entries [#1403](https://github.com/RocketPy-Team/RocketPy/pull/1403)
