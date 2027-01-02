@@ -325,6 +325,15 @@ def test_hrrr_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=u
     assert example_spaceport_env.all_info() is None
 
 
+@pytest.mark.slow
+@patch("matplotlib.pyplot.show")
+def test_rrfs_atmosphere(mock_show, example_spaceport_env):  # pylint: disable=unused-argument
+    """Tests the Forecast model with the RRFS file."""
+    example_spaceport_env.set_date(datetime.now(timezone.utc) + timedelta(hours=12))
+    example_spaceport_env.set_atmospheric_model(type="Forecast", file="RRFS")
+    assert example_spaceport_env.all_info() is None
+
+
 def test_nam_atmosphere(example_spaceport_env):
     """The NAM shortcut raises a clear error, since UCAR stopped publishing NAM."""
     with pytest.raises(

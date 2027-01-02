@@ -28,6 +28,7 @@ from rocketpy.environment.fetchers import (
     fetch_open_meteo_ensemble,
     fetch_open_meteo_forecast,
     fetch_rap_file_return_dataset,
+    fetch_rrfs_file_return_dataset,
     fetch_wyoming_sounding,
 )
 from rocketpy.environment.fetchers.open_meteo_fetcher import (
@@ -47,6 +48,7 @@ from rocketpy.environment.tools import (
     find_longitude_index,
     find_time_index,
     geodesic_to_lambert_conformal,
+    geodesic_to_polar_stereographic,
     geodesic_to_utm,
     get_elevation_data_from_dataset,
     get_final_date_from_time_array,
@@ -58,6 +60,7 @@ from rocketpy.environment.tools import (
     mask_and_clean_dataset,
     pressure_unit_to_factor,
     rotate_lambert_conformal_winds,
+    rotate_polar_stereographic_winds,
     save_atmosphere,
 )
 from rocketpy.environment.weather_model_mapping import WeatherModelMapping
@@ -88,6 +91,17 @@ _MAX_FORECASTS_IN_MEMORY = 100
 # Format version included in atmosphere cache keys; bump whenever processed
 # profiles or cached attributes change so stale entries on disk are bypassed.
 _ATMOSPHERE_CACHE_VERSION = 3
+# Functions that convert coordinates to, and winds from, each projected grid
+_PROJECTED_GRIDS = {
+    "LambertConformal_Projection": (
+        geodesic_to_lambert_conformal,
+        rotate_lambert_conformal_winds,
+    ),
+    "PolarStereographic_Projection": (
+        geodesic_to_polar_stereographic,
+        rotate_polar_stereographic_winds,
+    ),
+}
 # What process_forecast_reanalysis always sets on the Environment. Kept apart:
 # the elevation, set only when the model has a surface height, and
 # wind_heading and wind_direction, which are built from their unwrapped
@@ -493,6 +507,7 @@ class Environment:
                 "NAM": fetch_nam_file_return_dataset,
                 "RAP": fetch_rap_file_return_dataset,
                 "HRRR": fetch_hrrr_file_return_dataset,
+                "RRFS": fetch_rrfs_file_return_dataset,
                 "HIRESW": fetch_hiresw_file_return_dataset,
             },
             "ensemble": {
@@ -1041,6 +1056,7 @@ class Environment:
             "NAM",
             "RAP",
             "HRRR",
+            "RRFS",
             "HIRESW",
             "GEFS",
             "MERRA2",
@@ -1545,7 +1561,7 @@ class Environment:
         # coordinate in hPa/millibars and must be scaled by 100.
         _hpa_dicts = {"ECMWF", "ECMWF_V0", "MERRA2"}
         _hpa_files = {"GEFS", "HIRESW"}
-        _pa_files = {"GFS", "NAM", "RAP", "HRRR", "AIGFS"}
+        _pa_files = {"GFS", "NAM", "RAP", "HRRR", "RRFS", "AIGFS"}
         if input_dict in _hpa_dicts or input_file in _hpa_dicts:
             return 100
         if input_dict in _hpa_files or input_file in _hpa_files:
@@ -1597,7 +1613,8 @@ class Environment:
               documentation for the models available to your account.
             - ``"forecast"``: local path, OPeNDAP URL, open
               ``netCDF4.Dataset``, or one of ``"AIGFS"``, ``"GFS"``,
-              ``"RAP"`` or ``"HRRR"`` for the latest available forecast.
+              ``"RAP"``, ``"HRRR"`` or ``"RRFS"`` for the latest available
+              forecast.
             - ``"reanalysis"``: local path, OPeNDAP URL, or open
               ``netCDF4.Dataset``.
             - ``"ensemble"``: local path, OPeNDAP URL, open
@@ -1677,7 +1694,7 @@ class Environment:
             positive number if using a custom pressure unit. If None (the default),
             the conversion factor will be automatically detected based on the
             model name (e.g. ERA5/ECMWF/MERRA2 reanalysis files commonly use hPa,
-            while online GFS/NAM/RAP/HRRR forecast models use Pa) or, if
+            while online GFS/NAM/RAP/HRRR/RRFS forecast models use Pa) or, if
             unavailable, by reading the pressure unit attribute from the file.
         username : string, optional
             Meteomatics account username. Only used when ``type`` is
@@ -1692,8 +1709,8 @@ class Environment:
             the system (``~/.cache/rocketpy`` on Linux), and use it again in
             later Python sessions instead of downloading it again. Only used
             for the latest forecast shortcuts (``type="Forecast"`` with
-            ``file="GFS"``, ``"RAP"``, ``"HRRR"`` or ``"AIGFS"``) and
-            for a reanalysis given by a web address. A saved forecast is used
+            ``file="GFS"``, ``"RAP"``, ``"HRRR"``, ``"RRFS"`` or ``"AIGFS"``)
+            and for a reanalysis given by a web address. A saved forecast is used
             only while the server says its model run is still the latest one,
             or, with a warning, when the server cannot be reached. A saved
             reanalysis is always used, since its data never changes. A
@@ -1798,15 +1815,17 @@ class Environment:
                         raise ValueError(
                             "The HIRESW latest-model shortcut is currently "
                             "unavailable because NOMADS OPeNDAP is deactivated. "
-                            "Please use another forecast source or provide a "
+                            "Please use 'RRFS', which replaced HIRESW, or "
+                            "another forecast source, or provide a "
                             "compatible dataset path/URL explicitly."
                         )
                     if type == "forecast" and file_upper == "NAM":
                         raise ValueError(
                             "The NAM latest-model shortcut is no longer "
                             "available because UCAR THREDDS stopped publishing "
-                            "NAM on 2026-11-03. Please use 'HRRR', 'RAP' or "
-                            "'GFS', or provide a NAM dataset path/URL explicitly."
+                            "NAM on 2026-11-03. Please use 'RRFS', which "
+                            "replaced NAM, 'HRRR', 'RAP' or 'GFS', or provide a "
+                            "NAM dataset path/URL explicitly."
                         )
                     if type == "ensemble" and file_upper == "GEFS":
                         raise ValueError(
@@ -1854,14 +1873,14 @@ class Environment:
                             "level variable or model name, but the result is still out of range. "
                             "Override by passing pressure_conversion_factor explicitly "
                             "('hPa' for ERA5/ECMWF/MERRA2 files, 'Pa' for online "
-                            "forecast models such as GFS, NAM, RAP, HRRR)."
+                            "forecast models such as GFS, NAM, RAP, HRRR, RRFS)."
                         )
                     else:
                         hint = (
                             f"pressure_conversion_factor='{pressure_conversion_factor}' "
                             f"may be wrong. ERA5/ECMWF/MERRA2 reanalysis files store pressure "
-                            f"in hPa — use 'hPa'. Online forecast models "
-                            f"(GFS, NAM, RAP, HRRR) store pressure in Pa — use 'Pa'."
+                            f"in hPa — use 'hPa'. Online forecast models (GFS, NAM, "
+                            f"RAP, HRRR, RRFS) store pressure in Pa — use 'Pa'."
                         )
                     warnings.warn(
                         f"Ground-level pressure is {ground_pressure:.0f} Pa, which is "
@@ -2974,9 +2993,10 @@ class Environment:
         # Some THREDDS datasets use projected x/y coordinates.
         if dictionary.get("projection") is not None:
             projection_variable = data.variables[dictionary["projection"]]
-            if dictionary.get("projection") == "LambertConformal_Projection":
+            if dictionary["projection"] in _PROJECTED_GRIDS:
+                project_coordinates, _ = _PROJECTED_GRIDS[dictionary["projection"]]
                 x_units = getattr(lon_array, "units", "m")
-                target_lon, target_lat = geodesic_to_lambert_conformal(
+                target_lon, target_lat = project_coordinates(
                     self.latitude,
                     self.longitude,
                     projection_variable,
@@ -3049,8 +3069,9 @@ class Environment:
                 "Unable to read wind-v component. Check file and dictionary."
             ) from e
 
-        if dictionary.get("projection") == "LambertConformal_Projection":
-            wind_us, wind_vs = rotate_lambert_conformal_winds(
+        if dictionary.get("projection") in _PROJECTED_GRIDS:
+            _, rotate_winds = _PROJECTED_GRIDS[dictionary["projection"]]
+            wind_us, wind_vs = rotate_winds(
                 wind_us, wind_vs, self.longitude, projection_variable
             )
 
@@ -3727,9 +3748,10 @@ class Environment:
         # coordinate system before locating the nearest grid cell.
         if dictionary.get("projection") is not None:
             projection_variable = data.variables[dictionary["projection"]]
-            if dictionary.get("projection") == "LambertConformal_Projection":
+            if dictionary["projection"] in _PROJECTED_GRIDS:
+                project_coordinates, _ = _PROJECTED_GRIDS[dictionary["projection"]]
                 x_units = getattr(lon_array, "units", "m")
-                target_lon, target_lat = geodesic_to_lambert_conformal(
+                target_lon, target_lat = project_coordinates(
                     self.latitude,
                     self.longitude,
                     projection_variable,
@@ -3815,8 +3837,9 @@ class Environment:
                 "Unable to read wind-v component. Check file and dictionary."
             ) from e
 
-        if dictionary.get("projection") == "LambertConformal_Projection":
-            wind_us, wind_vs = rotate_lambert_conformal_winds(
+        if dictionary.get("projection") in _PROJECTED_GRIDS:
+            _, rotate_winds = _PROJECTED_GRIDS[dictionary["projection"]]
+            wind_us, wind_vs = rotate_winds(
                 wind_us, wind_vs, self.longitude, projection_variable
             )
 

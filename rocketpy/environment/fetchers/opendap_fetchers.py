@@ -145,6 +145,44 @@ def fetch_hrrr_file_return_dataset(max_attempts=10, base_delay=2):
     )
 
 
+def fetch_rrfs_file_return_dataset(max_attempts=10, base_delay=2):
+    """Fetches the latest RRFS (Rapid Refresh Forecast System) dataset from the
+    UCAR THREDDS data server using the OPeNDAP protocol.
+
+    The dataset with a 13 km grid is used, since the one with a 3 km grid has no
+    variables on pressure levels.
+
+    Parameters
+    ----------
+    max_attempts : int, optional
+        The maximum number of attempts to fetch the dataset. Default is 10.
+    base_delay : int, optional
+        The base delay in seconds between attempts. Default is 2.
+
+    Returns
+    -------
+    netCDF4.Dataset
+        The RRFS dataset.
+
+    Raises
+    ------
+    RuntimeError
+        If unable to load the latest weather data for RRFS.
+    """
+    file_url = "https://thredds.ucar.edu/thredds/dodsC/grib/NCEP/RRFS/NA_13km/Best"
+    attempt_count = 0
+    while attempt_count < max_attempts:
+        try:
+            return netCDF4.Dataset(file_url)
+        except OSError:
+            attempt_count += 1
+            time.sleep(min(base_delay**attempt_count, MAX_RETRY_DELAY_SECONDS))
+
+    raise RuntimeError(
+        "Unable to load latest weather data for RRFS through " + file_url
+    )
+
+
 def fetch_aigfs_file_return_dataset(max_attempts=10, base_delay=2):
     """Fetches the latest AIGFS (Artificial Intelligence GFS) dataset from
     the NOAA's GrADS data server using the OpenDAP protocol.

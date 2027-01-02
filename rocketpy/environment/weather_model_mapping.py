@@ -174,6 +174,19 @@ class WeatherModelMapping:
         "u_wind": "u-component_of_wind_isobaric",
         "v_wind": "v-component_of_wind_isobaric",
     }
+    RRFS = {
+        "time": "time",
+        "latitude": "y",
+        "longitude": "x",
+        "projection": "PolarStereographic_Projection",
+        "level": "isobaric",
+        "temperature": "Temperature_isobaric",
+        "surface_geopotential_height": None,
+        "geopotential_height": "Geopotential_height_isobaric",
+        "geopotential": None,
+        "u_wind": "u-component_of_wind_isobaric",
+        "v_wind": "v-component_of_wind_isobaric",
+    }
     CMC = {
         "time": "time",
         "latitude": "lat",
@@ -254,6 +267,7 @@ class WeatherModelMapping:
             "RAP": self.RAP,
             "RAP_LEGACY": self.RAP_LEGACY,
             "HRRR": self.HRRR,
+            "RRFS": self.RRFS,
             "CMC": self.CMC,
             "GEFS": self.GEFS,
             "GEFS_LEGACY": self.GEFS_LEGACY,

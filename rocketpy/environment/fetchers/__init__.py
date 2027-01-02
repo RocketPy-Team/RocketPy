@@ -40,6 +40,7 @@ from rocketpy.environment.fetchers.opendap_fetchers import (
     fetch_hrrr_file_return_dataset,
     fetch_nam_file_return_dataset,
     fetch_rap_file_return_dataset,
+    fetch_rrfs_file_return_dataset,
 )
 from rocketpy.environment.fetchers.windy_fetcher import (
     fetch_atmospheric_data_from_windy,
@@ -75,6 +76,7 @@ __all__ = [
     "fetch_open_meteo_ensemble",
     "fetch_open_meteo_forecast",
     "fetch_rap_file_return_dataset",
+    "fetch_rrfs_file_return_dataset",
     "fetch_wyoming_sounding",
     "logger",
     "netCDF4",
