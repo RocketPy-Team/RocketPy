@@ -967,7 +967,10 @@ class _FlightPlots:
 
     def _animation_phase(self, time_value):
         """Return a concise phase label for the telemetry overlay."""
-        if time_value <= self.flight.rocket.motor.burn_out_time:
+        motor = self.flight.rocket.motor
+        if time_value < motor.burn_start_time:
+            return "COAST"
+        if time_value <= motor.burn_out_time:
             return "POWERED ASCENT"
         if time_value <= self.flight.apogee_time:
             return "COAST"

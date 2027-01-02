@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy import optimize
 
-from rocketpy import Components, Environment, Flight, Function, Rocket
+from rocketpy import Components, Environment, Flight, Function, GenericMotor, Rocket
 from rocketpy.simulation import FlightDataExporter
 
 plt.rcParams.update({"figure.max_open_warning": 0})
@@ -1035,6 +1035,86 @@ def test_max_acceleration_power_off_time_with_controllers(
     assert test.max_acceleration_power_off > 0, (
         "max_acceleration_power_off should be greater than zero"
     )
+
+
+def _delayed_ignition_flight(max_time=40.0):
+    """Build an in-air flight whose motor ignites after a pre-ignition coast."""
+    env = Environment(latitude=0, longitude=0, elevation=0)
+    env.set_atmospheric_model(type="standard_atmosphere")
+    motor = GenericMotor(
+        thrust_source=[(2.0, 200.0), (5.0, 200.0)],
+        burn_time=(2.0, 5.0),
+        dry_mass=1.0,
+        dry_inertia=(0.1, 0.1, 0.01),
+        nozzle_radius=0.03,
+        chamber_radius=0.05,
+        chamber_height=0.3,
+        chamber_position=0.0,
+        propellant_initial_mass=0.5,
+        nozzle_position=-0.15,
+        center_of_dry_mass_position=0.0,
+    )
+    rocket = Rocket(
+        radius=0.0635,
+        mass=10.0,
+        inertia=(1.0, 1.0, 0.05),
+        power_off_drag=0.8,
+        power_on_drag=0.8,
+        center_of_mass_without_motor=0.0,
+    )
+    rocket.add_motor(motor, position=-0.5)
+    rocket.add_nose(length=0.4, kind="ogive", position=0.8)
+    rocket.add_trapezoidal_fins(
+        n=4, root_chord=0.12, tip_chord=0.04, span=0.1, position=-0.5
+    )
+    return Flight(
+        rocket=rocket,
+        environment=env,
+        rail_length=5.0,
+        initial_solution=[
+            0.0,
+            0.0,
+            0.0,
+            500.0,
+            0.0,
+            0.0,
+            250.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ],
+        max_time=max_time,
+        terminate_on_apogee=False,
+    )
+
+
+def test_max_acceleration_power_on_and_off_with_delayed_ignition():
+    """Verify pre-ignition coast deceleration is counted as power-off, not power-on."""
+    flight = _delayed_ignition_flight(max_time=40.0)
+    burn_start = flight.rocket.motor.burn_start_time
+    burn_out = flight.rocket.motor.burn_out_time
+
+    power_on_time = flight.max_acceleration_power_on_time
+    power_off_time = flight.max_acceleration_power_off_time
+
+    assert burn_start < power_on_time < burn_out
+    assert power_off_time < burn_start
+    assert flight.max_acceleration_power_off > flight.max_acceleration_power_on
+    assert flight.plots._animation_phase(0.5) == "COAST"
+    assert flight.plots._animation_phase(3.5) == "POWERED ASCENT"
+
+
+def test_max_acceleration_power_on_time_when_flight_ends_before_ignition():
+    """Verify a flight terminating before burn_start_time returns 0 for power-on time."""
+    flight = _delayed_ignition_flight(max_time=1.0)
+
+    assert flight.max_acceleration_power_on_time == 0
+    assert 0.0 <= flight.max_acceleration_power_off_time <= 1.0
+    assert flight.max_acceleration_power_off > 0
 
 
 # ---------------------------------------------------------------------------
