@@ -221,6 +221,12 @@ Let's create some synthetic external data to demonstrate the comparison process:
     simulation. The ``FlightComparator`` automatically handles interpolation
     and alignment for comparison.
 
+.. tip::
+    The impact velocity is read at the last sample of each source, or near the
+    ground when a log keeps recording after landing. If a log ends in corrupt
+    samples, pass the time of impact: ``comparator.add_data("Avionics", data,
+    impact_time=320.5)``.
+
 
 Analyzing Comparison Results
 -----------------------------
