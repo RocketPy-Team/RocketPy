@@ -1,4 +1,5 @@
 import logging
+import re
 import warnings
 from functools import cached_property
 
@@ -353,7 +354,9 @@ class TankGeometry:
     def to_dict(self, **kwargs):
         data = {
             "geometry": {
-                str(domain): function.set_discrete(*domain, 50, mutate_self=False)
+                str(tuple(map(float, domain))): function.set_discrete(
+                    *domain, 50, mutate_self=False
+                )
                 if kwargs.get("discretize", False)
                 else function
                 for domain, function in self._geometry.items()
@@ -376,6 +379,8 @@ class TankGeometry:
         geometry_dict = {}
         # Reconstruct tuple keys
         for domain, radius_function in data["geometry"].items():
+            # Files saved with NumPy 2 may have keys like "(np.float64(0.0), 1)"
+            domain = re.sub(r"np\.\w+\('?([^()']*)'?\)", r"\1", domain)
             domain = tuple(map(float, domain.strip("()").split(", ")))
             geometry_dict[domain] = radius_function
         return cls(geometry_dict)
