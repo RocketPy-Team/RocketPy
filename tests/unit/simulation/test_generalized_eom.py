@@ -237,6 +237,33 @@ def test_nozzle_offset_enters_as_the_center_of_mass_to_nozzle_vector():
     np.testing.assert_allclose(linear, [0.0, 0.0, expected_z], rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.parametrize("equations", ["u_dot_generalized", "u_dot_generalized_3dof"])
+@pytest.mark.parametrize(
+    "velocity", [[0.0, 0.0, 100.0], [0.0, 100.0, 0.0], [30.0, -20.0, 100.0]]
+)
+def test_coriolis_acceleration_in_free_flight(equations, velocity):
+    """With no force, only -2 * (w_earth x v) is left, in the inertial frame."""
+    w_earth = [0.0, 6.0e-5, 4.0e-5]
+    flight = Flight.__new__(Flight)
+    flight.rocket = _Rocket(
+        mass=MASS,
+        com_to_cdm=COM_TO_CDM,
+        inertia=INERTIA,
+        cp=[0.0, 0.0, 0.0],
+        forces_and_moments=(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    )
+    flight.env = _Environment()
+    flight.env.earth_rotation_vector = w_earth
+    # A tilted attitude tells the inertial frame from the body frame.
+    attitude = [0.8, 0.6, 0.0, 0.0]
+    state = [0.0, 0.0, 1000.0, *velocity, *attitude, 0.0, 0.0, 0.0]
+
+    u_dot = getattr(flight, equations)(0.0, state)
+
+    expected = -2 * np.cross(w_earth, velocity)
+    np.testing.assert_allclose(u_dot[3:6], expected, rtol=1e-12, atol=1e-15)
+
+
 class _NozzleStub:
     def __init__(self, nozzle_radius, nozzle_to_cdm):
         self.nozzle_to_cdm = nozzle_to_cdm

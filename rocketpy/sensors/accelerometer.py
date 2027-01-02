@@ -169,8 +169,9 @@ class Accelerometer(InertialSensor):
         consider_gravity : bool, optional
             If True, the sensor reports proper acceleration, as a real
             accelerometer does: the inertial acceleration less the local
-            gravitational field, so one at rest reads g along its up axis
-            rather than zero. If False it reports the coordinate acceleration,
+            gravitational field and the Coriolis acceleration, so one at rest
+            reads g along its up axis rather than zero, and one in free fall
+            reads zero. If False it reports the coordinate acceleration,
             which is zero at rest. Default is False.
         name : str, optional
             The name of the sensor. Default is "Accelerometer".
@@ -229,9 +230,11 @@ class Accelerometer(InertialSensor):
                 Gravity magnitude in m/s² at the rocket altitude. Used only
                 when ``consider_gravity`` is True. ``Flight`` passes it.
             - environment : Environment, optional
-                Used only when ``consider_gravity`` is True and ``gravity`` is
-                not given: ``environment.gravity`` is evaluated at ``u[2]``,
-                the altitude in meters above sea level.
+                Used only when ``consider_gravity`` is True. Its
+                ``earth_rotation_vector`` gives the Coriolis acceleration, which
+                the sensor does not feel. If ``gravity`` is not given,
+                ``environment.gravity`` is evaluated at ``u[2]``, the altitude in
+                meters above sea level. ``Flight`` passes it.
         """
         u = kwargs["u"]
         u_dot = kwargs["u_dot"]
@@ -245,6 +248,12 @@ class Accelerometer(InertialSensor):
                 gravity = kwargs["environment"].gravity.get_value_opt(u[2])
             # Proper acceleration: subtracting the downward gravity adds +g
             inertial_acceleration += Vector([0, 0, gravity])
+            environment = kwargs.get("environment")
+            if environment is not None:
+                # The Coriolis acceleration comes from the rotating frame, not from
+                # a force, so the sensor does not feel it
+                w_earth = Vector(environment.earth_rotation_vector)
+                inertial_acceleration += 2 * (w_earth ^ Vector(u[3:6]))
 
         # Vector from rocket cdm to sensor in rocket frame
         r = relative_position

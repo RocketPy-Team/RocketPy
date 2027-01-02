@@ -3,6 +3,7 @@ import pytest
 
 from rocketpy.motors.point_mass_motor import PointMassMotor
 from rocketpy.rocket.point_mass_rocket import PointMassRocket
+from rocketpy.sensors.accelerometer import Accelerometer
 from rocketpy.simulation.flight import Flight
 
 
@@ -258,6 +259,8 @@ def test_point_mass_rocket_3dof_uses_7d_drag_inputs(
     az_expected = (
         r3_expected - rocket.total_mass.get_value_opt(t) * gravity
     ) / rocket.total_mass.get_value_opt(t)
+    # Vertical part of the Coriolis acceleration
+    az_expected += 2 * vx * flight.env.earth_rotation_vector[1]
 
     assert u_dot[5] == pytest.approx(az_expected)
 
@@ -363,6 +366,46 @@ def test_weathercock_anti_aligned_uses_perp_axis_and_evolves(flight_weathercock_
     assert e_dot_magnitude > 1e-6, (
         "Quaternion derivatives should be non-zero for anti-aligned"
     )
+
+
+def test_3dof_accelerometer_reads_zero_when_coasting_in_vacuum(example_spaceport_env):
+    """Tests that an accelerometer does not feel the Coriolis acceleration.
+
+    Parameters
+    ----------
+    example_spaceport_env : rocketpy.Environment
+        An environment away from the equator.
+    """
+    motor = PointMassMotor(
+        thrust_source=100,
+        dry_mass=1.0,
+        propellant_initial_mass=0.5,
+        burn_time=2.2,
+    )
+    rocket = PointMassRocket(
+        radius=0.05,
+        mass=2.0,
+        center_of_mass_without_motor=0.1,
+        power_off_drag=0,
+        power_on_drag=0,
+    )
+    rocket.add_motor(motor, position=0)
+    accelerometer = Accelerometer(sampling_rate=10, consider_gravity=True)
+    rocket.add_sensor(accelerometer, 0)
+
+    flight = Flight(
+        rocket=rocket,
+        environment=example_spaceport_env,
+        rail_length=1,
+        simulation_mode="3 DOF",
+        terminate_on_apogee=True,
+    )
+
+    time, *reading = np.array(accelerometer.measured_data).T
+    coasting = time > motor.burn_out_time
+    assert flight.apogee_time > motor.burn_out_time + 1
+    assert coasting.sum() > 5
+    assert np.allclose(np.array(reading)[:, coasting], 0, atol=1e-9)
 
 
 def test_3dof_net_thrust_available(flight_3dof):
