@@ -293,6 +293,7 @@ def test_each_air_brake_keeps_its_own_controller(
     """Each brake flies the controller it was added with, not the last one added."""
     first_controller = calisto_air_brakes_clamp_on._controllers[0]
     second_controller = copy.copy(first_controller)
+    second_controller.name = "Second Controller"
     second_controller.sampling_rate = 100
     second_controller.initial_observed_variables = [1]
 
@@ -316,6 +317,10 @@ def test_each_air_brake_keeps_its_own_controller(
     rocket = stochastic_calisto.create_object()
 
     assert len(rocket.air_brakes) == 2
+    assert [c.name for c in rocket._controllers] == [
+        first_controller.name,
+        second_controller.name,
+    ]
     assert [c.sampling_rate for c in rocket._controllers] == [10, 100]
     assert [c.initial_observed_variables for c in rocket._controllers] == [
         None,
