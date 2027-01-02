@@ -2,6 +2,7 @@
 individual method of the Function class. The tests are made on both the
 expected behaviour and the return instances."""
 
+import warnings
 import weakref
 
 import matplotlib as plt
@@ -131,6 +132,40 @@ def test_differentiate_complex_step_1d_array_source(interpolation):
 
     # Assert
     assert derivative == pytest.approx(expected_derivative)
+
+
+def test_differentiate_complex_step_float32_no_nan_or_warning():
+    """float32 scalar results do not underflow dx to 0 and produce NaN on NumPy 2."""
+    # Scalar fast paths (validate=False) normalize NumPy scalars to Python float
+    for func in (Function(0.0) + np.float32(0), np.float32(0) + Function(0.0)):
+        assert isinstance(func.source, float)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            assert func.differentiate_complex_step(1.0) == 0.0
+
+    # Non-scalar Functions returning float32 (e.g. GenericMotor coast inertia)
+    func_callable = Function(lambda _x: np.float32(5.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert func_callable.differentiate_complex_step(1.0) == 0.0
+
+    # Non-constant cases catch silent perturbation underflow to 0.0
+    cases = [
+        (Function(lambda t: t**2) + np.float32(1), 3.0, 6.0),
+        (Function(lambda t: t**2) * np.float32(2), 3.0, 12.0),
+        (Function(lambda t: np.float32(5) * t), 3.0, 5.0),
+        (Function(lambda t: t**2), np.float32(3), 6.0),
+    ]
+    for func, point, expected in cases:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            assert func.differentiate_complex_step(point) == pytest.approx(
+                expected, rel=1e-6
+            )
+
+    scaled = Function(lambda t: t**2) * np.float32(2)
+    assert scaled.differentiate(3.0) == pytest.approx(12.0, rel=1e-3)
+    assert scaled.differentiate(3.0, order=2) == pytest.approx(4.0, rel=1e-3)
 
 
 def test_get_value():
@@ -495,6 +530,37 @@ def test_vectorized_constant_extrapolation_integrals():
 
     assert np.allclose(func._evaluator.integral(np.array([-2.0, -1.0])), [0.0, 0.0])
     assert np.allclose(func._evaluator.integral(np.array([1.0, 2.0])), [0.5, 1.5])
+
+
+def test_integral_function_at_dataset_points():
+    """With datapoints=None the integral is evaluated at the dataset points
+    that are inside the limits, and at the limits."""
+    func = Function([(0, 0), (1, 2), (4, 2)], interpolation="linear")
+
+    full = func.integral_function(datapoints=None)
+    partial = func.integral_function(lower=0.5, upper=3, datapoints=None)
+
+    assert np.allclose(full.source, [(0, 0), (1, 1), (4, 7)])
+    assert np.allclose(partial.source, [(0.5, 0), (1, 0.75), (3, 4.75)])
+
+
+def test_integral_function_at_dataset_points_is_linear_between_them():
+    """The integral must not oscillate between unevenly spaced points."""
+    func = Function([(0, 0), (1, 0), (1.01, 5), (3, 5)], interpolation="linear")
+
+    integral = func.integral_function(datapoints=None)
+
+    assert np.isclose(integral(0.5), 0)
+    assert np.isclose(integral(2), 0.025 + 0.99 * 5)
+
+
+def test_integral_function_at_dataset_points_with_a_step():
+    """A repeated point is a step, and the integral has one value there."""
+    func = Function([(0, 0), (1, 0), (1, 3), (3, 3)], interpolation="linear")
+
+    integral = func.integral_function(datapoints=None)
+
+    assert np.allclose(integral.source, [(0, 0), (1, 0), (3, 6)])
 
 
 def test_identity_function():
@@ -2484,3 +2550,46 @@ def test_linear_table_is_finite_at_a_repeated_edge_input(points, start, value_at
     # No division by the zero width of the jump either
     with np.errstate(divide="raise", invalid="raise"):
         assert func.integral(0, 1) == pytest.approx(3 if start == 0 else 2)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        np.nan,
+        np.inf,
+        -np.inf,
+        [[0, 0], [0.1, 2000], [3, 2000], [3.5, np.nan], [3.9, 0]],
+        [[0, 0], [0.1, np.nan], [1, 2000]],
+        [[0, 0], [np.inf, 1]],
+    ],
+)
+def test_function_rejects_non_finite_source_values(source):
+    """Scalar and array Function sources must contain only finite values."""
+    with pytest.raises(ValueError, match="finite"):
+        Function(source)
+
+
+def test_function_array_error_reports_bad_row_index():
+    """Array validation reports the first row index containing a non-finite value."""
+    with pytest.raises(ValueError, match="row index 2"):
+        Function([[0, 0], [1, 10], [2, np.nan], [3, 30]])
+
+
+def test_function_regular_grid_rejects_non_finite_values():
+    """Regular-grid sources reject non-finite axes and grid data."""
+    with pytest.raises(ValueError, match="finite"):
+        Function(
+            (
+                [np.array([0.0, 1.0]), np.array([0.0, 1.0])],
+                np.array([[1.0, np.nan], [2.0, 3.0]]),
+            ),
+            interpolation="regular_grid",
+        )
+    with pytest.raises(ValueError, match="finite"):
+        Function(
+            (
+                [np.array([0.0, np.inf]), np.array([0.0, 1.0])],
+                np.array([[1.0, 2.0], [3.0, 4.0]]),
+            ),
+            interpolation="regular_grid",
+        )

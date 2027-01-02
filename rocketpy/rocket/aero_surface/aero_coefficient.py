@@ -480,6 +480,13 @@ class AeroCoefficient:
         scattered."""
         if not isinstance(source, (str, list, tuple, np.ndarray)):
             return source
+        if not isinstance(source, str):
+            try:
+                finite = np.isfinite(np.asarray(source, dtype=float)).all()
+            except (TypeError, ValueError):
+                finite = True  # not a table of numbers, reported below
+            if not finite:
+                raise ValueError(f"{self.name} must contain only finite values.")
         try:
             return Function(
                 source if isinstance(source, str) else np.asarray(source).tolist(),

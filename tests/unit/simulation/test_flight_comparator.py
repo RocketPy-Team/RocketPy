@@ -6,6 +6,8 @@ simulations, and RASAero simulations.
 """
 
 import os
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -493,7 +495,7 @@ def test_add_data_with_flight_object(flight_calisto):
     # Standard variables should be registered when present
     assert "z" in source
     assert "vz" in source
-    assert "altitude" in source  # alias to z
+    assert "altitude" in source
     assert isinstance(source["z"], Function)
 
 
@@ -529,14 +531,14 @@ def test_compare_with_invalid_time_range(flight_calisto, time_range, exc_type):
         comparator.compare("z", time_range=time_range)
 
 
-def test_add_data_with_flight_data_importer(flight_calisto, tmp_path):
+def test_add_data_with_flight_data_importer(flight_calisto_robust, tmp_path):
     """Test adding external data by passing a FlightDataImporter instance."""
-    comparator = FlightComparator(flight_calisto)
+    comparator = FlightComparator(flight_calisto_robust)
 
     # Minimal CSV with time and z
     csv_path = tmp_path / "importer_log.csv"
-    time_data = np.linspace(0, flight_calisto.t_final, 20)
-    z_data = flight_calisto.z(time_data) + 3.0
+    time_data = np.linspace(0, flight_calisto_robust.t_final, 20)
+    z_data = flight_calisto_robust.z(time_data) + 3.0
 
     lines = ["time,z\n"]
     for t, z in zip(time_data, z_data):
@@ -554,8 +556,118 @@ def test_add_data_with_flight_data_importer(flight_calisto, tmp_path):
     assert "Imported" in comparator.data_sources
     source = comparator.data_sources["Imported"]
 
-    # z should be registered, altitude alias should exist
+    # z should be registered, and altitude derived from it
     assert "z" in source
     assert isinstance(source["z"], Function)
-    assert "altitude" in source
-    assert source["altitude"] is source["z"]
+    # altitude is above ground level, while z is above sea level
+    elevation = flight_calisto_robust.env.elevation
+    assert source["altitude"](time_data) == pytest.approx(z_data - elevation)
+
+
+def _source_from_flight(flight, _):
+    return flight
+
+
+def _source_from_importer(variables):
+    def build(flight, tmp_path):
+        csv_path = tmp_path / "log.csv"
+        columns = [flight.time] + [getattr(flight, v)(flight.time) for v in variables]
+        header = ",".join(("time", *variables))
+        np.savetxt(
+            csv_path, np.transpose(columns), delimiter=",", header=header, comments=""
+        )
+        return FlightDataImporter(
+            paths=str(csv_path), columns_map={v: v for v in ("time", *variables)}
+        )
+
+    return build
+
+
+def _source_from_dict(variables):
+    def build(flight, _):
+        return {v: (flight.time, getattr(flight, v)(flight.time)) for v in variables}
+
+    return build
+
+
+@pytest.mark.parametrize(
+    "build_source, compared",
+    [
+        (_source_from_flight, ("altitude", "z")),
+        (_source_from_importer(["z"]), ("altitude", "z")),
+        (_source_from_importer(["altitude"]), ("altitude",)),
+        (_source_from_importer(["altitude", "z"]), ("altitude", "z")),
+        (_source_from_dict(["altitude"]), ("altitude",)),
+        (_source_from_dict(["z"]), ("altitude", "z")),
+        (_source_from_dict(["altitude", "z"]), ("altitude", "z")),
+    ],
+    ids=[
+        "flight",
+        "importer_z",
+        "importer_altitude",
+        "importer_both",
+        "dict_altitude",
+        "dict_z",
+        "dict_both",
+    ],
+)
+def test_same_flight_above_sea_level_has_no_altitude_error(
+    flight_calisto_robust, tmp_path, build_source, compared
+):
+    """Test that a flight matches its own data when launched above sea level."""
+    flight = flight_calisto_robust  # launched 1400 m above sea level
+    comparator = FlightComparator(flight)
+
+    comparator.add_data("Same flight", build_source(flight, tmp_path))
+
+    source = comparator.data_sources["Same flight"]
+    t_grid = np.linspace(0, flight.t_final, 200)
+    for variable in compared:
+        expected = getattr(flight, variable)(t_grid)
+        assert source[variable](t_grid) == pytest.approx(expected, abs=5)
+
+    apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
+    assert apogee["RocketPy"] == pytest.approx(flight.apogee)
+    assert apogee["Same flight"]["value"] == pytest.approx(flight.apogee, abs=5)
+
+
+def test_compare_key_events_flight_like_object_without_env():
+    """Test that a Flight-like reference with no environment is still accepted."""
+    flight = SimpleNamespace(
+        t_final=2, apogee=100, apogee_time=1, max_speed=50, impact_velocity=-40
+    )
+    comparator = FlightComparator(flight)
+    comparator.add_data("Log", {"altitude": ([0, 1, 2], [0, 100, 0])})
+
+    apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
+
+    assert apogee["Log"]["value"] == pytest.approx(100, abs=1)
+
+
+def test_apogee_error_percentage_is_relative_to_ground_level(flight_calisto_robust):
+    """Test that the launch site elevation does not shrink the apogee error."""
+    flight = flight_calisto_robust  # launched 1400 m above sea level
+    comparator = FlightComparator(flight)
+    altitude = 0.9 * flight.altitude(flight.time)
+    comparator.add_data("Log", {"altitude": (flight.time, altitude)})
+
+    apogee = comparator.compare_key_events()["Apogee Altitude (m)"]
+
+    assert apogee["Log"]["error_percentage"] == pytest.approx(-10, abs=0.1)
+
+
+@pytest.mark.parametrize("plane", ["xy", "xz", "yz"])
+def test_trajectories_2d_marks_the_launch_point(flight_calisto_robust, plane):
+    """Test that the launch point is drawn where the trajectory starts."""
+    flight = flight_calisto_robust  # launched 1400 m above sea level
+    comparator = FlightComparator(flight)
+    comparator.add_data("Same flight", flight)
+
+    with patch("rocketpy.simulation.flight_comparator.show_or_save_fig") as show:
+        comparator.trajectories_2d(plane=plane)
+
+    launch_point = (
+        show.call_args.args[0].axes[0].collections[0].get_offsets()[0].tolist()
+    )
+    start = [getattr(flight, axis)(0) for axis in plane]
+    assert launch_point == pytest.approx(start, abs=5)

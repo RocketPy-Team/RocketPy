@@ -1,3 +1,4 @@
+import inspect
 import logging
 import urllib
 from pathlib import Path
@@ -6,6 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.transforms import offset_copy
 from PIL import UnidentifiedImageError
+from scipy.stats import bootstrap
 
 from ..tools import (
     convert_local_extent_to_wgs84,
@@ -287,6 +289,8 @@ class _MonteCarloPlots:
             apogee_y,
             impact_x,
             impact_y,
+            n_apogee=[1, 2, 3] if len(apogee_x) else [],
+            n_impact=[1, 2, 3] if len(impact_x) else [],
         )
 
         # Create plot figure
@@ -415,8 +419,7 @@ class _MonteCarloPlots:
             ax2 = fig.add_subplot(gs[1])
 
             # Plot boxplot
-            # TODO: changes vert to orientation="horizontal" when support for Py3.9 ends
-            ax1.boxplot(self.monte_carlo.results[key], vert=False)
+            ax1.boxplot(self.monte_carlo.results[key], orientation="horizontal")
             ax1.set_title(f"Box Plot of {key}")
             ax1.set_yticks([])
 
@@ -437,6 +440,138 @@ class _MonteCarloPlots:
                 show_or_save_plot(key_filename)
             else:
                 show_or_save_plot(None)
+
+    def convergence(
+        self,
+        attribute,
+        statistic=np.mean,
+        confidence_level=0.95,
+        n_points=20,
+        n_resamples=1000,
+        random_state=None,
+        *,
+        filename=None,
+    ):
+        """Plot how a statistic of one result evolves as simulations
+        accumulate, with its bootstrap confidence interval as a shaded band.
+
+        The statistic and its interval are computed over the first ``n``
+        results for ``n_points`` evenly spaced sample sizes up to the total
+        number of results. This works on any finished or imported study, not
+        only after ``MonteCarlo.simulate_convergence``.
+
+        Parameters
+        ----------
+        attribute : str
+            The name of the attribute stored in ``MonteCarlo.results``
+            (e.g. "apogee").
+        statistic : callable, optional
+            A function that computes the statistic of interest
+            (e.g. ``np.mean``, ``np.std``). Default is ``np.mean``.
+        confidence_level : float, optional
+            The confidence level of the interval (between 0 and 1). Default is
+            0.95.
+        n_points : int, optional
+            The number of sample sizes at which the statistic is evaluated.
+            Default is 20. It is capped by the number of results.
+        n_resamples : int, optional
+            The number of bootstrap resamples for each interval. Default is
+            1000.
+        random_state : int or None, optional
+            Seed for the bootstrap resampling, for a reproducible plot. Default
+            is None.
+        filename : str | None, optional
+            The path the plot should be saved to. By default None, in which
+            case the plot will be shown instead of saved. Supported file endings
+            are: eps, jpg, jpeg, pdf, pgf, png, ps, raw, rgba, svg, svgz, tif,
+            tiff and webp (these are the formats supported by matplotlib).
+
+        Returns
+        -------
+        None
+        """
+        results = self.monte_carlo.results
+        if attribute not in results:
+            raise ValueError(
+                f"Attribute '{attribute}' not found in results. "
+                f"Available attributes: {list(results.keys())}"
+            )
+        if not 0 < confidence_level < 1:
+            raise ValueError(
+                f"confidence_level must be between 0 and 1, got {confidence_level}"
+            )
+        if not isinstance(n_points, (int, np.integer)) or n_points <= 0:
+            raise ValueError(f"n_points must be a positive integer, got {n_points}")
+        if not isinstance(n_resamples, (int, np.integer)) or n_resamples <= 0:
+            raise ValueError(
+                f"n_resamples must be a positive integer, got {n_resamples}"
+            )
+
+        try:
+            data = np.asarray(results[attribute], dtype=float)
+        except (TypeError, ValueError) as error:
+            raise ValueError(
+                f"'{attribute}' must hold one number per simulation to plot "
+                "its convergence."
+            ) from error
+        if data.ndim != 1:
+            raise ValueError(
+                f"'{attribute}' must hold one number per simulation to plot "
+                f"its convergence, got values of shape {data.shape[1:]}."
+            )
+        if not np.all(np.isfinite(data)):
+            raise ValueError(
+                f"'{attribute}' has NaN, None or infinite values, so its "
+                "convergence cannot be plotted."
+            )
+        if data.size < 2:
+            raise ValueError(
+                f"At least 2 results are needed to plot the convergence of "
+                f"'{attribute}', got {data.size}."
+            )
+
+        # The bootstrap needs at least two samples, so the smallest size is 2
+        sample_sizes = np.unique(
+            np.linspace(data.size, 2, min(n_points, data.size - 1)).round().astype(int)
+        )
+        # scipy.stats.bootstrap passes ``axis`` to statistics that accept it,
+        # so do the same for the point estimate
+        statistic_kwargs = (
+            {"axis": 0} if "axis" in inspect.signature(statistic).parameters else {}
+        )
+        rng = np.random.default_rng(random_state)
+        values, lows, highs = [], [], []
+        for size in sample_sizes:
+            sample = data[:size]
+            interval = bootstrap(
+                (sample,),
+                statistic,
+                confidence_level=confidence_level,
+                n_resamples=n_resamples,
+                random_state=rng,
+                method="percentile",
+            ).confidence_interval
+            values.append(statistic(sample, **statistic_kwargs))
+            lows.append(interval.low)
+            highs.append(interval.high)
+
+        statistic_name = getattr(statistic, "__name__", "statistic")
+        _, ax = plt.subplots(figsize=(8, 5))
+        ax.plot(sample_sizes, values, marker="o", label=statistic_name)
+        ax.fill_between(
+            sample_sizes,
+            lows,
+            highs,
+            alpha=0.3,
+            label=f"{confidence_level * 100:g}% confidence interval",
+        )
+        ax.set_xlabel("Number of simulations")
+        ax.set_ylabel(attribute)
+        ax.set_title(f"Convergence of the {statistic_name} of {attribute}")
+        ax.grid(True)
+        ax.legend()
+        plt.tight_layout()
+        show_or_save_plot(filename)
 
     def plot_comparison(self, other_monte_carlo):
         """
@@ -468,7 +603,7 @@ class _MonteCarloPlots:
             # Plot boxplot
             bp = ax1.boxplot(
                 [other_monte_carlo.results[key], self.monte_carlo.results[key]],
-                vert=False,
+                orientation="horizontal",
                 tick_labels=["Other", "Original"],
                 patch_artist=True,
             )
@@ -582,6 +717,11 @@ class _MonteCarloPlots:
         ):  # pragma no cover
             raise ValueError("No apogee or impact data found. Cannot plot ellipses.")
 
+        # A missing set is empty in both simulations and gets no ellipses.
+        n_std = {
+            "n_apogee": [1, 2, 3] if len(original_apogee_x) else [],
+            "n_impact": [1, 2, 3] if len(original_impact_x) else [],
+        }
         original_impact_ellipses, original_apogee_ellipses = (
             generate_monte_carlo_ellipses(
                 original_apogee_x,
@@ -590,6 +730,7 @@ class _MonteCarloPlots:
                 original_impact_y,
                 apogee_rgb=(0.0117647, 0.1490196, 0.9882352),
                 impact_rgb=(0.9882352, 0.0117647, 0.6392156),
+                **n_std,
             )
         )
 
@@ -600,6 +741,7 @@ class _MonteCarloPlots:
             other_impact_y,
             apogee_rgb=(0.9882352, 0.8509803, 0.0117647),
             impact_rgb=(0.0117647, 0.9882352, 0.3607843),
+            **n_std,
         )
 
         # Create plot figure

@@ -3,8 +3,8 @@ import logging
 import math
 import numbers
 import warnings
-from contextlib import contextmanager
 from collections.abc import Iterable
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -29,9 +29,11 @@ from rocketpy.plots.rocket_plots import _RocketPlots
 from rocketpy.prints.rocket_prints import _RocketPrints
 from rocketpy.rocket._helpers import (
     center_of_pressure_position,
+    combine_mass_properties,
     corrective_and_damping_moments,
     disturbance_response,
     full_body_coefficients,
+    inertia_about_center_of_mass,
     is_axisymmetric,
     is_incidence_linear,
     lateral_inertia_and_rate,
@@ -165,6 +167,10 @@ class Rocket:
         in meters.
     Rocket.parachutes : list
         Collection of parachutes of the rocket.
+    Rocket.deployables : list
+        The payloads aboard, as ``(deployable, position)`` pairs, in the
+        order they were added with :meth:`add_deployable`. They count in the
+        rocket's dry mass, center of mass and inertia.
     Rocket.air_brakes : list
         The air brakes among the aerodynamic surfaces.
     Rocket.controllers : tuple
@@ -222,8 +228,10 @@ class Rocket:
         coefficient: the force acts along the rocket's centerline.
     Rocket.power_off_drag_by_mach : Function
         Rocket's drag coefficient with motor off as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_off_drag``.
     Rocket.power_on_drag_by_mach : Function
         Rocket's drag coefficient with motor on as a function of Mach number.
+        Read-only: set the drag through ``Rocket.power_on_drag``.
     Rocket.rail_buttons : RailButtons
         RailButtons object containing the rail buttons information.
     Rocket.motor : Motor
@@ -393,13 +401,17 @@ class Rocket:
         # radius/mass, and any length-3 or length-6 sequence (tuple, list or
         # numpy array) for inertia, matching the permissive behavior of earlier
         # versions (numpy inputs are common when computing inertia tensors).
-        if not isinstance(radius, numbers.Real) or radius <= 0:
+        if (
+            not isinstance(radius, numbers.Real)
+            or not math.isfinite(radius)
+            or radius <= 0
+        ):
             raise InvalidParameterError(
-                f"Rocket radius must be a positive number, got {radius!r}."
+                f"Rocket radius must be a positive finite number, got {radius!r}."
             )
-        if not isinstance(mass, numbers.Real) or mass <= 0:
+        if not isinstance(mass, numbers.Real) or not math.isfinite(mass) or mass <= 0:
             raise InvalidParameterError(
-                f"Rocket mass must be a positive number, got {mass!r}."
+                f"Rocket mass must be a positive finite number, got {mass!r}."
             )
         try:
             inertia_length = len(inertia)
@@ -410,6 +422,17 @@ class Rocket:
                 "Inertia must be a length-3 (I_11, I_22, I_33) or length-6 "
                 "(I_11, I_22, I_33, I_12, I_13, I_23) sequence, "
                 f"got {inertia!r}."
+            )
+        unwrapped_inertia = tuple(
+            v.item() if isinstance(v, np.ndarray) and v.ndim == 0 else v
+            for v in inertia
+        )
+        if not all(
+            isinstance(value, numbers.Real) and math.isfinite(value)
+            for value in unwrapped_inertia
+        ):
+            raise InvalidInertiaError(
+                f"Inertia components must be finite real numbers, got {inertia!r}."
             )
 
         # Define rocket inertia attributes in SI units
@@ -439,6 +462,7 @@ class Rocket:
 
         # Parachute, Aerodynamic, Buttons, Controllers, Sensor data initialization
         self.parachutes = []
+        self.deployables = []
         self._controllers = []
         self._continuous_controllers = []
         self.effectors = Components()
@@ -602,7 +626,7 @@ class Rocket:
     @power_off_drag_7d.setter
     def power_off_drag_7d(self, coefficient):
         self._power_off_drag_7d = coefficient
-        self.power_off_drag_by_mach = self._drag_by_mach(coefficient, "Power Off")
+        self._power_off_drag_by_mach = self._drag_by_mach(coefficient, "Power Off")
 
     @property
     def power_on_drag_7d(self):
@@ -612,7 +636,7 @@ class Rocket:
     @power_on_drag_7d.setter
     def power_on_drag_7d(self, coefficient):
         self._power_on_drag_7d = coefficient
-        self.power_on_drag_by_mach = self._drag_by_mach(coefficient, "Power On")
+        self._power_on_drag_by_mach = self._drag_by_mach(coefficient, "Power On")
 
     @property
     def power_off_drag(self):
@@ -622,7 +646,7 @@ class Rocket:
         curve to it, in any of the forms accepted by :meth:`__init__`, to
         replace the drag used in the simulation.
         """
-        return self.power_off_drag_by_mach
+        return self._power_off_drag_by_mach
 
     @power_off_drag.setter
     def power_off_drag(self, source):
@@ -636,11 +660,25 @@ class Rocket:
         curve to it, in any of the forms accepted by :meth:`__init__`, to
         replace the drag used in the simulation.
         """
-        return self.power_on_drag_by_mach
+        return self._power_on_drag_by_mach
 
     @power_on_drag.setter
     def power_on_drag(self, source):
         self._set_drag("power_on", source)
+
+    @property
+    def power_off_drag_by_mach(self):
+        """Drag coefficient with the motor off, as a Function of Mach number.
+        It cannot be assigned. Assign the new drag to ``power_off_drag``.
+        """
+        return self._power_off_drag_by_mach
+
+    @property
+    def power_on_drag_by_mach(self):
+        """Drag coefficient with the motor on, as a Function of Mach number.
+        It cannot be assigned. Assign the new drag to ``power_on_drag``.
+        """
+        return self._power_on_drag_by_mach
 
     def _check_missing_components(self):
         """Check if the rocket is missing any essential components and issue a warning.
@@ -797,6 +835,45 @@ class Rocket:
                 f"{repeated[0]!r}: give them different names."
             )
 
+    def _mass_properties_without_motor(self):
+        """Mass, center of mass and inertia tensor of the rocket without its
+        motor: its structure, as given when it was built, and the payloads
+        aboard, each at its total mass at its own t=0.
+
+        Returns
+        -------
+        tuple
+            (mass, center_of_mass, (I_11, I_22, I_33, I_12, I_13, I_23)),
+            the inertia about that center of mass.
+        """
+        structure = (
+            self.mass,
+            self.center_of_mass_without_motor,
+            (
+                self.I_11_without_motor,
+                self.I_22_without_motor,
+                self.I_33_without_motor,
+                self.I_12_without_motor,
+                self.I_13_without_motor,
+                self.I_23_without_motor,
+            ),
+        )
+        if not self.deployables:
+            return structure
+        return combine_mass_properties(
+            [
+                structure,
+                *(
+                    (
+                        deployable.rocket.total_mass(0),
+                        position + deployable.rocket.center_of_mass(0),
+                        inertia_about_center_of_mass(deployable.rocket),
+                    )
+                    for deployable, position in self.deployables
+                ),
+            ]
+        )
+
     def evaluate_total_mass(self):
         """Calculates and returns the rocket's total mass. The total
         mass is defined as the sum of the motor mass with propellant and the
@@ -815,7 +892,9 @@ class Rocket:
             logger.warning("Please associate this rocket with a motor!")
             return False
 
-        self.total_mass = self.mass + self.motor.total_mass
+        self.total_mass = (
+            self._mass_properties_without_motor()[0] + self.motor.total_mass
+        )
         self.total_mass.set_outputs("Total Mass (Rocket + Motor + Propellant) (kg)")
         self.total_mass.set_title("Total Mass (Rocket + Motor + Propellant)")
         return self.total_mass
@@ -835,7 +914,7 @@ class Rocket:
             logger.warning("Please associate this rocket with a motor!")
             return False
 
-        self.dry_mass = self.mass + self.motor.dry_mass
+        self.dry_mass = self._mass_properties_without_motor()[0] + self.motor.dry_mass
 
         return self.dry_mass
 
@@ -873,8 +952,9 @@ class Rocket:
             See :doc:`Positions and Coordinate Systems </user/positions>`
             for more information.
         """
+        mass, center_of_mass, _ = self._mass_properties_without_motor()
         self.center_of_mass = (
-            self.center_of_mass_without_motor * self.mass
+            center_of_mass * mass
             + self.motor_center_of_mass_position * self.motor.total_mass
         ) / self.total_mass
         self.center_of_mass.set_inputs("Time (s)")
@@ -894,8 +974,9 @@ class Rocket:
         self.center_of_dry_mass_position : int, float
             Rocket's center of dry mass position (with unloaded motor)
         """
+        mass, center_of_mass, _ = self._mass_properties_without_motor()
         self.center_of_dry_mass_position = (
-            self.center_of_mass_without_motor * self.mass
+            center_of_mass * mass
             + self.motor_center_of_dry_mass_position * self.motor.dry_mass
         ) / self.dry_mass
         # A surface added without a position sits at the center of dry mass:
@@ -1814,13 +1895,15 @@ class Rocket:
         --------
         `Inertia Tensor <https://en.wikipedia.org/wiki/Moment_of_inertia#Inertia_tensor>`_
         """
-        # Get masses
+        # Get masses: the rocket without its motor includes the payloads aboard
         motor_dry_mass = self.motor.dry_mass
-        mass = self.mass
+        mass, center_of_mass_without_motor, inertia = (
+            self._mass_properties_without_motor()
+        )
 
         # Compute axes distances (CDM: Center of Dry Mass)
         center_of_mass_without_motor_to_CDM = (
-            self.center_of_mass_without_motor - self.center_of_dry_mass_position
+            center_of_mass_without_motor - self.center_of_dry_mass_position
         )
         motor_center_of_dry_mass_to_CDM = (
             self.motor_center_of_dry_mass_position - self.center_of_dry_mass_position
@@ -1828,21 +1911,21 @@ class Rocket:
 
         # Compute dry inertias
         self.dry_I_11 = parallel_axis_theorem_from_com(
-            self.I_11_without_motor, mass, center_of_mass_without_motor_to_CDM
+            inertia[0], mass, center_of_mass_without_motor_to_CDM
         ) + parallel_axis_theorem_from_com(
             self.motor.dry_I_11, motor_dry_mass, motor_center_of_dry_mass_to_CDM
         )
 
         self.dry_I_22 = parallel_axis_theorem_from_com(
-            self.I_22_without_motor, mass, center_of_mass_without_motor_to_CDM
+            inertia[1], mass, center_of_mass_without_motor_to_CDM
         ) + parallel_axis_theorem_from_com(
             self.motor.dry_I_22, motor_dry_mass, motor_center_of_dry_mass_to_CDM
         )
 
-        self.dry_I_33 = self.I_33_without_motor + self.motor.dry_I_33
-        self.dry_I_12 = self.I_12_without_motor + self.motor.dry_I_12
-        self.dry_I_13 = self.I_13_without_motor + self.motor.dry_I_13
-        self.dry_I_23 = self.I_23_without_motor + self.motor.dry_I_23
+        self.dry_I_33 = inertia[2] + self.motor.dry_I_33
+        self.dry_I_12 = inertia[3] + self.motor.dry_I_12
+        self.dry_I_13 = inertia[4] + self.motor.dry_I_13
+        self.dry_I_23 = inertia[5] + self.motor.dry_I_23
 
         return (
             self.dry_I_11,
@@ -1995,10 +2078,15 @@ class Rocket:
         -----
         1. For a rocket with ``coordinate_system_orientation="tail_to_nose"``,
         `center_of_mass` plus the `com_to_cdm_function` is equal to
-        `center_of_dry_mass_position` at every time step. With
-        ``"nose_to_tail"``, `center_of_mass` minus it is.
-        2. The `com_to_cdm_function` is a function of time and will usually
-        already be discretized.
+        `center_of_dry_mass_position`. With ``"nose_to_tail"``,
+        `center_of_mass` minus it is. This is exact at the times stored in
+        the function and, between them, holds to within the error of a
+        straight line drawn from one stored time to the next.
+        2. The function is stored as a table of values over the time in which
+        the propellant mass changes (the burn and the flow of each tank). It
+        is constant before and after that time. The stored times are those of
+        the thrust curve and of the propellant and tank data, plus 1000 evenly
+        spaced ones that keep it accurate where those data are sparse.
 
         Returns
         -------
@@ -2015,6 +2103,30 @@ class Rocket:
             )
             * self.motor.propellant_mass
             / self.total_mass
+        )
+        # Sampled with straight lines between points, so ignition and burnout
+        # give no acceleration spike. The even grid is needed because the offset
+        # curves between two points even when the propellant mass does not.
+        functions = [
+            self.motor.thrust,
+            self.motor.propellant_mass,
+            self.center_of_propellant_position,
+        ]
+        times = list(self.motor.burn_time)
+        if hasattr(self.motor, "solid"):  # the grain of a hybrid motor
+            functions.append(self.motor.solid.propellant_mass)
+        for positioned_tank in getattr(self.motor, "positioned_tanks", []):
+            tank = positioned_tank["tank"]
+            times.extend(tank.flux_time)
+            functions.append(tank.fluid_mass)
+        for function in functions:
+            if function.is_array_source():
+                times.extend(function.x_array)
+        times = np.union1d(times, np.linspace(min(times), max(times), 1000))
+        self.com_to_cdm_function = Function(
+            np.column_stack([times, self.com_to_cdm_function(times)]),
+            interpolation="linear",
+            extrapolation="constant",
         )
         self.com_to_cdm_function.set_inputs("Time (s)")
         self.com_to_cdm_function.set_outputs("Z Coordinate COM to CDM (m)")
@@ -2121,6 +2233,11 @@ class Rocket:
         )
         self.nozzle_position = self.motor.nozzle_position * _ + self.motor_position
         self.total_mass_flow_rate = self.motor.total_mass_flow_rate
+        self._evaluate_mass_properties()
+
+    def _evaluate_mass_properties(self):
+        """Work out again everything that depends on the rocket's mass, center
+        of mass and inertia, after its motor or its payloads changed."""
         self.evaluate_dry_mass()
         self.evaluate_structural_mass_ratio()
         self.evaluate_total_mass()
@@ -3274,6 +3391,80 @@ class Rocket:
             (sensor, sensor.to_event(position, sensor._attached_rockets[self] - 1))
         )
 
+    def add_deployable(self, deployable, position):
+        """Puts a payload aboard the rocket, which carries it until it is
+        released.
+
+        While aboard, the payload counts in the rocket's dry mass, center of
+        mass and inertia, at its total mass and its inertia about its center
+        of mass, both at its own t=0; its surfaces, parachutes and anything
+        else on its Rocket act only once it flies free. A Flight flies the
+        rocket as one body, with the payload aboard the whole time: to
+        release it at its ``ejection`` Event, fly the rocket with
+        :class:`rocketpy.simulation.mission.Mission`.
+
+        The payload counts as it is when it is put aboard, so put it aboard
+        once its Rocket is complete, as for a motor. A change to the payload
+        afterwards is not seen by the rocket carrying it.
+
+        Parameters
+        ----------
+        deployable : Deployable
+            The payload, with its own Rocket, which must use the same
+            ``coordinate_system_orientation`` as this rocket.
+        position : int, float
+            Where the origin of the payload Rocket's coordinate system sits
+            in this rocket's coordinate system, in meters: the same kind of
+            number :meth:`add_motor` takes.
+
+        Returns
+        -------
+        None
+        """
+        # Checked by what it has: Deployable imports Rocket
+        if not all(
+            hasattr(deployable, attribute)
+            for attribute in ("name", "rocket", "ejection", "ejection_delta_v")
+        ):
+            raise TypeError(f"add_deployable takes a Deployable, got {deployable!r}.")
+        if (
+            isinstance(position, bool)
+            or not isinstance(position, numbers.Real)
+            or not math.isfinite(position)
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r}: position must be a finite "
+                f"number, got {position!r}."
+            )
+        if deployable.rocket is self:
+            raise ValueError(
+                f"Deployable {deployable.name!r}: a rocket cannot carry itself."
+            )
+        if deployable.rocket.deployables:
+            raise NotImplementedError(
+                f"Deployable {deployable.name!r}: its rocket carries payloads of "
+                "its own, and a payload cannot carry payloads yet."
+            )
+        if (
+            deployable.rocket.coordinate_system_orientation
+            != self.coordinate_system_orientation
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r}: its rocket's "
+                "coordinate_system_orientation must be that of the rocket "
+                f"carrying it, {self.coordinate_system_orientation!r}."
+            )
+        if any(
+            aboard is deployable or aboard.name == deployable.name
+            for aboard, _ in self.deployables
+        ):
+            raise ValueError(
+                f"Deployable {deployable.name!r} is already aboard this rocket, "
+                "or another one with that name is."
+            )
+        self.deployables.append((deployable, position))
+        self._evaluate_mass_properties()
+
     def add_air_brakes(
         self,
         drag_coefficient_curve,
@@ -3607,6 +3798,8 @@ class Rocket:
         lower_button_position,
         angular_position=45,
         radius=None,
+        button_height=None,
+        name="Rail Buttons",
     ):
         """Adds rail buttons to the rocket, allowing for the calculation of
         forces exerted by them when the rocket is sliding in the launch rail.
@@ -3633,6 +3826,13 @@ class Rocket:
             4 fins. See :ref:`Angular Position Inputs <angular_position>`
         radius : int, float, optional
             Fuselage radius where the rail buttons are located.
+        button_height : int, float, optional
+            Height (standoff distance) of the rail buttons from the rocket body
+            surface to the rail contact point, in meters. Used to calculate the
+            bending moments at the attachment points, which are reported as zero
+            when it is None. Default is None.
+        name : str, optional
+            Name of the rail buttons. Default is "Rail Buttons".
 
         See Also
         --------
@@ -3648,6 +3848,8 @@ class Rocket:
         rail_buttons = RailButtons(
             buttons_distance=buttons_distance,
             angular_position=angular_position,
+            button_height=button_height,
+            name=name,
             rocket_radius=radius,
         )
         self.rail_buttons = Components()
@@ -3872,6 +4074,9 @@ class Rocket:
             "_controllers": self._controllers,
             "continuous_controllers": list(self._continuous_controllers),
             "sensors": self.sensors,
+            "deployables": [
+                [deployable, position] for deployable, position in self.deployables
+            ],
         }
 
         if kwargs.get("include_outputs", False):
@@ -3964,7 +4169,7 @@ class Rocket:
         -------
         Rocket
             The rocket, with its motor, surfaces, rail buttons, parachutes,
-            sensors, air brakes and controllers.
+            sensors, payloads, air brakes and controllers.
         """
         rocket = cls._new_from_dict(data)
         rocket.stability_phase = data.get("stability_phase", "power_off")
@@ -3984,6 +4189,8 @@ class Rocket:
                 lower_button_position=position[2],
                 angular_position=button.angular_position,
                 radius=button.rocket_radius,
+                button_height=button.button_height,
+                name=button.name,
             )
 
         for parachute in data["parachutes"]:
@@ -3991,6 +4198,10 @@ class Rocket:
 
         for sensor, position in data["sensors"]:
             rocket.add_sensor(sensor, position)
+
+        # Saved before payloads could be aboard a rocket, when there were none
+        for deployable, position in data.get("deployables", []):
+            rocket.add_deployable(deployable, position)
 
         # Saved before air brakes were aerodynamic surfaces, when they acted at
         # the center of dry mass

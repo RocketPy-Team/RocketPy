@@ -33,6 +33,10 @@ from rocketpy.environment.fetchers import (
 from rocketpy.environment.fetchers.open_meteo_fetcher import (
     OPEN_METEO_PRESSURE_LEVELS,
 )
+from rocketpy.environment.fetchers.windy_fetcher import (
+    WINDY_MODELS,
+    WINDY_PRESSURE_LEVELS,
+)
 from rocketpy.environment.tools import (
     atmosphere_cache_path,
     calculate_wind_heading,
@@ -68,6 +72,10 @@ from rocketpy.tools import (
 # that the ensemble comes from profiles given by the user, which have no date.
 _USER_DEFINED_ENSEMBLE_SOURCE = "RocketPy Environment.create_ensemble"
 
+# Maximum vertical step (m) for hydrostatic extrapolation below the lowest
+# weather pressure level; keeps piecewise-linear pressure error below 0.5 Pa.
+_LOWER_ATMOSPHERE_STEP = 50.0
+
 logger = logging.getLogger(__name__)
 
 # Forecasts downloaded in this Python session, kept in memory. Each
@@ -76,6 +84,9 @@ logger = logging.getLogger(__name__)
 _FORECASTS_IN_MEMORY = {}
 # One forecast takes about 50 kB. Past this number the oldest one is dropped.
 _MAX_FORECASTS_IN_MEMORY = 100
+# Format version included in atmosphere cache keys; bump whenever processed
+# profiles or cached attributes change so stale entries on disk are bypassed.
+_ATMOSPHERE_CACHE_VERSION = 2
 # What process_forecast_reanalysis always sets on the Environment. Kept apart:
 # the elevation, set only when the model has a surface height, and
 # wind_heading and wind_direction, which are built from their unwrapped
@@ -109,6 +120,40 @@ _FORECAST_ATTRIBUTES = (
     "time_array",
     "height",
 )
+
+
+_WINDY_RETIRED_MODELS = {
+    "ecmwf": 'type="open_meteo", file="ecmwf_ifs025"',
+    "icon": 'type="open_meteo", file="icon_seamless"',
+}
+# Windy unit string -> (scale, offset) that converts it to SI.
+_WINDY_UNITS_TO_SI = {
+    "K": (1, 0),
+    "°C": (1, 273.15),
+    "m": (1, 0),
+    "m*s-1": (1, 0),
+    "Pa": (1, 0),
+    "hPa": (100, 0),
+}
+
+
+def _windy_values(response, parameter, levels, time_index):
+    """Values of one Windy ``parameter`` at ``levels``, in SI units.
+
+    Missing keys and ``null`` values come back masked.
+    """
+    values = []
+    for level in levels:
+        key = f"{parameter}-{level}"
+        if key not in response or response[key][time_index] is None:
+            values.append(np.nan)
+            continue
+        unit = response.get("units", {}).get(key)
+        if unit not in _WINDY_UNITS_TO_SI:
+            raise ValueError(f"Windy returned '{key}' in an unknown unit: '{unit}'.")
+        scale, offset = _WINDY_UNITS_TO_SI[unit]
+        values.append(scale * response[key][time_index] + offset)
+    return np.ma.masked_invalid(np.array(values, dtype=float))
 
 
 def _is_web_address(file):
@@ -488,7 +533,7 @@ class Environment:
                 1.10906e2,
                 6.69384e1,
                 3.95639e0,
-                8.86272e-2,
+                8.86272e-1,
             ],
         }
 
@@ -609,6 +654,72 @@ class Environment:
             outputs="Wind Speed (m/s)",
             interpolation="linear",
         )
+
+    def __extrapolate_lower_atmosphere(self, heights, pressures, temperatures):
+        """Continue pressure and temperature hydrostatically below the lowest
+        weather level down to the ISA lower altitude floor (-2000 m ASL) using
+        the standard troposphere lapse rate (-6.5 K/km).
+        """
+        heights = np.asarray(heights, dtype=float)
+        pressures = np.asarray(pressures, dtype=float)
+        temperatures = np.asarray(temperatures, dtype=float)
+
+        lowest_idx = int(np.argmin(heights))
+        lowest_height = heights[lowest_idx]
+        lowest_pressure = pressures[lowest_idx]
+        lowest_temperature = temperatures[lowest_idx]
+
+        min_height = self.__standard_atmosphere_layers["geopotential_height"][0]
+        if (
+            lowest_height <= min_height
+            or lowest_temperature <= 0
+            or lowest_pressure <= 0
+        ):
+            return heights, pressures, temperatures
+
+        lapse_rate = self.__standard_atmosphere_layers["beta"][0]
+        n_steps = max(
+            1, int(np.ceil((lowest_height - min_height) / _LOWER_ATMOSPHERE_STEP))
+        )
+        extra_heights = np.linspace(min_height, lowest_height, n_steps, endpoint=False)
+        extra_temperatures = lowest_temperature + lapse_rate * (
+            extra_heights - lowest_height
+        )
+        exponent = -self.standard_g / (lapse_rate * self.air_gas_constant)
+        extra_pressures = (
+            lowest_pressure * (extra_temperatures / lowest_temperature) ** exponent
+        )
+
+        return (
+            np.concatenate((extra_heights, heights)),
+            np.concatenate((extra_pressures, pressures)),
+            np.concatenate((extra_temperatures, temperatures)),
+        )
+
+    def __set_weather_profile_functions(self, data_array):
+        """Set pressure, barometric height, temperature and wind Functions from
+        an 8-column weather dataset array, continuing pressure and temperature
+        hydrostatically and holding wind constant below the lowest pressure
+        level.
+        """
+        heights, pressures, temperatures = self.__extrapolate_lower_atmosphere(
+            data_array[:, 1], data_array[:, 0], data_array[:, 2]
+        )
+        self.__set_pressure_function(np.column_stack((heights, pressures)))
+        self.__set_barometric_height_function(np.column_stack((pressures, heights)))
+        self.__set_temperature_function(np.column_stack((heights, temperatures)))
+        wind_data = np.asarray(data_array, dtype=float)
+        wind_data = wind_data[np.argsort(wind_data[:, 1])]
+        bottom_height = float(np.min(heights))
+        if bottom_height < wind_data[0, 1]:
+            bottom_row = wind_data[0:1].copy()
+            bottom_row[0, 1] = bottom_height
+            wind_data = np.vstack((bottom_row, wind_data))
+        self.__set_wind_velocity_x_function(wind_data[:, (1, 3)])
+        self.__set_wind_velocity_y_function(wind_data[:, (1, 4)])
+        self.__set_wind_heading_function(wind_data[:, (1, 5)])
+        self.__set_wind_direction_function(wind_data[:, (1, 6)])
+        self.__set_wind_speed_function(wind_data[:, (1, 7)])
 
     def __set_wind_angle_function(self, source, attribute, output):
         """Set ``attribute`` (e.g. ``wind_direction``) as a Function of height.
@@ -883,9 +994,10 @@ class Environment:
         save_atmosphere(path, {"model_run": None, "results": results})
 
     def __atmosphere_request(self, kind, file, dictionary, conversion_factor):
-        """What identifies a download: the model, how it is read, and the
-        launch site and time."""
+        """What identifies a download: the cache format version, the model,
+        how it is read, and the launch site and time."""
         return (
+            _ATMOSPHERE_CACHE_VERSION,
             kind,
             file,
             self.latitude,
@@ -1467,6 +1579,7 @@ class Environment:
         username=None,
         password=None,
         cache=False,
+        api_key=None,
     ):
         """Define the atmospheric model for this Environment.
 
@@ -1483,7 +1596,7 @@ class Environment:
 
             - ``"standard_atmosphere"`` and ``"custom_atmosphere"``: ignored.
             - ``"wyoming_sounding"``: URL of the sounding text page.
-            - ``"windy"``: one of ``"ECMWF"``, ``"GFS"``, ``"ICON"`` or
+            - ``"windy"``: ``"GFS"`` (the default when omitted) or
               ``"ICONEU"``.
             - ``"open_meteo"``: the Open-Meteo model to query, such as
               ``"best_match"`` (the default when omitted), ``"gfs_seamless"``,
@@ -1496,8 +1609,7 @@ class Environment:
               documentation for the models available to your account.
             - ``"forecast"``: local path, OPeNDAP URL, open
               ``netCDF4.Dataset``, or one of ``"AIGFS"``, ``"GFS"``,
-              ``"NAM"``, ``"RAP"``, ``"HRRR"`` or ``"HIRESW"`` for the
-              latest available forecast.
+              ``"RAP"`` or ``"HRRR"`` for the latest available forecast.
             - ``"reanalysis"``: local path, OPeNDAP URL, or open
               ``netCDF4.Dataset``.
             - ``"ensemble"``: local path, OPeNDAP URL, open
@@ -1592,7 +1704,7 @@ class Environment:
             the system (``~/.cache/rocketpy`` on Linux), and use it again in
             later Python sessions instead of downloading it again. Only used
             for the latest forecast shortcuts (``type="Forecast"`` with
-            ``file="GFS"``, ``"NAM"``, ``"RAP"``, ``"HRRR"`` or ``"AIGFS"``) and
+            ``file="GFS"``, ``"RAP"``, ``"HRRR"`` or ``"AIGFS"``) and
             for a reanalysis given by a web address. A saved forecast is used
             only while the server says its model run is still the latest one,
             or, with a warning, when the server cannot be reached. A saved
@@ -1600,6 +1712,10 @@ class Environment:
             warning tells every time saved data is used. Forecasts saved more
             than 7 days ago are deleted. Default is False, which saves nothing
             on disk.
+        api_key : string, optional
+            Windy Point Forecast API key, from https://api.windy.com/keys. Only
+            used when ``type`` is ``"windy"``. If None (the default), the value
+            is read from the ``WINDY_API_KEY`` environment variable.
 
         Returns
         -------
@@ -1652,7 +1768,7 @@ class Environment:
                 self.process_custom_atmosphere(pressure, temperature, wind_u, wind_v)
             case "windy":
                 self.process_windy_atmosphere(
-                    **({} if file is None else {"model": file})
+                    **({} if file is None else {"model": file}), api_key=api_key
                 )
             case "open_meteo":
                 self.process_open_meteo_atmosphere(
@@ -1699,6 +1815,13 @@ class Environment:
                             "unavailable because NOMADS OPeNDAP is deactivated. "
                             "Please use another forecast source or provide a "
                             "compatible dataset path/URL explicitly."
+                        )
+                    if type == "forecast" and file_upper == "NAM":
+                        raise ValueError(
+                            "The NAM latest-model shortcut is no longer "
+                            "available because UCAR THREDDS stopped publishing "
+                            "NAM on 2026-11-03. Please use 'HRRR', 'RAP' or "
+                            "'GFS', or provide a NAM dataset path/URL explicitly."
                         )
                     if type == "ensemble" and file_upper == "GEFS":
                         raise ValueError(
@@ -1922,45 +2045,65 @@ class Environment:
 
         self._max_expected_height = max_expected_height
 
-    def process_windy_atmosphere(self, model="ECMWF"):  # pylint: disable=too-many-statements
-        """Process data from Windy.com to retrieve atmospheric forecast data.
+    def process_windy_atmosphere(self, model="GFS", api_key=None):  # pylint: disable=too-many-statements
+        """Process data from the Windy.com Point Forecast API to retrieve
+        atmospheric forecast data.
 
         Parameters
         ----------
         model : string, optional
-            The atmospheric model to use. Default is ``ECMWF``. Options are:
-            ``ECMWF`` for the `ECMWF-HRES` model, ``GFS`` for the `GFS` model,
-            ``ICON`` for the `ICON-Global` model or ``ICONEU`` for the `ICON-EU`
-            model.
+            The atmospheric model to use. Default is ``GFS``. Options are
+            ``GFS`` for the `GFS` model or ``ICONEU`` for the `ICON-EU` model,
+            which covers only Europe.
+        api_key : string, optional
+            Windy Point Forecast API key, from https://api.windy.com/keys.
+            Defaults to the ``WINDY_API_KEY`` environment variable.
 
         Raises
         ------
         ValueError
-            If ``model`` is not one of ``ECMWF``, ``GFS``, ``ICON`` or
-            ``ICONEU``.
+            If ``model`` is not ``GFS`` or ``ICONEU``, if no API key is given,
+            if Windy rejects the request, if it has no data for the launch
+            site or if the launch date is outside the forecast.
         """
-
-        if model.lower() not in ["ecmwf", "gfs", "icon", "iconeu"]:
+        model_key = model.lower()
+        if model_key in _WINDY_RETIRED_MODELS:
             raise ValueError(
-                f"Invalid model '{model}'. "
-                "Valid options are 'ECMWF', 'GFS', 'ICON' or 'ICONEU'."
+                f"Windy's Point Forecast API does not provide the '{model}' "
+                "pressure-level forecast RocketPy needs. Use "
+                f"{_WINDY_RETIRED_MODELS[model_key]} instead."
+            )
+        if model_key not in WINDY_MODELS:
+            raise ValueError(
+                f"Invalid model '{model}'. Valid options are 'GFS' or 'ICONEU'."
+            )
+        api_key = api_key or os.environ.get("WINDY_API_KEY")
+        if not api_key:
+            raise ValueError(
+                "Windy requires a Point Forecast API key. Pass it via "
+                "set_atmospheric_model(type='Windy', api_key=...) or set the "
+                "WINDY_API_KEY environment variable. Get one at "
+                "https://api.windy.com/keys."
             )
 
         response = fetch_atmospheric_data_from_windy(
-            self.latitude, self.longitude, model
+            self.latitude, self.longitude, WINDY_MODELS[model_key], api_key
         )
 
         # Determine time index from model
-        time_array = np.array(response["data"]["hours"])
+        time_array = np.array(response["ts"])
         time_units = "milliseconds since 1970-01-01 00:00:00"
         launch_time_in_units = netCDF4.date2num(self.datetime_date, time_units)
+        if not time_array[0] <= launch_time_in_units <= time_array[-1]:
+            first, last = (netCDF4.num2date(time_array[i], time_units) for i in (0, -1))
+            raise ValueError(
+                f"The launch date {self.datetime_date} is outside the Windy "
+                f"'{model}' forecast, which runs from {first} to {last} UTC."
+            )
         # Find the index of the closest time in time_array to the launch time
         time_index = (np.abs(time_array - launch_time_in_units)).argmin()
 
-        # Define available pressure levels
-        pressure_levels = np.array(
-            [1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150]
-        )
+        pressure_levels = np.array(WINDY_PRESSURE_LEVELS)
 
         # Process geopotential height array
         (
@@ -1987,22 +2130,27 @@ class Environment:
             wind_direction_array,
             wind_speed_array,
         )
+        if len(data_array) < 2:
+            raise ValueError(
+                f"Windy returned no '{model}' forecast for latitude "
+                f"{self.latitude} and longitude {self.longitude}. Check that "
+                "the launch site is inside the model's domain (ICON-EU covers "
+                "only Europe)."
+            )
 
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save maximum expected height
-        self._max_expected_height = max(altitude_array[0], altitude_array[-1])
+        self._max_expected_height = float(data_array[:, 1].max())
 
-        # Get elevation data from file
-        self.elevation = float(response["header"]["elevation"])
+        # The API returns no terrain elevation: take the height of the model's
+        # surface pressure in the profile just set.
+        surface_pressure = _windy_values(response, "pressure", ["surface"], time_index)[
+            0
+        ]
+        if surface_pressure is not np.ma.masked:
+            self.elevation = float(self.barometric_height(surface_pressure))
 
         # Compute info data
         self.atmospheric_model_init_date = get_initial_date_from_time_array(
@@ -2029,26 +2177,15 @@ class Environment:
         self.height = altitude_array
 
     def __parse_windy_file(self, response, time_index, pressure_levels):
-        geopotential_height_array = np.array(
-            [response["data"][f"gh-{pL}h"][time_index] for pL in pressure_levels]
-        )
+        levels = [f"{level}h" for level in pressure_levels]
+        geopotential_height_array = _windy_values(response, "gh", levels, time_index)
         # Convert geopotential height to geometric altitude (ASL)
         altitude_array = geopotential_height_to_geometric_height(
             geopotential_height_array, self.earth_radius
         )
-
-        # Process temperature array (in Kelvin)
-        temperature_array = np.array(
-            [response["data"][f"temp-{pL}h"][time_index] for pL in pressure_levels]
-        )
-
-        # Process wind-u and wind-v array (in m/s)
-        wind_u_array = np.array(
-            [response["data"][f"wind_u-{pL}h"][time_index] for pL in pressure_levels]
-        )
-        wind_v_array = np.array(
-            [response["data"][f"wind_v-{pL}h"][time_index] for pL in pressure_levels]
-        )
+        temperature_array = _windy_values(response, "temp", levels, time_index)
+        wind_u_array = _windy_values(response, "wind_u", levels, time_index)
+        wind_v_array = _windy_values(response, "wind_v", levels, time_index)
 
         return (
             geopotential_height_array,
@@ -2173,14 +2310,7 @@ class Environment:
         )
 
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save maximum expected height
         self._max_expected_height = float(max(altitude_array[0], altitude_array[-1]))
@@ -3020,14 +3150,7 @@ class Environment:
             wind_speed,
         )
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save maximum expected height
         self._max_expected_height = max(height[0], height[-1])
@@ -3440,8 +3563,9 @@ class Environment:
             Pa for pressure, K for temperature and m/s for either wind
             component. Array-backed :class:`rocketpy.Function` objects are also
             accepted. Pressure must decrease strictly with increasing height.
-            Every profile is cut to the pressure range shared by all of them,
-            and below that range the value at its bottom is used. Start all
+            Every profile is cut to the pressure range shared by all of them;
+            below that range, pressure and temperature are extrapolated
+            hydrostatically while wind is held at its bottom value. Start all
             profiles at the same pressure, at or below the ground level of the
             launch site, so the values near the ground are the ones you gave.
         file_name : str or os.PathLike, optional
@@ -3891,14 +4015,7 @@ class Environment:
         )
 
         # Save atmospheric data
-        self.__set_pressure_function(data_array[:, (1, 0)])
-        self.__set_barometric_height_function(data_array[:, (0, 1)])
-        self.__set_temperature_function(data_array[:, (1, 2)])
-        self.__set_wind_velocity_x_function(data_array[:, (1, 3)])
-        self.__set_wind_velocity_y_function(data_array[:, (1, 4)])
-        self.__set_wind_heading_function(data_array[:, (1, 5)])
-        self.__set_wind_direction_function(data_array[:, (1, 6)])
-        self.__set_wind_speed_function(data_array[:, (1, 7)])
+        self.__set_weather_profile_functions(data_array)
 
         # Save other attributes
         self._max_expected_height = max(height[0], height[-1])
@@ -3909,7 +4026,7 @@ class Environment:
         self.calculate_speed_of_sound_profile()
         self.calculate_dynamic_viscosity()
 
-    @funcify_method("Height Above Sea Level (m)", "Pressure (Pa)", "spline", "natural")
+    @funcify_method("Height Above Sea Level (m)", "Pressure (Pa)", "spline", "constant")
     def pressure_ISA(self):
         """Pressure, in Pa, as a function of height above sea level as defined
         by the `International Standard Atmosphere ISO 2533`."""

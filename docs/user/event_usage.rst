@@ -83,6 +83,71 @@ see :doc:`../technical/simulation_loop`.
     rocket.add_motor(motor, position=-1.255)
 
 
+.. _readymadeevents:
+
+Ready-made Events
+-----------------
+
+For the common moments of a flight you do not need to write a trigger.
+:class:`rocketpy.Event` builds the event for you.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Method
+     - Fires
+   * - ``Event.at_time(time)``
+     - at ``time`` seconds of the flight
+   * - ``Event.at_altitude(height)``
+     - when the rocket climbs past ``height`` meters above ground level, or
+       as soon as the flight starts if it is already higher
+   * - ``Event.at_apogee()``
+     - at apogee
+   * - ``Event.after_burnout(delay)``
+     - ``delay`` seconds after the motor burns out
+
+Each fires once, at the exact moment its condition is met. Each also takes a
+``callback``, a function ``callback(context)`` run when the event fires, and a
+``name``. Without a callback the event only marks the moment, which you can
+read after the flight in its ``triggered_times``.
+
+.. jupyter-execute::
+
+    def report(context):
+        print(
+            f"{context.event.name}: t = {context.time:.2f} s, "
+            f"height = {context.height_agl:.1f} m"
+        )
+
+    ready_made_events = [
+        Event.after_burnout(1.0, callback=report),
+        Event.at_altitude(1000, callback=report),
+        Event.at_time(10, callback=report),
+        Event.at_apogee(callback=report),
+    ]
+
+    ready_made_flight = Flight(
+        rocket=rocket,
+        environment=env,
+        rail_length=5.2,
+        inclination=85,
+        heading=0,
+        max_time=30.0,
+        custom_events=ready_made_events,
+    )
+
+They are ordinary Events, so they go wherever an Event is taken. That is the
+``custom_events`` of a :class:`rocketpy.Flight`, as above, and the
+``separation`` or ``ignition`` of a stage and the ``ejection`` of a deployable
+(see :ref:`stagingevents`).
+
+.. note::
+  A parachute is not given an Event. Its ``trigger`` takes the string
+  ``"apogee"``, a height or a function of its own, see :ref:`triggerdetails`.
+
+When none of them fits, write the event yourself. The rest of this page shows
+how.
+
 .. _eventcontext:
 
 Parameters for Callback and Trigger Functions

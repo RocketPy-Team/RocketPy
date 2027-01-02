@@ -1,13 +1,11 @@
 name: Tests
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - "**.py"
-      - ".github/**"
-      - "pyproject.toml"
-      - "requirements*"
+  # Pull requests get here through ci.yml, which also holds their path filter.
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        required: false
   # Codecov compares a pull request against the report it holds for the base
   # commit. Without this, nothing ever uploads one for a commit on develop, so
   # every pull request is measured against whichever old report is nearest and
@@ -16,6 +14,9 @@ on:
     branches: [master, develop]
     paths:
       - "**.py"
+      - "data/**" # read by the tests
+      - "rocketpy/**"
+      - "tests/**"
       - ".github/**"
       - "pyproject.toml"
       - "requirements*"
@@ -25,22 +26,27 @@ defaults:
     shell: bash
 
 env:
-  # The Pytest matrix below is 3 os x 2 python-version, so CodecovUpload must
-  # receive six coverage reports. Nothing can derive a matrix size from another
-  # job, so it is written out here; the guard in CodecovUpload fails loudly if
-  # the matrix grows and this does not.
-  COVERAGE_LEG_COUNT: 6
+  # Coverage reports CodecovUpload expects: 2 python-version x 3 os for master,
+  # x 2 os otherwise. A job cannot read another's matrix size, so keep this in
+  # step with the matrix below; CodecovUpload fails if the two disagree.
+  COVERAGE_LEG_COUNT: ${{ (github.base_ref || github.ref_name) == 'master' && 6 || 4 }}
 
 jobs:
   Pytest:
     runs-on: ${{ matrix.os }}
     strategy:
-      # One platform's result should not decide the other five. Added in #1084;
+      # One platform's result should not decide the others. Added in #1084;
       # kept explicit here so it does not get tidied away later.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.14"]
+        # macOS runners queue for a long time, so only pull requests into master
+        # (releases, hotfixes) and pushes to it are tested there. Retargeting a PR
+        # to master starts no run: close and reopen it to get the macOS legs.
+        os: >-
+          ${{ fromJSON((github.base_ref || github.ref_name) == 'master'
+          && '["ubuntu-latest", "macos-latest", "windows-latest"]'
+          || '["ubuntu-latest", "windows-latest"]') }}
+        python-version: ["3.11", "3.15"]
     env:
       MPLBACKEND: Agg
     steps:
@@ -115,10 +121,9 @@ jobs:
             fi
           done
 
-      # This is the only step that writes XML; the earlier ones only --cov-append
-      # into .coverage. Naming the report here, rather than renaming it after
-      # the fact, is what lets CodecovUpload merge all six into one directory
-      # without them clobbering each other as six identical coverage.xml.
+      # Only this step writes XML; the earlier ones --cov-append into .coverage.
+      # A per-leg file name lets CodecovUpload merge every report into one
+      # directory without them overwriting each other as coverage.xml.
       - name: Run Acceptance Tests
         run: >-
           pytest tests/acceptance --cov=rocketpy --cov-append
@@ -135,7 +140,7 @@ jobs:
           # tests above are flaky enough that re-runs are routine.
           overwrite: true
           # CodecovUpload consumes these minutes later and nothing else reads
-          # them, so the 90 day default would be six dead artifacts per run.
+          # them, so the 90 day default would be dead artifacts from every run.
           retention-days: 1
 
   CodecovUpload:
@@ -155,7 +160,7 @@ jobs:
           merge-multiple: true
 
       # download-artifact exits 0 when `pattern` matches fewer artifacts than
-      # expected, so five of six reports would otherwise look like a clean run
+      # expected, so a missing report would otherwise look like a clean run
       # and quietly under-report coverage. That silence is what #1088 is about.
       - name: Verify every leg reported coverage
         id: reports
@@ -182,7 +187,6 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           directory: coverage-reports
-          # Forks get no secrets, so the token above is empty for them and the
-          # tokenless upload is rate limited. An external contributor should not
-          # see red for a Codecov-side hiccup in their pull request.
-          fail_ci_if_error: ${{ secrets.CODECOV_TOKEN != '' }}
+          # On pull requests this job counts towards the required `CI passed`, and
+          # a Codecov outage must not block a merge. Pushes to a fork have no token.
+          fail_ci_if_error: ${{ github.event_name == 'push' && secrets.CODECOV_TOKEN != '' }}

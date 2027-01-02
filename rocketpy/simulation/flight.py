@@ -101,10 +101,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         Maximum time step to use during numerical integration in seconds.
     Flight.min_time_step : int, float
         Minimum time step to use during numerical integration in seconds.
-    Flight.rtol : int, float
+    Flight.rtol : int, float, array
         Maximum relative error tolerance to be tolerated in the
         numerical integration scheme.
-    Flight.atol : int, float
+    Flight.atol : int, float, array
         Maximum absolute error tolerance to be tolerated in the
         integration scheme.
     Flight.time_overshoot : bool, optional
@@ -649,10 +649,12 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             Maximum relative error tolerance to be tolerated in the
             integration scheme. Can be given as array for each
             state space variable. Default is 1e-6.
-        atol : float, optional
+        atol : float, array, optional
             Maximum absolute error tolerance to be tolerated in the
             integration scheme. Can be given as array for each
-            state space variable. Default is 6*[1e-3] + 4*[1e-6] + 3*[1e-3].
+            state space variable. A ValueError is raised if it is zero for a
+            variable that is zero at the start of the flight, as most are at
+            launch. Default is 6*[1e-3] + 4*[1e-6] + 3*[1e-3].
         time_overshoot : bool, optional
             If True, decouples ODE time step from parachute and controller
             trigger functions sampling rate. The time steps can overshoot the
@@ -709,7 +711,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.max_time_step = max_time_step
         self.min_time_step = min_time_step
         self.rtol = rtol
-        self.atol = atol or 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3]
+        self.atol = 6 * [1e-3] + 4 * [1e-6] + 3 * [1e-3] if atol is None else atol
         self.initial_solution = initial_solution
         self._initial_solution_given = initial_solution is not None
         self.time_overshoot = time_overshoot
@@ -733,6 +735,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.__init_solution_monitors()
         self.__init_equations_of_motion()
         self.__init_solver_monitors()
+        self.__validate_atol()
 
         # Simulate flight
         self.rocket.warn_if_unstable()
@@ -872,6 +875,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
                 "Must be '3DOF' or '6DOF'."
             )
 
+        released = [
+            deployable.name
+            for deployable, _ in getattr(self.rocket, "deployables", ())
+            if deployable.ejection is not None
+        ]
+        if released:
+            warnings.warn(
+                f"The payloads {released} have an ejection Event, but a Flight "
+                "flies the rocket as one body: they stay aboard for the whole "
+                "flight. Fly the rocket with Mission to release them.",
+                UserWarning,
+                stacklevel=3,
+            )
+
         # Determine if a point-mass model is used.
         is_point_mass = self.rocket._is_point_mass or (
             hasattr(self.rocket, "motor") and self.rocket.motor._is_point_mass
@@ -944,6 +961,28 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
         self.t, *self.y_sol = self.solution.raw_row(-1)
 
         self.__set_ode_solver(self.ode_solver)
+
+    def __validate_atol(self):
+        """Refuse an absolute tolerance of zero for a state variable that is
+        zero at the start of the flight. The relative tolerance gives such a
+        variable no tolerance either: LSODA fails on the first step and RK45
+        never finishes it.
+
+        Raises
+        ------
+        ValueError
+            If a state variable starts at zero and its absolute tolerance is
+            zero.
+        """
+        atol = np.asarray(self.atol)
+        initial_state = np.asarray(self.y_sol)
+        if atol.ndim > 0 and atol.shape != initial_state.shape:
+            return  # The solver reports the wrong shape.
+        if np.any((atol == 0) & (initial_state == 0)):
+            raise ValueError(
+                "The absolute tolerance (atol) must not be zero for a state "
+                "variable that is zero at the start of the flight."
+            )
 
     def __init_flight_state(self):
         """Initialize flight state variables."""
@@ -1162,7 +1201,10 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             self.__set_solver_bound(phase, node)
             phase.solver.status = "running"
             while phase.solver.status == "running":
-                self.__execute_solver_step(phase)
+                failure = self.__execute_solver_step(phase)
+                if phase.solver.status == "failed":
+                    self.__end_on_solver_failure(phase, phase_index, failure)
+                    break
                 self.__process_events(phase, phase_index)
                 self.__save_controls_to_last_row()
             if phase.over:
@@ -1174,6 +1216,29 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             last_phase = phase_index == len(self.flight_phases) - 2
             if phase.node < phase.time_bound or last_phase:
                 self.__run_node_events(phase, phase_index)
+
+    def __end_on_solver_failure(self, phase, phase_index, message):
+        """End the flight where the ODE solver failed.
+
+        A failed step leaves the solver at its last good step, with no state
+        to go on from: flying on would hold that state frozen until the next
+        phase, e.g. a parachute opening after its lag, and start that phase
+        from it. So the flight ends at its last stored row, as a terminating
+        event would end it, and the phases still to come are dropped. A phase
+        whose first step failed never ran: the stop takes its place, rather
+        than starting at the same time as it.
+        """
+        warnings.warn(
+            f"The ODE solver failed at t={self.t:.4f} s ({message}), so the "
+            "flight ends there, before landing. Other tolerances (rtol, atol) or "
+            "another ode_solver may get past it.",
+            UserWarning,
+            stacklevel=2,
+        )
+        ran = self.t > phase.t
+        self.flight_phases.flush_after(phase_index if ran else phase_index - 1)
+        self.flight_phases.add_phase(self.t, name="solver_failure_stop")
+        phase.over = True
 
     def __next_node(self, phase):
         """Return the next time node of ``phase``, the next time the solver
@@ -1231,11 +1296,20 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
             )
 
     def __execute_solver_step(self, phase):
-        """Execute one solver step and update simulation history."""
+        """Execute one solver step and update simulation history.
+
+        Returns
+        -------
+        str or None
+            The solver's message when the step failed, else None. A failed
+            step leaves the solver where it was, so nothing is stored.
+        """
         # Execute solver step, log solution and function evaluations
-        phase.solver.step()
-        self.solution._append_step([phase.solver.t, *phase.solver.y])
+        message = phase.solver.step()
         self.function_evaluations.append(phase.solver.nfev)
+        if phase.solver.status == "failed":
+            return message
+        self.solution._append_step([phase.solver.t, *phase.solver.y])
 
         # Update time and state
         self.t = phase.solver.t
@@ -1462,7 +1536,7 @@ class Flight:  # pylint: disable=too-many-instance-attributes, too-many-public-m
 
     @funcify_method("Time (s)", "Z (m)", "spline", "constant")
     def z(self):
-        """Rocket z position relative to the launch pad as a Function of
+        """Rocket z position (height above sea level) as a Function of
         time."""
         return self.solution["z"]
 

@@ -38,7 +38,7 @@ class StochasticNoseCone(StochasticModel):
     length : tuple, list, int, float
         Length of the nose cone in meters.
     kind : list[str]
-        List with a string representing the kind of nose cone.
+        Kind of the nose cone. This attribute can not be randomized.
     base_radius : tuple, list, int, float
         Nose cone base radius in meters.
     bluffness : tuple, list, int, float
@@ -50,13 +50,11 @@ class StochasticNoseCone(StochasticModel):
         List with the name of the NoseCone. This attribute can not be randomized.
     """
 
-    # TODO: Never vary the kind of the nose cone. Fixed parameter.
-
     def __init__(
         self,
         nosecone,
         length=None,
-        kind=None,  # TODO: Never vary the kind of the nose cone. Fixed parameter.
+        kind=None,
         base_radius=None,
         bluffness=None,
         rocket_radius=None,
@@ -75,6 +73,9 @@ class StochasticNoseCone(StochasticModel):
             NoseCone object to be used as a base for the Stochastic nose cone.
         length : tuple, list, int, float
             Length of the nose cone in meters.
+        kind : list[str], optional
+            Single-item list with the kind of the nose cone, e.g.
+            ``["ogive"]``. This is a fixed parameter and cannot be varied.
         base_radius : tuple, list, int, float
             Nose cone base radius in meters.
         bluffness : tuple, list, int, float
@@ -97,14 +98,15 @@ class StochasticNoseCone(StochasticModel):
 
     def _validate_kind(self, kind):
         """Validates the kind input. If the kind input argument is not None, it
-        must be a list of strings."""
+        must be a list of strings with a single value, since the kind of the
+        nose cone is a fixed parameter and cannot be varied."""
         if kind is not None:
-            # TODO: Never vary the kind of the nose cone. It is a fixed parameter.
             if not (
                 isinstance(kind, list)
                 and all(isinstance(member, str) for member in kind)
             ):
                 raise StochasticTypeError("`kind` must be a list of strings")
+            self._validate_fixed_parameter("kind", kind)
 
     def create_object(self):
         """Creates and returns a NoseCone object from the randomly generated
@@ -133,7 +135,7 @@ class StochasticTrapezoidalFins(StochasticModel):
         TrapezoidalFins object to be used for validation.
     n : list[int]
         List with an integer representing the number of fins. This attribute
-        can be randomized.
+        can not be randomized.
     root_chord : tuple, list, int, float
         Root chord of the fins in meters.
     tip_chord : tuple, list, int, float
@@ -149,7 +151,8 @@ class StochasticTrapezoidalFins(StochasticModel):
     sweep_angle : tuple, list, int, float
         Sweep angle of the fins in degrees.
     airfoil : list
-        List of tuples in the form of (airfoil file path, airfoil name).
+        List of (airfoil file path, angle unit) tuples, where the
+        angle unit is either "radians" or "degrees".
     name : list[str]
         List with the object name. This attribute can not be randomized.
     """
@@ -157,7 +160,7 @@ class StochasticTrapezoidalFins(StochasticModel):
     def __init__(
         self,
         trapezoidal_fins,
-        n=None,  # TODO: Never vary the number of fins. It is a fixed parameter.
+        n=None,
         root_chord=None,
         tip_chord=None,
         span=None,
@@ -177,6 +180,9 @@ class StochasticTrapezoidalFins(StochasticModel):
         ----------
         trapezoidal_fins : TrapezoidalFins
             TrapezoidalFins object to be used for validation.
+        n : list[int], optional
+            Single-item list with the number of fins, e.g. ``[4]``. This is a
+            fixed parameter and cannot be varied.
         root_chord : tuple, list, int, float
             Root chord of the fins in meters.
         tip_chord : tuple, list, int, float
@@ -192,10 +198,11 @@ class StochasticTrapezoidalFins(StochasticModel):
         sweep_angle : tuple, list, int, float
             Sweep angle of the fins in degrees.
         airfoil : list[tuple]
-            List of tuples in the form of (airfoil file path, airfoil name).
+            List of (airfoil file path, angle unit) tuples, where the
+            angle unit is either "radians" or "degrees".
         """
-        # TODO: never vary the number of fins. It is a fixed parameter.
         self._validate_positive_int_list("n", n)
+        self._validate_fixed_parameter("n", n)
         self._validate_airfoil(airfoil)
         super().__init__(
             trapezoidal_fins,
@@ -238,7 +245,7 @@ class StochasticEllipticalFins(StochasticModel):
         EllipticalFins object to be used for validation.
     n : list[int]
         List with an integer representing the number of fins. This attribute
-        can be randomized.
+        can not be randomized.
     root_chord : tuple, list, int, float
         Root chord of the fins in meters.
     span : tuple, list, int, float
@@ -248,7 +255,8 @@ class StochasticEllipticalFins(StochasticModel):
     cant_angle : tuple, list, int, float
         Cant angle of the fins in degrees.
     airfoil : list
-        List of tuples in the form of (airfoil file path, airfoil name).
+        List of (airfoil file path, angle unit) tuples, where the
+        angle unit is either "radians" or "degrees".
     name : list[str]
         List with the fins object name. This attribute can not be randomized.
     """
@@ -273,6 +281,9 @@ class StochasticEllipticalFins(StochasticModel):
         ----------
         elliptical_fins : EllipticalFins
             EllipticalFins object to be used for validation.
+        n : list[int], optional
+            Single-item list with the number of fins, e.g. ``[4]``. This is a
+            fixed parameter and cannot be varied.
         root_chord : tuple, list, int, float
             Root chord of the fins in meters.
         span : tuple, list, int, float
@@ -282,10 +293,11 @@ class StochasticEllipticalFins(StochasticModel):
         cant_angle : tuple, list, int, float
             Cant angle of the fins in degrees.
         airfoil : list[tuple]
-            List of tuples in the form of (airfoil file path, airfoil name).
+            List of (airfoil file path, angle unit) tuples, where the
+            angle unit is either "radians" or "degrees".
         """
-        # TODO: never vary the number of fins. It is a fixed parameter.
         self._validate_positive_int_list("n", n)
+        self._validate_fixed_parameter("n", n)
         self._validate_airfoil(airfoil)
         super().__init__(
             elliptical_fins,
@@ -325,7 +337,7 @@ class StochasticFreeFormFins(StochasticModel):
         FreeFormFins object to be used for validation.
     n : list[int]
         List with an integer representing the number of fins. This attribute
-        can be randomized.
+        can not be randomized.
     shape_points : tuple, list, numpy.ndarray, int, float
         The (x, y) points defining the fin outline, in meters. Unlike the other
         fin sets, this geometry is a whole list of points rather than a single
@@ -337,7 +349,8 @@ class StochasticFreeFormFins(StochasticModel):
     cant_angle : tuple, list, int, float
         Cant angle of the fins in degrees.
     airfoil : list
-        List of tuples in the form of (airfoil file path, airfoil name).
+        List of (airfoil file path, angle unit) tuples, where the
+        angle unit is either "radians" or "degrees".
     name : list[str]
         List with the fins object name. This attribute can not be randomized.
     """
@@ -371,6 +384,9 @@ class StochasticFreeFormFins(StochasticModel):
         ----------
         free_form_fins : FreeFormFins
             FreeFormFins object to be used for validation.
+        n : list[int], optional
+            Single-item list with the number of fins, e.g. ``[4]``. This is a
+            fixed parameter and cannot be varied.
         shape_points : tuple, list, numpy.ndarray, int, float, optional
             The (x, y) points defining the fin outline, in meters. The whole
             outline is perturbed as a block, since a fin shape is only
@@ -404,10 +420,11 @@ class StochasticFreeFormFins(StochasticModel):
         cant_angle : tuple, list, int, float, optional
             Cant angle of the fins in degrees.
         airfoil : list[tuple], optional
-            List of tuples in the form of (airfoil file path, airfoil name).
+            List of (airfoil file path, angle unit) tuples, where the
+            angle unit is either "radians" or "degrees".
         """
-        # TODO: never vary the number of fins. It is a fixed parameter.
         self._validate_positive_int_list("n", n)
+        self._validate_fixed_parameter("n", n)
         self._validate_airfoil(airfoil)
         shape_points = self._validate_shape_points(shape_points)
         super().__init__(
@@ -759,6 +776,8 @@ class StochasticRailButtons(StochasticModel):
         Distance between the buttons in meters.
     angular_position : tuple, list, int, float
         Angular position of the buttons in degrees.
+    button_height : tuple, list, int, float
+        Height of the buttons in meters.
     name : list[str]
         List with the name of the object. This attribute can not be randomized.
     """
@@ -768,6 +787,7 @@ class StochasticRailButtons(StochasticModel):
         rail_buttons=None,
         buttons_distance=None,
         angular_position=None,
+        button_height=None,
     ):
         """Initializes the Stochastic RailButtons class.
 
@@ -783,13 +803,21 @@ class StochasticRailButtons(StochasticModel):
             Distance between the buttons in meters.
         angular_position : tuple, list, int, float
             Angular position of the buttons in degrees.
+        button_height : tuple, list, int, float
+            Height of the buttons in meters.
         """
         super().__init__(
             rail_buttons,
             buttons_distance=buttons_distance,
             angular_position=angular_position,
+            button_height=button_height,
             name=None,
         )
+        if isinstance(self.button_height, tuple) and self.button_height[0] is None:
+            raise StochasticValueError(
+                "'button_height': the rail buttons have no height, so give it as "
+                "(nominal, standard_deviation)."
+            )
 
     def create_object(self):
         """Creates and returns a RailButtons object from the randomly generated

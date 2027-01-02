@@ -1,6 +1,7 @@
 """Release regressions exercised through real Monte Carlo flights."""
 
 import json
+import warnings
 
 import matplotlib.pyplot as plt
 import pytest
@@ -127,7 +128,10 @@ def test_seed_warnings_name_the_caller_of_simulate_convergence(release_study):
     release_study.environment._set_stochastic(42)
     with pytest.warns(UserWarning, match="object seeds") as caught:
         release_study.simulate_convergence(
-            target_attribute="max_speed", max_simulations=2, batch_size=2
+            target_attribute="max_speed",
+            max_simulations=2,
+            batch_size=2,
+            min_simulations=2,
         )
     assert caught[0].filename == __file__
 
@@ -138,7 +142,10 @@ def test_seed_warnings_name_the_caller_of_simulate_convergence(release_study):
         _write_rows(path, rows)
     with pytest.warns(UserWarning, match="legacy") as caught:
         release_study.simulate_convergence(
-            target_attribute="max_speed", max_simulations=3, batch_size=1
+            target_attribute="max_speed",
+            max_simulations=3,
+            batch_size=1,
+            min_simulations=2,
         )
     assert [w.filename for w in caught if "legacy" in str(w.message)] == [__file__]
 
@@ -184,9 +191,10 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
         tolerance=1e-12,
         max_simulations=4,
         batch_size=2,
+        min_simulations=2,
         random_seed=42,
     )
-    expected = [row["mass"] for row in _rows(release_study.input_file)]
+    expected = _rows(release_study.input_file)
     release_study.simulate(0, append=False, random_seed=42)
 
     release_study.simulate_convergence(
@@ -194,10 +202,113 @@ def test_convergence_seed_reproduces_inputs_across_batch_sizes(release_study):
         tolerance=1e-12,
         max_simulations=4,
         batch_size=4,
+        min_simulations=2,
         random_seed=42,
     )
 
-    assert [row["mass"] for row in _rows(release_study.input_file)] == expected
+    assert _rows(release_study.input_file) == expected
+
+
+def _converge_by_threes(
+    study,
+    random_seed=None,
+    parallel=False,
+    tolerance=1e-12,
+    max_simulations=12,
+):
+    history = study.simulate_convergence(
+        target_attribute="max_speed",
+        tolerance=tolerance,
+        max_simulations=max_simulations,
+        batch_size=3,
+        parallel=parallel,
+        n_workers=2 if parallel else None,
+        min_simulations=2,
+        random_seed=random_seed,
+    )
+    return history, _rows(study.input_file)
+
+
+def test_the_same_seed_gives_back_the_same_study(release_study):
+    """The same seed draws the same inputs and stops after the same batch."""
+    widths, _ = _converge_by_threes(release_study, random_seed=42)
+    assert widths[1] < widths[0]  # so a tolerance between them stops batch two
+    tolerance = (widths[0] + widths[1]) / 2
+    release_study.simulate(0, append=False, random_seed=42)
+    first = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    release_study.simulate(0, append=False, random_seed=42)
+
+    again = _converge_by_threes(release_study, random_seed=42, tolerance=tolerance)
+    assert again == first
+    assert len(first[0]) == 2  # stopped on the tolerance, not on max_simulations
+
+
+def test_an_unseeded_study_repeats_from_the_seed_it_recorded(release_study):
+    """The seed a study draws for itself reproduces it, widths included."""
+    first = _converge_by_threes(release_study)
+    recorded = first[1][0]["seed"]
+    release_study.simulate(0, append=False, random_seed=recorded)
+
+    assert _converge_by_threes(release_study, random_seed=recorded) == first
+
+
+def test_a_parallel_study_stops_where_a_serial_one_does(release_study):
+    """Workers finish in any order, and the widths must not follow it."""
+    # Two batches, so workers start only twice; the second width already
+    # depends on the order the rows arrive in.
+    serial, _ = _converge_by_threes(release_study, 42, max_simulations=6)
+    release_study.simulate(0, append=False, random_seed=42)
+
+    parallel, _ = _converge_by_threes(release_study, 42, True, max_simulations=6)
+    assert parallel == pytest.approx(serial, rel=1e-9)
+
+
+def test_rows_logged_out_of_order_give_the_serial_widths(release_study):
+    """The same check without depending on which worker finishes first."""
+    serial, _ = _converge_by_threes(release_study, random_seed=42)
+    release_study.simulate(3, append=False, random_seed=42, include_function_data=False)
+    for log in (release_study.input_file, release_study.output_file):
+        _write_rows(log, _rows(log)[::-1])
+
+    assert _converge_by_threes(release_study, random_seed=42)[0] == serial[1:]
+
+
+def test_logs_written_out_of_order_are_read_back_by_index(release_study):
+    """Any read of the logs, not only the convergence loop, sees index order."""
+    release_study.simulate(4, random_seed=42, include_function_data=False)
+    expected = release_study.estimate_confidence_interval("max_speed", random_state=1)
+    for log in (release_study.input_file, release_study.output_file):
+        _write_rows(log, _rows(log)[::-1])
+
+    release_study.import_inputs(release_study.input_file)
+    release_study.import_outputs(release_study.output_file)
+    assert [row["index"] for row in release_study.inputs_log] == [0, 1, 2, 3]
+    assert [row["index"] for row in release_study.outputs_log] == [0, 1, 2, 3]
+    assert (
+        release_study.estimate_confidence_interval("max_speed", random_state=1)
+        == expected
+    )
+
+
+def test_finished_convergence_study_rejects_a_different_seed(release_study):
+    """A study that needs no more batches still refuses a seed it was not run with."""
+    kwargs = {
+        "target_attribute": "max_speed",
+        "tolerance": 1e-12,
+        "max_simulations": 4,
+        "batch_size": 2,
+        "min_simulations": 2,
+    }
+    release_study.simulate_convergence(random_seed=42, **kwargs)
+
+    with warnings.catch_warnings():
+        # A rejected call must not first announce that nothing was run.
+        warnings.filterwarnings("error", message="The logs already hold")
+        with pytest.raises(ValueError, match="different root seed"):
+            release_study.simulate_convergence(random_seed=7, **kwargs)
+    for seed in (42, None):
+        with pytest.warns(UserWarning, match="nothing was run"):
+            assert release_study.simulate_convergence(random_seed=seed, **kwargs) == []
 
 
 def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):
@@ -214,9 +325,35 @@ def test_convergence_reads_the_checkpoint_once(release_study, monkeypatch):
         tolerance=1e-12,
         max_simulations=4,
         batch_size=1,
+        min_simulations=2,
     )
 
     assert not reads  # the logs are the ones the first simulate wrote
+    assert sorted(row["index"] for row in _rows(release_study.input_file)) == [
+        0,
+        1,
+        2,
+        3,
+    ]
+
+
+def test_convergence_with_a_batch_size_of_one_waits_for_a_second_result(
+    release_study,
+):
+    """A fresh ``batch_size=1`` study must not bootstrap a lone result."""
+    history = release_study.simulate_convergence(
+        target_attribute="max_speed",
+        tolerance=1e-12,
+        max_simulations=4,
+        batch_size=1,
+        min_simulations=2,
+        random_seed=1,
+    )
+
+    assert release_study.num_of_loaded_sims == 4
+    # One width per batch that had two results to bootstrap: the batches that
+    # ended at 2, 3 and 4 rows.
+    assert len(history) == 3
     assert sorted(row["index"] for row in _rows(release_study.input_file)) == [
         0,
         1,

@@ -283,7 +283,7 @@ class NoseCone(_BarrowmanSurface):
                 self.y_nosecone = Function(lambda x: x * self.base_radius / self.length)
 
             case "lvhaack":
-                self.k = 0.563
+                self.k = 7 / 16
 
                 def theta_lvhaack(x):
                     return np.arccos(1 - 2 * max(min(x / self.length, 1), 0))
@@ -341,7 +341,7 @@ class NoseCone(_BarrowmanSurface):
                     )
                 )
             case "parabolic":
-                self.k = 0.5
+                self.k = 7 / 15
                 self.y_nosecone = Function(
                     lambda x: (
                         self.base_radius

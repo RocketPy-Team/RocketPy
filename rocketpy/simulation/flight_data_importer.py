@@ -9,7 +9,7 @@ from os.path import isfile, join
 import numpy as np
 
 from rocketpy.mathutils import Function
-from rocketpy.units import UNITS_CONVERSION_DICT
+from rocketpy.units import convert_to_base_unit
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,12 @@ FLIGHT_LABEL_MAP = {
     "z": "Position z (m)",
 }
 
+# Used to reject units of another quantity that are easily given by mistake,
+# such as "m" (meter) for a time or "g" (gram) for an acceleration.
+TIME_UNITS = ("s", "min", "h", "d")
+MASS_AND_ANGLE_UNITS = ("mg", "g", "kg", "lb", "rad", "deg", "grad")
+ACCELERATION_ATTRIBUTES = ("acceleration", "ax", "ay", "az")
+
 
 class FlightDataImporter:
     """A class used to import flight data from a .csv or .txt file and build an
@@ -80,11 +86,16 @@ class FlightDataImporter:
             dictionary keys must be the original column names and the values
             must be the desired column names.
         units : dict, optional
-            A dictionary mapping column names to desired units.
+            A dictionary mapping column names to the units of their data.
             Defaults to None, which will consider that all the data is in SI.
             The dictionary keys must be the original column names and the
             values must be the units of the data in the column. There is no need
             to specify the units for a column that is already in SI.
+            The supported units are the ones in
+            ``rocketpy.units.UNITS_CONVERSION_DICT``, plus "K", "degC" and
+            "degF" for temperatures, which are converted to K. The time column
+            is converted to seconds. Note that "g" is gram: accelerations in
+            multiples of standard gravity must use "gs".
         interpolation : str, optional
             The interpolation method to use for missing data.
             Defaults to "linear", see rocketpy.mathutils.Function for more
@@ -97,6 +108,13 @@ class FlightDataImporter:
             The delimiter used in the data file. Defaults to ",".
         encoding : str, optional
             The encoding of the data file. Defaults to "utf-8".
+
+        Raises
+        ------
+        ValueError
+            If a unit is not supported, if it is not a time unit for the time
+            column, or if it is a mass or angle unit for the ``acceleration``,
+            ``ax``, ``ay`` and ``az`` columns.
 
         Notes
         -----
@@ -200,9 +218,9 @@ class FlightDataImporter:
         ]
 
     def __define_time_column(self, filepath):
-        """Defines the time column of the data frame. The time column must be in
-        seconds and must be named 'time'. Alternatively, you can specify the
-        time column using the 'columns_map' argument.
+        """Defines the time column of the data frame. The time column must be
+        named 'time'. Alternatively, you can specify the time column using the
+        'columns_map' argument.
 
         Parameters
         ----------
@@ -228,11 +246,62 @@ class FlightDataImporter:
             return None
         raise ValueError(
             "Unable to determine the time column, please specify it. The time column "
-            + "must be in seconds and must be named 'time'. Alternatively, you "
+            + "must be named 'time'. Alternatively, you "
             + "can specify the time column using the 'columns_map' argument. "
             + "Available columns are: "
             + str(self._columns[filepath])
         )
+
+    @staticmethod
+    def __convert_to_si(values, name, unit):
+        """Converts the values of a column to SI.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            The values of the column, which are not modified.
+        name : str
+            The name of the attribute the column is saved to.
+        unit : str
+            The unit of the values.
+
+        Returns
+        -------
+        numpy.ndarray
+            The values in SI.
+
+        Raises
+        ------
+        ValueError
+            If the unit is not supported or does not fit the attribute.
+        """
+        converted = convert_to_base_unit(values, unit)
+        if name == "time" and unit not in TIME_UNITS:
+            raise ValueError(
+                f"Unit '{unit}' can't be used for '{name}'. "
+                f"The accepted units are: {', '.join(TIME_UNITS)}."
+            )
+        if name in ACCELERATION_ATTRIBUTES and unit in MASS_AND_ANGLE_UNITS:
+            raise ValueError(
+                f"Unit '{unit}' can't be used for '{name}'. "
+                "Use 'gs' for multiples of standard gravity."
+            )
+        logger.debug("Attribute '%s' converted from %s to SI", name, unit)
+        return converted
+
+    def __extract_finite_column(self, filepath, col, name, times, units):
+        """Extract one column as finite (time, value) pairs, or None to skip."""
+        try:
+            col_idx = self._original_columns[filepath].index(col)
+        except ValueError:
+            return None
+        values = self._data[filepath][:, col_idx]
+        if units and col in units:
+            values = self.__convert_to_si(values, name, units[col])
+        keep = np.isfinite(times) & np.isfinite(values)
+        if not keep.any():
+            return None
+        return np.column_stack((times[keep], values[keep]))
 
     def __create_attributes(self, filepath, interpolation, extrapolation):
         """Creates the attributes to emulate a Flight object.
@@ -251,7 +320,8 @@ class FlightDataImporter:
         Raises
         ------
         ValueError
-            If the time column is not found in the header of the file.
+            If the time column is not found in the header of the file, or if a
+            unit is not supported or does not fit its column.
         """
         time_col = self._time_cols[filepath]
         units = self._units[filepath]
@@ -267,6 +337,8 @@ class FlightDataImporter:
                 + "The available columns are:"
                 + str(self._original_columns[filepath])
             ) from e
+        if units and time_col in units:
+            times = self.__convert_to_si(times, "time", units[time_col])
 
         created = []
         for col, name in self._columns_map[filepath].items():
@@ -275,27 +347,16 @@ class FlightDataImporter:
                 created.append(name)
                 continue
 
-            # Find the index of the current column in the filtered data
-            try:
-                col_idx = self._original_columns[filepath].index(col)
-            except ValueError:
-                # Unable to find the column in the header of the file
+            samples = self.__extract_finite_column(filepath, col, name, times, units)
+            if samples is None:
                 continue
-
-            # Extract values for the current column
-            values = self._data[filepath][:, col_idx]
-
-            # Convert units if necessary
-            if units and col in units:
-                values /= UNITS_CONVERSION_DICT[units[col]]
-                logger.debug("Attribute '%s' converted from %s to SI", name, units[col])
 
             # Create Function object and set as attribute
             setattr(
                 self,
                 name,
                 Function(
-                    np.column_stack((times, values)),
+                    samples,
                     "Time (s)",
                     FLIGHT_LABEL_MAP.get(name, name),
                     interpolation,
@@ -329,8 +390,9 @@ class FlightDataImporter:
             A dictionary mapping column names to desired column names.
             Defaults to None, which will keep the original column names.
         units : dict, optional
-            A dictionary mapping column names to desired units.
+            A dictionary mapping column names to the units of their data.
             Defaults to None, which will consider that all the data is in SI.
+            See the class constructor for the supported units.
         interpolation : str, optional
             The interpolation method to use for missing data.
             Defaults to "linear", see rocketpy.mathutils.Function for more
@@ -347,6 +409,12 @@ class FlightDataImporter:
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If a unit is not supported, or does not fit its column. See the
+            class constructor for details.
 
         Notes
         -----
@@ -366,7 +434,7 @@ class FlightDataImporter:
             self._files.extend(list_of_files)
 
         # Loop through the files and read each of them
-        for filepath in self._files:
+        for filepath in list_of_files:
             self._units[filepath] = units
             self._columns_map[filepath] = columns_map
             self._encodings[filepath] = encoding

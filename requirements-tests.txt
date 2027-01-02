@@ -4,3 +4,5 @@ pandas
 numericalunits==1.25
 pylint
 ruff>=0.9
+# dill 0.4.1 cannot pickle functions on Python 3.15. Drop this once 0.4.2 is out.
+dill @ git+https://github.com/uqfoundation/dill@d891900454f8094de1b20884add75f98bb7ee603 ; python_version >= "3.15"
