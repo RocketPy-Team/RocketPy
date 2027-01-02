@@ -177,10 +177,14 @@ Simulation Control Parameters
 
 .. note::
 
-    These time control parameters can significantly help with integration stability \
-    in challenging simulation cases. This is particularly useful for liquid and \
+    ``max_time_step`` can significantly help with integration stability in \
+    challenging simulation cases. This is particularly useful for liquid and \
     hybrid motors, which often have more complex thrust curves and transient \
     behaviors that can cause numerical integration difficulties.
+
+    ``min_time_step`` is not a stability aid: SciPy 1.17 and 1.18 ignore it \
+    with the default solver, and where it is applied, the flight ends early if \
+    the solver needs a smaller step.
 
 **Accuracy Control:**
 

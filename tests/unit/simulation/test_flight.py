@@ -1,15 +1,19 @@
 import json
 import os
+import warnings
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import matplotlib as plt
 import numpy as np
 import pytest
+import scipy
 from scipy import optimize
+from scipy.integrate import LSODA
 
 from rocketpy import Components, Environment, Flight, Function, Rocket
 from rocketpy.simulation import FlightDataExporter
+from rocketpy.simulation import flight as flight_module
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -1274,3 +1278,233 @@ def test_atol_of_wrong_length_is_reported_as_such(calisto, example_plain_env, at
     """The message must name the length, not the zeros."""
     with pytest.raises(ValueError, match="wrong shape"):
         Flight(calisto, example_plain_env, rail_length=5.2, max_time=1, atol=atol)
+
+
+def test_lsoda_min_step_probe_matches_the_installed_scipy():
+    """SciPy 1.17 and 1.18 drop LSODA's min_step (scipy/scipy#25827)."""
+    dropped = scipy.__version__.split(".")[:2] in (["1", "17"], ["1", "18"])
+
+    assert flight_module._lsoda_takes_min_step() == (not dropped)
+
+
+def test_min_time_step_is_applied_or_reported(calisto, example_plain_env):
+    """A minimum step above what the flight needs must not pass in silence:
+    either SciPy drops it, or the solver fails on it."""
+    with pytest.warns(UserWarning, match=r"min_time_step=0\.05 s"):
+        flight = Flight(
+            calisto,
+            example_plain_env,
+            rail_length=5.2,
+            terminate_on_apogee=True,
+            min_time_step=0.05,
+        )
+
+    assert np.all(np.diff([row[0] for row in flight.solution]) > 0)
+
+
+def test_dropped_min_time_step_is_warned_about_once(
+    calisto, example_plain_env, monkeypatch
+):
+    """A flight has several phases, each with its own solver, but the option is
+    only reported once."""
+    monkeypatch.setattr(flight_module, "_lsoda_takes_min_step", lambda: False)
+
+    with pytest.warns(UserWarning) as record:
+        Flight(
+            calisto,
+            example_plain_env,
+            rail_length=5.2,
+            terminate_on_apogee=True,
+            min_time_step=1e-6,
+        )
+
+    assert sum("has no effect" in str(w.message) for w in record) == 1
+
+
+@pytest.mark.parametrize(
+    "min_time_step, ode_solver", [(0, "LSODA"), (0, "RK45"), (1e-6, "RK45")]
+)
+def test_no_min_time_step_warning_by_default_or_for_other_solvers(
+    calisto, example_plain_env, monkeypatch, min_time_step, ode_solver
+):
+    """The warning is about LSODA dropping a value the user has set. SciPy has
+    its own for the other solvers, which also needs a value to be set."""
+    monkeypatch.setattr(flight_module, "_lsoda_takes_min_step", lambda: False)
+
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        Flight(
+            calisto,
+            example_plain_env,
+            rail_length=5.2,
+            max_time=1,
+            min_time_step=min_time_step,
+            ode_solver=ode_solver,
+        )
+
+    messages = [str(w.message) for w in record]
+    assert not any("has no effect" in m for m in messages)
+    assert any("have no effect" in m for m in messages) == (min_time_step > 0)
+
+
+@pytest.mark.parametrize("min_time_step", [0, 1e-6])
+def test_a_failed_solver_step_ends_the_flight_where_it_failed(
+    flight_calisto_robust,
+    calisto_robust,
+    example_spaceport_env,
+    monkeypatch,
+    min_time_step,
+):
+    """The failed step must not be stored, nor the later phases run. Here the
+    solver fails while the drogue is still opening. The message blames
+    ``min_time_step`` only if it was set."""
+    fail_at = flight_calisto_robust.apogee_time + 0.5
+    drogue_opens = flight_calisto_robust.parachute_events[0][0] + 1.5
+
+    class FailsAfterApogee(LSODA):
+        """LSODA whose steps fail once it is past ``fail_at``."""
+
+        def _step_impl(self):
+            if self.t >= fail_at and self.t_old is not None:
+                return False, "repeated convergence failures"
+            return super()._step_impl()
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", FailsAfterApogee)
+    monkeypatch.setattr(flight_module, "_lsoda_takes_min_step", lambda: True)
+
+    with pytest.warns(
+        UserWarning,
+        match=r"solver failed at t=\d+\.\d+ s \(repeated convergence failures\)",
+    ) as record:
+        flight = Flight(
+            calisto_robust,
+            example_spaceport_env,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+            min_time_step=min_time_step,
+        )
+
+    times = [row[0] for row in flight.solution]
+    warning = next(w for w in record if "solver failed" in str(w.message))
+    assert np.all(np.diff(times) > 0)
+    assert fail_at <= flight.t_final < drogue_opens
+    assert times[-1] == flight.t_final
+    assert flight.flight_phases[-1].t == flight.t_final
+    assert flight.x(flight.t_final) == pytest.approx(flight.solution[-1][1])
+    assert ("likely cause" in str(warning.message)) == (min_time_step > 0)
+    assert warning.filename == __file__
+
+
+def test_a_solver_failing_on_the_first_step_of_the_flight_raises(
+    calisto_robust, example_spaceport_env, monkeypatch
+):
+    """There is no flight to return, so the solver's message must be raised."""
+
+    class AlwaysFails(LSODA):
+        """LSODA that never completes a step."""
+
+        def _step_impl(self):
+            return False, "repeated convergence failures"
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", AlwaysFails)
+
+    with pytest.raises(
+        RuntimeError, match=r"first step .*repeated convergence failures"
+    ):
+        Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
+
+
+def test_the_lsoda_reason_replaces_its_generic_step_message(
+    calisto_robust, example_spaceport_env, monkeypatch
+):
+    """SciPy returns one message for every LSODA failure, and keeps the reason
+    on the integrator."""
+
+    class AlwaysFails(LSODA):
+        """LSODA that fails as SciPy does on repeated convergence failures."""
+
+        def _step_impl(self):
+            self._lsoda_solver._integrator.istate = -5
+            return False, "Unexpected istate in LSODA."
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", AlwaysFails)
+
+    with pytest.raises(RuntimeError, match="Repeated convergence failures"):
+        Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
+
+
+def test_missing_lsoda_internals_keep_the_solver_message(
+    calisto_robust, example_spaceport_env, monkeypatch
+):
+    """The reason is read from private SciPy attributes, which may be renamed."""
+
+    class AlwaysFails(LSODA):
+        """LSODA without the private solver, as after a SciPy rename."""
+
+        def _step_impl(self):
+            del self._lsoda_solver
+            return False, "Unexpected istate in LSODA."
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", AlwaysFails)
+
+    with pytest.raises(RuntimeError, match="Unexpected istate in LSODA"):
+        Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
+
+
+def test_a_solver_failing_on_the_second_step_of_the_flight_ends_it_there(
+    calisto_robust, example_spaceport_env, monkeypatch
+):
+    """A single good step is enough for a flight, parachute signals included."""
+
+    class FailsSecondStep(LSODA):
+        """LSODA that completes a single step."""
+
+        def _step_impl(self):
+            if self.t_old is not None:
+                return False, "repeated convergence failures"
+            return super()._step_impl()
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", FailsSecondStep)
+
+    with pytest.warns(UserWarning, match="solver failed"):
+        flight = Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
+
+    assert len(flight.solution) == 2
+    assert flight.t_final == flight.solution[-1][0] > 0
+    assert all(p.clean_pressure_signal for p in calisto_robust.parachutes)
+
+
+def test_a_solver_failing_on_the_first_step_of_a_phase_ends_the_flight_there(
+    calisto_robust, example_spaceport_env, monkeypatch, caplog
+):
+    """A solver can fail before making any progress on a later phase. The
+    flight ends where that phase starts, with no message about phases starting
+    together."""
+
+    class FailsFirstStep(LSODA):
+        """LSODA whose first step fails, except at the start of the flight."""
+
+        def _step_impl(self):
+            if self.t_old is None and self.t > 0:
+                return False, "repeated convergence failures"
+            return super()._step_impl()
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", FailsFirstStep)
+
+    with pytest.warns(
+        UserWarning, match=r"solver failed .*repeated convergence failures"
+    ):
+        flight = Flight(
+            calisto_robust,
+            example_spaceport_env,
+            rail_length=5.2,
+            inclination=85,
+            heading=0,
+        )
+
+    times = [row[0] for row in flight.solution]
+    assert np.all(np.diff(times) > 0)
+    assert flight.t_final == times[-1] > 0
+    assert flight.flight_phases[-1].t == flight.t_final
+    assert "starting together" not in caplog.text
