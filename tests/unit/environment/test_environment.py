@@ -509,6 +509,44 @@ def test_location_set_location_saves_location(latitude, longitude, example_plain
     assert example_plain_env.longitude == longitude
 
 
+def test_set_location_updates_location_dependent_attributes():
+    """Tests that set_location gives the same Earth radius, rotation vector,
+    UTM coordinates and default gravity as an Environment created at the new
+    location."""
+    # Arrange
+    env = Environment()
+    latitude, longitude = 32.988528, -106.975056
+    expected = Environment(latitude=latitude, longitude=longitude)
+
+    # Act
+    env.set_location(latitude, longitude)
+
+    # Assert
+    assert env.earth_radius == pytest.approx(expected.earth_radius)
+    npt.assert_allclose(env.earth_rotation_vector, expected.earth_rotation_vector)
+    assert env.initial_utm_zone == expected.initial_utm_zone
+    assert env.initial_utm_letter == expected.initial_utm_letter
+    assert env.initial_hemisphere == expected.initial_hemisphere
+    assert env.initial_east == pytest.approx(expected.initial_east)
+    assert env.initial_north == pytest.approx(expected.initial_north)
+    assert env.gravity(0) == pytest.approx(expected.gravity(0))
+    assert env.gravity(5000) == pytest.approx(expected.gravity(5000))
+
+
+def test_set_location_keeps_user_defined_gravity():
+    """Tests that a gravity model given in the constructor is not replaced
+    when the location changes."""
+    # Arrange
+    env = Environment(gravity=9.0)
+
+    # Act
+    env.set_location(-21.96, -47.48)
+
+    # Assert
+    assert env.gravity(0) == pytest.approx(9.0)
+    assert env.gravity(5000) == pytest.approx(9.0)
+
+
 @pytest.mark.parametrize("elevation", [(0), (100), (1000), (100000)])
 def test_elevation_set_elevation_saves_elevation(elevation, example_plain_env):
     """Tests the wether the 'set_elevation' method within the Environment class

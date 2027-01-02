@@ -476,7 +476,9 @@ class Environment:
         self.__initialize_utm_coordinates()
         self.__set_earth_rotation_vector()
 
-        # Set the gravity model
+        # Set the gravity model. Remember whether the user chose it, because the
+        # default gravity depends on the location and set_location updates it.
+        self._user_defined_gravity = gravity is not None
         self.gravity = self.set_gravity_model(gravity)
 
     def __initialize_constants(self):
@@ -564,6 +566,19 @@ class Environment:
             semi_major_axis=self.ellipsoid.semi_major_axis,
             flattening=self.ellipsoid.flattening,
         )
+
+    def __update_location_dependent_attributes(self):
+        """Recomputes the values that depend on the launch site: Earth geometry
+        and radius, UTM coordinates, Earth rotation vector and, unless the user
+        gave a gravity model, the default gravity model."""
+        self.__initialize_earth_geometry(self.datum)
+        self.__initialize_utm_coordinates()
+        self.__set_earth_rotation_vector()
+        if not self._user_defined_gravity:
+            # The default gravity is cached as a Function, drop it so it is
+            # rebuilt for the new latitude.
+            self.__dict__.pop("somigliana_gravity", None)
+            self.gravity = self.set_gravity_model(None)
 
     def __initialize_utm_coordinates(self):
         """Store launch site coordinates referenced to UTM projection system."""
@@ -1256,6 +1271,12 @@ class Environment:
         Returns
         -------
         None
+
+        Notes
+        -----
+        The Earth geometry, UTM coordinates, Earth rotation vector and the
+        default gravity model are updated to the new location. A gravity model
+        given by the user in the constructor is kept.
         """
 
         if not isinstance(latitude, NUMERICAL_TYPES) and isinstance(
@@ -1266,6 +1287,12 @@ class Environment:
         # Store latitude and longitude
         self.latitude = latitude
         self.longitude = longitude
+
+        # Update the location dependent values before the atmosphere is reloaded,
+        # since the Earth radius is used to convert heights. During __init__ these
+        # are computed afterwards, so they are skipped here.
+        if hasattr(self, "ellipsoid"):
+            self.__update_location_dependent_attributes()
 
         # Update atmospheric conditions if atmosphere type is Forecast,
         # Reanalysis or Ensemble
