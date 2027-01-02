@@ -1434,6 +1434,24 @@ def test_the_lsoda_reason_replaces_its_generic_step_message(
         Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
 
 
+def test_missing_lsoda_internals_keep_the_solver_message(
+    calisto_robust, example_spaceport_env, monkeypatch
+):
+    """The reason is read from private SciPy attributes, which may be renamed."""
+
+    class AlwaysFails(LSODA):
+        """LSODA without the private solver, as after a SciPy rename."""
+
+        def _step_impl(self):
+            del self._lsoda_solver
+            return False, "Unexpected istate in LSODA."
+
+    monkeypatch.setitem(flight_module.ODE_SOLVER_MAP, "LSODA", AlwaysFails)
+
+    with pytest.raises(RuntimeError, match="Unexpected istate in LSODA"):
+        Flight(calisto_robust, example_spaceport_env, rail_length=5.2)
+
+
 def test_a_solver_failing_on_the_second_step_of_the_flight_ends_it_there(
     calisto_robust, example_spaceport_env, monkeypatch
 ):

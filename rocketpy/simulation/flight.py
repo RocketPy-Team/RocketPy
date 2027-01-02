@@ -847,9 +847,11 @@ class Flight:
         """
         if self.__is_lsoda:
             # SciPy's step message is the same for every LSODA failure
-            integrator = phase.solver._lsoda_solver._integrator
-            if (integrator.istate or 0) < 0:
-                message = integrator.messages.get(integrator.istate, message)
+            solver = getattr(phase.solver, "_lsoda_solver", None)
+            integrator = getattr(solver, "_integrator", None)
+            istate = getattr(integrator, "istate", None)
+            if istate is not None and istate < 0:
+                message = integrator.messages.get(istate, message)
         hint = (
             f" min_time_step={self.min_time_step} s is a likely cause: the solver "
             "gives up when it needs a smaller step."
