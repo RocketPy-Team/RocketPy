@@ -763,9 +763,14 @@ class Flight:
                     if self.__check_simulation_events(phase, phase_index, node_index):
                         break  # Stop if simulation termination event occurred
 
-                    # Process overshootable time nodes if enabled
-                    if self.time_overshoot and self.__process_overshootable_nodes(
-                        phase, phase_index, node_index
+                    # Process overshootable time nodes if enabled. If the step ends
+                    # exactly at the apogee, its samples were already processed
+                    if (
+                        self.time_overshoot
+                        and self.t != self.apogee_time
+                        and self.__process_overshootable_nodes(
+                            phase, phase_index, node_index
+                        )
                     ):
                         break
 
@@ -999,7 +1004,7 @@ class Flight:
         Deploying there would swap the rail dynamics for free flight, so the
         rocket would sink into the ground or lose the parachute at rail exit.
         The error is raised at rail exit, once that time is known, or at the end of
-        the simulation if the rocket never leaves the rail.
+        the simulation if it ends before the rocket leaves the rail.
         """
         if len(self.out_of_rail_state) > 1:
             return False
@@ -1008,12 +1013,15 @@ class Flight:
 
     def __raise_if_triggered_on_rail(self):
         """Raise if a parachute trigger fired on the rail. Called at rail exit, or
-        at the end of a simulation in which the rocket never left the rail."""
+        at the end of a simulation that ended before the rocket left it."""
         if not self._triggered_on_rail:
             return
         parachute, t = self._triggered_on_rail[0]
         if len(self.out_of_rail_state) == 1:
-            reason = "but the rocket never leaves the rail."
+            reason = (
+                f"but the flight ends at {round(self.t, 3):g} s, "
+                "before the rocket leaves the rail."
+            )
         else:
             reason = (
                 f"before the rocket leaves the rail at "
@@ -1283,9 +1291,9 @@ class Flight:
             phase.time_nodes.add_node(self.t, [], [], [])
             phase.solver.status = "finished"
             return True
-        elif t_root > self.solution[-2][0]:
+        elif self.solution[-2][0] < t_root < self.solution[-1][0]:
             # adding the apogee state to solution increases accuracy
-            # we can only do this if the apogee is not the first state
+            # we can only do this if the apogee is not at either end of the step
             self.solution.insert(-1, [t_root, *self.apogee_state])
         return False
 

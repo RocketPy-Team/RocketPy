@@ -1216,10 +1216,26 @@ def test_trigger_on_the_rail_is_refused_if_rocket_never_leaves_it(
         ValueError,
         match=(
             r"Parachute 'early' is set to deploy at 0\.5 s, "
-            r"but the rocket never leaves the rail"
+            r"but the flight ends at 30 s, before the rocket leaves the rail"
         ),
     ):
         _fly(rocket, example_plain_env, max_time=30, time_overshoot=time_overshoot)
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+def test_trigger_on_the_rail_is_refused_if_flight_ends_on_it(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    """The rocket would leave the rail at about 0.36 s, but max_time comes first."""
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, ("time", 0.1))
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Parachute 'early' is set to deploy at 0\.1 s, "
+            r"but the flight ends at 0\.2 s, before the rocket leaves the rail"
+        ),
+    ):
+        _fly(rocket, example_plain_env, max_time=0.2, time_overshoot=time_overshoot)
 
 
 @pytest.mark.parametrize("time_overshoot", [True, False])
@@ -1273,7 +1289,27 @@ def test_time_trigger_just_before_apogee_deploys_on_time(
 
     assert [t for t, _ in flight.parachute_events] == pytest.approx([t_deploy])
     assert flight.apogee_time > t_deploy
-    assert np.all(np.diff(flight.solution_array[:, 0]) >= 0)
+    assert np.all(np.diff(flight.solution_array[:, 0]) > 0)
+
+
+def test_apogee_at_the_end_of_a_solver_step_is_not_repeated(
+    calisto_motorless, cesaroni_m1670, example_plain_env, monkeypatch
+):
+    """The apogee can be found exactly at the end of the solver step. That time
+    is already in the solution, and the samples of the step come only once."""
+    monkeypatch.setattr(
+        Flight,
+        "_Flight__root_find_apogee_time",
+        lambda flight, _phase: flight.solution[-1][0],
+    )
+    rocket = _calisto_with_early_chute(
+        calisto_motorless, cesaroni_m1670, lambda p, h, y: False
+    )
+    flight = _fly(rocket, example_plain_env)
+    sampled = [t for t, _ in rocket.parachutes[0].clean_pressure_signal]
+    assert flight.apogee_time in flight.solution_array[:, 0]
+    assert np.all(np.diff(flight.solution_array[:, 0]) > 0)
+    assert np.all(np.diff(sampled) > 0)
 
 
 def test_every_sample_of_the_flight_is_evaluated_once(
