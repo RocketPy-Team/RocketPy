@@ -384,6 +384,7 @@ def test_stochastic_rail_buttons_create_object(stochastic_rail_buttons):
     obj = stochastic_rail_buttons.create_object()
     assert isinstance(obj, RailButtons)
 
+
 @pytest.mark.parametrize(
     "source",
     [

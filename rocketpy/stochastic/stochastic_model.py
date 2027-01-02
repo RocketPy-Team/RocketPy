@@ -2,6 +2,7 @@
 Defines the `StochasticModel` class, which is used as a base class for all other
 Stochastic classes.
 """
+
 from pathlib import Path
 
 import numpy as np
