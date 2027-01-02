@@ -66,6 +66,7 @@ from .stochastic import (
     StochasticEnvironment,
     StochasticFlight,
     StochasticFreeFormFins,
+    StochasticHybridMotor,
     StochasticNoseCone,
     StochasticParachute,
     StochasticRocket,

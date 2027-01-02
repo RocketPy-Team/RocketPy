@@ -15,6 +15,7 @@ input parameters, enabling robust Monte Carlo simulations.
    stochastic_environment
    stochastic_motor_model
    stochastic_solid_motor
+   stochastic_hybrid_motor
    stochastic_generic_motor
    stochastic_nose_cone
    stochastic_trapezoidal_fins

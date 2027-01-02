@@ -261,6 +261,83 @@ from the nominal values of the ``motor`` object.
     results each time, as the values are always randomly sampled from the defined
     distributions.
 
+Example 2: Stochastic Hybrid Motor
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+:class:`rocketpy.stochastic.StochasticHybridMotor` takes the grain and motor
+arguments of ``StochasticSolidMotor``, plus ``tank_position``. Add the tanks to the
+``HybridMotor`` first, since the stochastic motor reads them when it is created:
+
+.. jupyter-execute::
+
+    from rocketpy import (
+        CylindricalTank,
+        Fluid,
+        HybridMotor,
+        MassFlowRateBasedTank,
+        StochasticHybridMotor,
+    )
+
+    oxidizer_tank = MassFlowRateBasedTank(
+        name="oxidizer tank",
+        geometry=CylindricalTank(radius=0.07, height=0.8),
+        flux_time=5,
+        initial_liquid_mass=10,
+        initial_gas_mass=0.1,
+        liquid_mass_flow_rate_in=0,
+        gas_mass_flow_rate_in=0,
+        liquid_mass_flow_rate_out=1.9,
+        gas_mass_flow_rate_out=0,
+        liquid=Fluid(name="N2O_l", density=1000),
+        gas=Fluid(name="N2O_g", density=100),
+    )
+
+    hybrid_motor = HybridMotor(
+        thrust_source=2000,
+        burn_time=5,
+        dry_mass=5,
+        dry_inertia=(1, 1, 0.05),
+        nozzle_radius=0.035,
+        grain_number=1,
+        grain_density=900,
+        grain_outer_radius=0.05,
+        grain_initial_inner_radius=0.025,
+        grain_initial_height=0.4,
+        grain_separation=0,
+        grains_center_of_mass_position=0.3,
+        center_of_dry_mass_position=0.5,
+        nozzle_position=0,
+    )
+    hybrid_motor.add_tank(oxidizer_tank, position=1.0)
+
+    stochastic_hybrid_motor = StochasticHybridMotor(
+        hybrid_motor=hybrid_motor,
+        dry_mass=0.2,
+        grain_density=(900, 20),
+        tank_position=0.01,
+    )
+
+    stochastic_hybrid_motor.visualize_attributes()
+
+Positions are in meters, in the coordinate system of the motor. For a motor with
+several tanks, a standard deviation applies to each tank around its own position,
+and the tanks are drawn independently. To describe them one by one, pass a list
+with one entry per tank, in the order they were added. For example, with two
+tanks::
+
+    # The first tank varies by 1 cm, and the second one stays where it is
+    StochasticHybridMotor(hybrid_motor=motor, tank_position=[0.01, None])
+
+    # Each tank has its own nominal position and standard deviation
+    StochasticHybridMotor(
+        hybrid_motor=motor, tank_position=[(0.8, 0.01), (1.9, 0.02)]
+    )
+
+.. note::
+    The tanks themselves are not randomized: their fluids, geometry and mass flow
+    are those of the motor given. This includes the time at which they empty, so
+    varying ``burn_out_time`` changes the thrust curve but not the tanks.
+
 
 Determining Uncertainties
 -------------------------

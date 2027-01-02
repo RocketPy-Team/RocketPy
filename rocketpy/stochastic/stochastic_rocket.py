@@ -7,6 +7,7 @@ from rocketpy.control import _Controller
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
 from rocketpy.mathutils.vector_matrix import Vector
 from rocketpy.motors.empty_motor import EmptyMotor
+from rocketpy.motors.hybrid_motor import HybridMotor
 from rocketpy.motors.motor import GenericMotor, Motor
 from rocketpy.motors.solid_motor import SolidMotor
 from rocketpy.rocket.aero_surface import (
@@ -22,6 +23,7 @@ from rocketpy.rocket.components import Components
 from rocketpy.rocket.parachute import Parachute
 from rocketpy.rocket.rocket import Rocket
 from rocketpy.stochastic.stochastic_generic_motor import StochasticGenericMotor
+from rocketpy.stochastic.stochastic_hybrid_motor import StochasticHybridMotor
 from rocketpy.stochastic.stochastic_motor_model import StochasticMotorModel
 from rocketpy.tools import _seed_sequence_from, _seed_sequence_to_int
 
@@ -312,9 +314,11 @@ class StochasticRocket(StochasticModel):
         if not isinstance(motor, (Motor, StochasticMotorModel)):
             raise StochasticTypeError("`motor` must be a StochasticMotor or Motor type")
         if isinstance(motor, Motor):
-            # TODO implement HybridMotor and LiquidMotor stochastic models
+            # TODO implement LiquidMotor stochastic model
             if isinstance(motor, SolidMotor):
                 motor = StochasticSolidMotor(solid_motor=motor)
+            elif isinstance(motor, HybridMotor):
+                motor = StochasticHybridMotor(hybrid_motor=motor)
             elif isinstance(motor, GenericMotor):
                 motor = StochasticGenericMotor(generic_motor=motor)
             else:
