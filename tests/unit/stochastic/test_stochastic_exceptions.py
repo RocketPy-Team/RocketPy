@@ -90,12 +90,16 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="airfoil_shape_n_by_3",
         ),
         pytest.param(
-            lambda: _validate_airfoil_mixin()._validate_airfoil([([0, 1, 2], "degrees")]),
+            lambda: _validate_airfoil_mixin()._validate_airfoil(
+                [([0, 1, 2], "degrees")]
+            ),
             StochasticValueError,
             id="airfoil_one_dimensional",
         ),
         pytest.param(
-            lambda: _validate_airfoil_mixin()._validate_airfoil([([[0, 0], [1]], "degrees")]),
+            lambda: _validate_airfoil_mixin()._validate_airfoil(
+                [([[0, 0], [1]], "degrees")]
+            ),
             StochasticValueError,
             id="airfoil_ragged_rows",
         ),
