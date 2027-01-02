@@ -44,6 +44,37 @@ def test_nose_cone_center_of_pressure_matches_shape(kind, power):
 
 
 @pytest.mark.parametrize(
+    "kind, power",
+    [
+        ("conical", None),
+        ("ogive", None),
+        ("elliptical", None),
+        ("vonkarman", None),
+        ("lvhaack", None),
+        ("parabolic", None),
+        ("powerseries", 0.5),
+    ],
+)
+@pytest.mark.parametrize(
+    "attribute, initial_value", [("length", 0.1), ("base_radius", 0.03)]
+)
+def test_nose_cone_setters_match_new_nose_cone(kind, power, attribute, initial_value):
+    """Checks that a nose cone whose length or base radius is changed is the
+    same as one created with the final dimensions."""
+    dimensions = {"length": 0.2, "base_radius": 0.06}
+    parameters = {"kind": kind, "power": power, "rocket_radius": 0.06}
+    expected = NoseCone(**dimensions, **parameters)
+
+    changed = NoseCone(**{**dimensions, attribute: initial_value}, **parameters)
+    setattr(changed, attribute, dimensions[attribute])
+
+    assert changed.k == pytest.approx(expected.k)
+    assert changed.cpz == pytest.approx(expected.cpz)
+    assert changed.clalpha(0) == pytest.approx(expected.clalpha(0))
+    np.testing.assert_allclose(changed.shape_vec, expected.shape_vec, atol=1e-12)
+
+
+@pytest.mark.parametrize(
     "power, bluffness",
     [
         (0, None),
