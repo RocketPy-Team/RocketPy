@@ -121,6 +121,16 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="airfoil_not_a_list",
         ),
         pytest.param(
+            lambda: _fins_model()._validate_airfoil([("naca", 1)]),
+            StochasticTypeError,
+            id="airfoil_unit_not_a_string",
+        ),
+        pytest.param(
+            lambda: _fins_model()._validate_airfoil([(1, "degrees")]),
+            StochasticTypeError,
+            id="airfoil_source_not_str_or_callable",
+        ),
+        pytest.param(
             lambda: _model_with_mass()._validate_positive_int_list("m", [-1]),
             StochasticValueError,
             id="negative_int_list",
