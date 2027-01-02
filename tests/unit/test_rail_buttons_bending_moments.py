@@ -6,13 +6,31 @@ of the calculate_rail_button_bending_moments method in isolation.
 
 import logging
 import warnings
+from unittest.mock import patch
 
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 
 from rocketpy import Environment, Flight
 from rocketpy.mathutils.function import Function
 from rocketpy.rocket.aero_surface.rail_buttons import RailButtons
+
+
+@pytest.fixture
+def crosswind_flight(calisto_robust, example_spaceport_env):
+    """Rail phase of Calisto in a crosswind, with a rail button height."""
+    calisto_robust.rail_buttons[0].component.button_height = 0.02
+    example_spaceport_env.set_atmospheric_model(
+        type="custom_atmosphere", temperature=300, wind_u=8, wind_v=5
+    )
+    return Flight(
+        rocket=calisto_robust,
+        environment=example_spaceport_env,
+        rail_length=5.2,
+        inclination=85,
+        max_time=1.0,
+    )
 
 
 def test_bending_moment_zero_without_rail_buttons(calisto_motorless):
@@ -101,6 +119,127 @@ def test_bending_moment_zero_with_default_button_height(calisto_motorless):
 
     # Verify default is None
     assert calisto_motorless.rail_buttons[0].component.button_height is None
+
+
+@pytest.mark.parametrize("angular_position", [0, 45, 100])
+def test_bending_moments_with_opposite_coordinate_system_orientations(
+    calisto_robust, calisto_nose_to_tail_robust, example_spaceport_env, angular_position
+):
+    """The same rocket described with opposite coordinate system orientations
+    must give the same bending moments. The angular position is measured in the
+    opposite direction in each orientation, so the same buttons are at
+    angular_position in one and at 360 - angular_position in the other. The
+    moments are compared in a crosswind and while both buttons are on the rail.
+
+    Parameters
+    ----------
+    calisto_robust : rocketpy.Rocket
+        Rocket with the "tail_to_nose" orientation.
+    calisto_nose_to_tail_robust : rocketpy.Rocket
+        The same rocket with the "nose_to_tail" orientation.
+    example_spaceport_env : rocketpy.Environment
+        Environment to be used, to which a constant wind is added.
+    angular_position : int
+        Angular position of the buttons in the "tail_to_nose" orientation, in
+        degrees.
+    """
+    # Arrange
+    example_spaceport_env.set_atmospheric_model(
+        type="custom_atmosphere", temperature=300, wind_u=8, wind_v=5
+    )
+
+    # Act
+    moments = []
+    for rocket in (calisto_robust, calisto_nose_to_tail_robust):
+        rocket.set_rail_buttons(
+            upper_button_position=0.082 * rocket._csys,
+            lower_button_position=-0.618 * rocket._csys,
+            angular_position=angular_position * rocket._csys % 360,
+        )
+        rocket.rail_buttons[0].component.button_height = 0.02
+        flight = Flight(
+            rocket=rocket,
+            environment=example_spaceport_env,
+            rail_length=5.2,
+            inclination=85,
+            max_time=1.0,
+        )
+        t = np.linspace(0, flight.out_of_rail_time, 10)
+        moments.append(
+            [
+                flight.rail_button1_bending_moment(t),
+                flight.rail_button2_bending_moment(t),
+            ]
+        )
+    tail_to_nose, nose_to_tail = np.array(moments)
+
+    # Assert
+    assert np.abs(tail_to_nose).max(axis=1).min() > 0.1
+    assert nose_to_tail == pytest.approx(tail_to_nose, rel=1e-3)
+
+
+@pytest.mark.parametrize("button, z_button", [(1, 0.082), (2, -0.618)])
+def test_bending_moment_is_the_moment_of_the_force_of_the_button(
+    crosswind_flight, button, z_button
+):
+    """The bending moment of a button is the size of the moment of its own force,
+    applied at the button height, about the center of dry mass."""
+    # Arrange: components along the radius, the tangent and the rocket axis
+    flight = crosswind_flight
+    normal = getattr(flight, f"rail_button{button}_normal_force")
+    shear = getattr(flight, f"rail_button{button}_shear_force")
+    t = normal.x_array
+    arm = [0.02, 0, z_button - flight.rocket.center_of_dry_mass_position]
+    force = np.column_stack((normal(t), shear(t), np.zeros(len(t))))
+    expected = np.linalg.norm(np.cross(arm, force), axis=1)
+
+    # Act
+    moment = getattr(flight, f"rail_button{button}_bending_moment")
+    max_moment = getattr(flight, f"max_rail_button{button}_bending_moment")
+
+    # Assert
+    assert np.abs(shear(t)).max() > 0.1
+    assert moment(t) == pytest.approx(expected)
+    assert max_moment == pytest.approx(expected.max())
+
+
+def test_upper_bending_moment_is_zero_during_tip_off(crosswind_flight):
+    """Only the lower button is on the rail during the tip-off phase."""
+    flight = crosswind_flight
+    t = (flight.out_of_rail_time + flight.tip_off_end_time) / 2
+
+    assert flight.tip_off_end_time > flight.out_of_rail_time
+    assert flight.rail_button1_bending_moment(t) == pytest.approx(0, abs=1e-9)
+    assert flight.rail_button2_bending_moment(t) > 1
+
+
+@pytest.mark.parametrize(
+    "plot, attributes",
+    [
+        (
+            "rail_buttons_forces",
+            ["rail_button{}_normal_force", "rail_button{}_shear_force"],
+        ),
+        ("rail_buttons_bending_moments", ["rail_button{}_bending_moment"]),
+    ],
+)
+@patch("matplotlib.pyplot.show")
+def test_rail_button_plots_show_the_reported_maximum(
+    mock_show,  # pylint: disable=unused-argument
+    crosswind_flight,
+    plot,
+    attributes,
+):
+    """The plots cover the tip-off phase, where the lower button can peak."""
+    getattr(crosswind_flight.plots, plot)()
+    axes = plt.gcf().axes
+
+    for ax, attribute in zip(axes, attributes, strict=True):
+        assert ax.get_xlim()[1] == pytest.approx(crosswind_flight.tip_off_end_time)
+        for button, line in enumerate(ax.lines, start=1):
+            maximum = getattr(crosswind_flight, "max_" + attribute.format(button))
+            assert np.abs(line.get_ydata()).max() == pytest.approx(maximum)
+    plt.close("all")
 
 
 def test_railbuttons_serialization_roundtrip():

@@ -2705,31 +2705,16 @@ class _FlightPlots:
 
                 ax1 = plt.subplot(111)
                 ax1.plot(
-                    self.flight.rail_button1_bending_moment[
-                        : self.flight.out_of_rail_time_index, 0
-                    ],
-                    self.flight.rail_button1_bending_moment[
-                        : self.flight.out_of_rail_time_index, 1
-                    ],
+                    self.flight.rail_button1_bending_moment[:, 0],
+                    self.flight.rail_button1_bending_moment[:, 1],
                     label="Upper Rail Button",
                 )
                 ax1.plot(
-                    self.flight.rail_button2_bending_moment[
-                        : self.flight.out_of_rail_time_index, 0
-                    ],
-                    self.flight.rail_button2_bending_moment[
-                        : self.flight.out_of_rail_time_index, 1
-                    ],
+                    self.flight.rail_button2_bending_moment[:, 0],
+                    self.flight.rail_button2_bending_moment[:, 1],
                     label="Lower Rail Button",
                 )
-                ax1.set_xlim(
-                    0,
-                    (
-                        self.flight.out_of_rail_time
-                        if self.flight.out_of_rail_time > 0
-                        else self.flight.tFinal
-                    ),
-                )
+                ax1.set_xlim(0, self.flight.rail_button2_bending_moment[-1, 0])
                 ax1.legend()
                 ax1.grid(True)
                 ax1.set_xlabel("Time (s)")
@@ -2762,31 +2747,16 @@ class _FlightPlots:
 
             ax1 = plt.subplot(211)
             ax1.plot(
-                self.flight.rail_button1_normal_force[
-                    : self.flight.out_of_rail_time_index, 0
-                ],
-                self.flight.rail_button1_normal_force[
-                    : self.flight.out_of_rail_time_index, 1
-                ],
+                self.flight.rail_button1_normal_force[:, 0],
+                self.flight.rail_button1_normal_force[:, 1],
                 label="Upper Rail Button",
             )
             ax1.plot(
-                self.flight.rail_button2_normal_force[
-                    : self.flight.out_of_rail_time_index, 0
-                ],
-                self.flight.rail_button2_normal_force[
-                    : self.flight.out_of_rail_time_index, 1
-                ],
+                self.flight.rail_button2_normal_force[:, 0],
+                self.flight.rail_button2_normal_force[:, 1],
                 label="Lower Rail Button",
             )
-            ax1.set_xlim(
-                0,
-                (
-                    self.flight.out_of_rail_time
-                    if self.flight.out_of_rail_time > 0
-                    else self.flight.tFinal
-                ),
-            )
+            ax1.set_xlim(0, self.flight.rail_button2_normal_force[-1, 0])
             ax1.legend()
             ax1.grid(True)
             ax1.set_xlabel(self.flight.rail_button1_normal_force.get_inputs()[0])
@@ -2795,31 +2765,16 @@ class _FlightPlots:
 
             ax2 = plt.subplot(212)
             ax2.plot(
-                self.flight.rail_button1_shear_force[
-                    : self.flight.out_of_rail_time_index, 0
-                ],
-                self.flight.rail_button1_shear_force[
-                    : self.flight.out_of_rail_time_index, 1
-                ],
+                self.flight.rail_button1_shear_force[:, 0],
+                self.flight.rail_button1_shear_force[:, 1],
                 label="Upper Rail Button",
             )
             ax2.plot(
-                self.flight.rail_button2_shear_force[
-                    : self.flight.out_of_rail_time_index, 0
-                ],
-                self.flight.rail_button2_shear_force[
-                    : self.flight.out_of_rail_time_index, 1
-                ],
+                self.flight.rail_button2_shear_force[:, 0],
+                self.flight.rail_button2_shear_force[:, 1],
                 label="Lower Rail Button",
             )
-            ax2.set_xlim(
-                0,
-                (
-                    self.flight.out_of_rail_time
-                    if self.flight.out_of_rail_time > 0
-                    else self.flight.tFinal
-                ),
-            )
+            ax2.set_xlim(0, self.flight.rail_button2_shear_force[-1, 0])
             ax2.legend()
             ax2.grid(True)
             ax2.set_xlabel(self.flight.rail_button1_shear_force.__inputs__[0])

@@ -278,6 +278,9 @@ During the rail launch phase, RocketPy calculates reaction forces and internal b
 - ``rail_button2_normal_force`` : Normal reaction force at lower rail button
 - ``rail_button2_shear_force`` : Shear (tangential) reaction force at lower rail button
 
+The normal force acts along the radius of the button. If the rocket has a single
+button, given as two at the same position, each of them reports half of its force.
+
 **Rail Button Bending Moments (N⋅m):**
 
 - ``rail_button1_bending_moment`` : Time-dependent bending moment at upper rail button attachment
@@ -287,12 +290,13 @@ During the rail launch phase, RocketPy calculates reaction forces and internal b
 
 **Calculation Method:**
 
-Bending moments are calculated using beam theory assuming simple supports (rail buttons provide reaction forces but no moment reaction at rail contact). The total moment combines:
+Bending moments are calculated using beam theory assuming simple supports (rail buttons provide reaction forces but no moment reaction at rail contact). The moment of each button is the magnitude of three perpendicular components, all from its own reaction force:
 
-1. Shear force × button height (cantilever moment from button standoff)
-2. Normal force × distance to center of dry mass (lever arm effect)
+1. Normal force × distance to center of dry mass (lever arm effect)
+2. Shear force × distance to center of dry mass (lever arm effect)
+3. Shear force × button height (cantilever moment from button standoff)
 
-Moments are zero after rail departure and represent internal structural loads for airframe and fastener stress analysis. Requires ``button_height`` to be defined when adding rail buttons via ``rocket.set_rail_buttons()``.
+Moments are zero after each button leaves the rail and represent internal structural loads for airframe and fastener stress analysis. Requires ``button_height`` to be defined when adding rail buttons via ``rocket.set_rail_buttons()``.
 
 .. note::
    See Issue #893 for implementation details and validation approach.
