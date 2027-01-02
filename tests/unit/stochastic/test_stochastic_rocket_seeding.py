@@ -225,8 +225,8 @@ def test_two_air_brakes_with_one_spec_stay_independent(
     """The air brakes are a plain list, so they take a different route through
     the reseed than the positioned collections do.
 
-    About the streams only. Both are added with one controller because the
-    rocket keeps a single one, which is a separate problem recorded in #1172.
+    About the streams only; both brakes share one controller here, which is
+    fine now that each brake keeps the controller it was added with.
     """
     for _ in range(2):
         stochastic_calisto.add_air_brakes(

@@ -1,3 +1,4 @@
+import copy
 import inspect
 from numbers import Real
 
@@ -288,6 +289,150 @@ def test_an_eccentricity_half_that_was_left_out_is_still_drawn(calisto):
     assert stochastic.last_rnd_dict["cp_eccentricity_y"] == rocket.cp_eccentricity_y
 
 
+def test_each_air_brake_keeps_its_own_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """Each brake flies the controller it was added with, not the last one added."""
+    first_controller = calisto_air_brakes_clamp_on._controllers[0]
+    second_controller = copy.copy(first_controller)
+    second_controller.name = "Second Controller"
+    second_controller.sampling_rate = 100
+    second_controller.initial_observed_variables = [1]
+
+    def second_function(  # pylint: disable=unused-argument
+        time, sampling_rate, state, state_history, observed, interactive
+    ):
+        return None
+
+    second_controller.base_controller_function = second_function
+
+    for controller in (first_controller, second_controller):
+        stochastic_calisto.add_air_brakes(
+            StochasticAirBrakes(
+                air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+                deployment_level=(0.5, 0.1),
+            ),
+            controller,
+        )
+
+    stochastic_calisto._set_stochastic(42)
+    rocket = stochastic_calisto.create_object()
+
+    assert len(rocket.air_brakes) == 2
+    assert [c.name for c in rocket._controllers] == [
+        first_controller.name,
+        second_controller.name,
+    ]
+    assert [c.sampling_rate for c in rocket._controllers] == [10, 100]
+    assert [c.initial_observed_variables for c in rocket._controllers] == [
+        None,
+        [1],
+    ]
+    assert rocket._controllers[0].base_controller_function is (
+        first_controller.base_controller_function
+    )
+    assert rocket._controllers[1].base_controller_function is second_function
+    # Each controller drives its own brake, in add order.
+    assert rocket._controllers[0].interactive_objects is rocket.air_brakes[0]
+    assert rocket._controllers[1].interactive_objects is rocket.air_brakes[1]
+
+
+def test_clearing_air_brakes_does_not_reuse_the_old_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """Controllers are keyed by brake, so clearing ``air_brakes`` and
+    adding a new brake cannot pair it with a removed brake's controller.
+    """
+    first_controller = calisto_air_brakes_clamp_on._controllers[0]
+    stochastic_calisto.add_air_brakes(
+        StochasticAirBrakes(
+            air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+            deployment_level=(0.5, 0.1),
+        ),
+        first_controller,
+    )
+    stochastic_calisto.air_brakes = []
+
+    second_controller = copy.copy(first_controller)
+    second_controller.sampling_rate = 100
+    stochastic_calisto.add_air_brakes(
+        StochasticAirBrakes(
+            air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+            deployment_level=(0.5, 0.1),
+        ),
+        second_controller,
+    )
+
+    stochastic_calisto._set_stochastic(42)
+    rocket = stochastic_calisto.create_object()
+
+    assert len(rocket.air_brakes) == 1
+    assert [c.sampling_rate for c in rocket._controllers] == [100]
+
+
+def test_air_brake_controller_returns_the_last_added_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """The deprecated singular attribute still works for old code: it
+    returns the last added brake's controller, with a warning."""
+    first_controller = calisto_air_brakes_clamp_on._controllers[0]
+    second_controller = copy.copy(first_controller)
+    for controller in (first_controller, second_controller):
+        stochastic_calisto.add_air_brakes(
+            StochasticAirBrakes(
+                air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+                deployment_level=(0.5, 0.1),
+            ),
+            controller,
+        )
+
+    with pytest.warns(DeprecationWarning, match="air_brake_controller"):
+        assert stochastic_calisto.air_brake_controller is second_controller
+
+
+def test_air_brake_controller_without_air_brakes(stochastic_calisto):
+    """With no brake added there is no controller to return, as before."""
+    with pytest.raises(AttributeError, match="air_brake_controller"):
+        stochastic_calisto.air_brake_controller  # pylint: disable=pointless-statement
+
+
+def test_add_air_brakes_rejects_a_non_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """A controller of the wrong type is rejected at add time, not left
+    to fail inside ``create_object`` after the brake has been drawn."""
+    brakes = StochasticAirBrakes(
+        air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+        deployment_level=(0.5, 0.1),
+    )
+
+    with pytest.raises(StochasticTypeError, match="controller"):
+        stochastic_calisto.add_air_brakes(brakes, object())
+
+    assert stochastic_calisto.air_brakes == []
+
+
+def test_create_object_rejects_a_brake_added_directly(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """A brake appended to ``air_brakes`` bypassing ``add_air_brakes``
+    has no recorded controller: ``create_object`` says so, instead of
+    raising a raw ``KeyError`` after drawing the brake."""
+    stochastic_calisto.air_brakes.append(
+        StochasticAirBrakes(
+            air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+            deployment_level=(0.5, 0.1),
+        )
+    )
+    stochastic_calisto._set_stochastic(42)
+
+    with pytest.raises(StochasticValueError, match="add_air_brakes"):
+        stochastic_calisto.create_object()
+
+    # The brake was not drawn before the failure.
+    assert stochastic_calisto.last_rnd_dict["air_brakes"] == []
+
+
 def test_create_object_keeps_the_input_rockets_eccentricities(calisto):
     """Eccentricities set on the nominal rocket are part of that rocket.
 
@@ -465,11 +610,21 @@ def test_rejected_air_brakes_add_keeps_the_controller(
     controller = calisto_air_brakes_clamp_on._controllers[0]
     stochastic_calisto.add_air_brakes(brakes, controller)
 
+    other_controller = copy.copy(controller)
+    other_controller.sampling_rate = 100
     with pytest.raises(StochasticValueError, match="already added"):
-        stochastic_calisto.add_air_brakes(brakes, object())
+        stochastic_calisto.add_air_brakes(brakes, other_controller)
 
     assert stochastic_calisto.air_brakes == [brakes]
-    assert stochastic_calisto.air_brake_controller is controller
+    # The rejected add did not swap in the bogus controller: the brake
+    # still flies the controller it was first added with.
+    stochastic_calisto._set_stochastic(42)
+    rocket = stochastic_calisto.create_object()
+    assert rocket._controllers[0].sampling_rate == controller.sampling_rate
+    assert (
+        rocket._controllers[0].base_controller_function
+        is controller.base_controller_function
+    )
 
 
 @pytest.mark.parametrize("declared, expected", [(None, 0.02), ([0.03], 0.03)])
