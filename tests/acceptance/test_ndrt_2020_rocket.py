@@ -4,6 +4,13 @@ import pytest
 from scipy.signal import savgol_filter
 
 from rocketpy import Environment, Flight, Rocket, SolidMotor
+from tests.acceptance.flight_metrics import altitude_curve_error, time_to_apogee_error
+
+# Limits of the accepted errors (issue #1260).  Each limit is the error measured
+# when the test was written plus a small margin, so that a change that makes the
+# flight worse fails.  Tighten the limit when a change makes the flight better.
+APOGEE_TIME_LIMIT = 0.30  # seconds; measured error 0.263 s with either weather file
+ALTITUDE_CURVE_LIMIT = 0.036  # RMSE / measured apogee; measured error 0.0340
 
 
 @pytest.mark.parametrize(
@@ -216,6 +223,26 @@ def test_ndrt_2020_rocket_data_asserts_acceptance(env_file):
     ]
     apogee_time_simulated = rocketpy_flight.apogee_time
 
+    # Shared metric definitions (issue #1260).  The record starts with the
+    # rocket on the pad, so its liftoff time is the first sample; RocketPy
+    # measures time from the start of the rail motion, so liftoff is at t = 0.
+    apogee_time_metric = time_to_apogee_error(
+        simulated_liftoff_time=0.0,
+        simulated_apogee_time=apogee_time_simulated,
+        measured_liftoff_time=float(df_ndrt_raven[" Time (s)"].iloc[0]),
+        measured_apogee_time=float(apogee_time_measured),
+    )
+    altitude_curve_metric = altitude_curve_error(
+        simulated_time=rocketpy_flight.solution_array[:, 0],
+        simulated_altitude=rocketpy_flight.solution_array[:, 3] - env.elevation,
+        measured_time=df_ndrt_raven[" Time (s)"].to_numpy(),
+        measured_altitude=df_ndrt_raven[" Altitude (m-AGL)"].to_numpy(),
+        simulated_liftoff_time=0.0,
+        measured_liftoff_time=float(df_ndrt_raven[" Time (s)"].iloc[0]),
+    )
+    apogee_time_metric.check(APOGEE_TIME_LIMIT)
+    altitude_curve_metric.check(ALTITUDE_CURVE_LIMIT)
+
     assert (
         abs(max(df_ndrt_raven[" Altitude (m-AGL)"]) - max(df_ndrt_rocketpy["Altitude"]))
         / max(df_ndrt_raven[" Altitude (m-AGL)"])
@@ -224,6 +251,3 @@ def test_ndrt_2020_rocket_data_asserts_acceptance(env_file):
     assert (max(velocity_raven_filt) - rocketpy_flight.max_speed) / max(
         velocity_raven_filt
     ) < 0.06
-    assert (
-        abs(apogee_time_measured - apogee_time_simulated) / apogee_time_simulated < 0.02
-    )
