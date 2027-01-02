@@ -3385,19 +3385,30 @@ class Flight:
             + self.az * self.attitude_vector_z
         )
 
+    def _power_on_time_mask(self, times):
+        """Boolean mask for time steps where the motor is burning."""
+        burn_start = self.rocket.motor.burn_start_time
+        burn_out = self.rocket.motor.burn_out_time
+        # Free-flight equations of motion apply thrust on (burn_start, burn_out),
+        # so when the flight starts before ignition the phase-boundary row at
+        # t == burn_start is still unpowered. When burn starts at t_initial
+        # (e.g. a rail launch), keep the inclusive lower bound.
+        if burn_start > self.t_initial:
+            return (times > burn_start) & (times < burn_out)
+        return (times >= burn_start) & (times < burn_out)
+
     @cached_property
     def max_acceleration_power_on_time(self):
         """Time at which the rocket reaches its maximum acceleration during
         motor burn."""
-        burn_out_time_index = find_closest(
-            self.acceleration.source[:, 0], self.rocket.motor.burn_out_time
-        )
-        if burn_out_time_index == 0:
-            return 0  # the burn out time is before the first time step
+        times = self.acceleration.source[:, 0]
+        power_on_indices = np.flatnonzero(self._power_on_time_mask(times))
+        if power_on_indices.size == 0:
+            return 0  # no time steps fall within the motor burn window
 
-        max_acceleration_time_index = np.argmax(
-            self.acceleration[:burn_out_time_index, 1]
-        )
+        max_acceleration_time_index = power_on_indices[
+            np.argmax(self.acceleration[power_on_indices, 1])
+        ]
         return self.acceleration[max_acceleration_time_index, 0]
 
     @cached_property
@@ -3407,19 +3418,22 @@ class Flight:
 
     @cached_property
     def max_acceleration_power_off_time(self):
-        """Time at which the rocket reaches its maximum acceleration after
-        motor burn."""
-        burn_out_time_index = find_closest(
-            self.acceleration.source[:, 0], self.rocket.motor.burn_out_time
-        )
-        max_acceleration_time_index = np.argmax(
-            self.acceleration[burn_out_time_index:, 1]
-        )
-        return self.acceleration[burn_out_time_index + max_acceleration_time_index, 0]
+        """Time at which the rocket reaches its maximum acceleration while the
+        motor is not burning."""
+        times = self.acceleration.source[:, 0]
+        power_off_indices = np.flatnonzero(~self._power_on_time_mask(times))
+        if power_off_indices.size == 0:
+            return self.acceleration[-1, 0]
+
+        max_acceleration_time_index = power_off_indices[
+            np.argmax(self.acceleration[power_off_indices, 1])
+        ]
+        return self.acceleration[max_acceleration_time_index, 0]
 
     @cached_property
     def max_acceleration_power_off(self):
-        """Maximum acceleration reached by the rocket after motor burn."""
+        """Maximum acceleration reached by the rocket while the motor is not
+        burning."""
         return self.acceleration.get_value_opt(self.max_acceleration_power_off_time)
 
     @cached_property

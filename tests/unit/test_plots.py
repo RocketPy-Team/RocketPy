@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import matplotlib.pyplot as plt
@@ -570,6 +571,32 @@ def test_animation_event_markers_and_phase(flight_calisto):
     assert plots._animation_phase(coast_time) == "COAST"
     # Late in the flight the rocket is descending (with or without a parachute).
     assert plots._animation_phase(stop) in ("DESCENT", "PARACHUTE DESCENT")
+
+
+@pytest.mark.parametrize(
+    ("time_value", "expected_phase"),
+    [
+        (0.0, "COAST"),
+        (1.5, "COAST"),
+        (2.0, "POWERED ASCENT"),
+        (3.5, "POWERED ASCENT"),
+        (5.0, "POWERED ASCENT"),
+        (6.0, "COAST"),
+        (20.0, "DESCENT"),
+    ],
+)
+def test_animation_phase_coast_before_delayed_ignition(time_value, expected_phase):
+    """Coast before burn_start_time is labeled COAST rather than POWERED ASCENT."""
+    stub_flight = SimpleNamespace(
+        rocket=SimpleNamespace(
+            motor=SimpleNamespace(burn_start_time=2.0, burn_out_time=5.0)
+        ),
+        apogee_time=15.0,
+        parachute_events=[],
+    )
+    plots = _FlightPlots(stub_flight)
+
+    assert plots._animation_phase(time_value) == expected_phase
 
 
 def test_animation_telemetry_panels(flight_calisto):
