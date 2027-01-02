@@ -121,7 +121,62 @@ class StochasticNoseCone(StochasticModel):
         return NoseCone(**generated_dict)
 
 
-class StochasticTrapezoidalFins(StochasticModel):
+class _FinAirfoilValidationMixin:
+    """Airfoil validation shared by the fin models.
+
+    Only the fin classes accept an ``airfoil`` input, so the check lives
+    here instead of on ``StochasticModel``.
+    """
+
+    def _validate_airfoil(self, airfoil):
+        """
+        Validate airfoil input.
+
+        Parameters
+        ----------
+        airfoil : list[tuple]
+            List of tuples with two items.
+
+        Raises
+        ------
+        StochasticTypeError, StochasticValueError
+            If the input is not in a valid format.
+        """
+        if airfoil is not None:
+            if not (
+                isinstance(airfoil, list)
+                and all(isinstance(member, tuple) for member in airfoil)
+            ):
+                raise StochasticTypeError("`airfoil` must be a list of tuples")
+            for member in airfoil:
+                if not len(member) == 2:
+                    raise StochasticValueError("`airfoil` tuples must have length 2")
+                if not isinstance(member[1], str):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string as the second item"
+                    )
+                if member[1] not in ("degrees", "radians"):
+                    raise StochasticValueError(
+                        "Airfoil angle unit must be 'degrees' or 'radians'."
+                    )
+                if isinstance(member[0], list):
+                    try:
+                        shape = np.shape(member[0])
+                    except ValueError:
+                        # Numpy refuses the rows of different lengths
+                        shape = ()
+                    if len(shape) != 2 or shape[1] != 2:
+                        raise StochasticValueError(
+                            "`airfoil` tuples must have shape (n,2)"
+                        )
+                elif not isinstance(member[0], str) and not callable(member[0]):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string or Function as "
+                        "the first item"
+                    )
+
+
+class StochasticTrapezoidalFins(_FinAirfoilValidationMixin, StochasticModel):
     """A Stochastic Trapezoidal Fins class that inherits from StochasticModel.
 
     See Also
@@ -231,7 +286,7 @@ class StochasticTrapezoidalFins(StochasticModel):
         return TrapezoidalFins(**generated_dict)
 
 
-class StochasticEllipticalFins(StochasticModel):
+class StochasticEllipticalFins(_FinAirfoilValidationMixin, StochasticModel):
     """A Stochastic Elliptical Fins class that inherits from StochasticModel.
 
     See Also
@@ -323,7 +378,7 @@ class StochasticEllipticalFins(StochasticModel):
         return EllipticalFins(**generated_dict)
 
 
-class StochasticFreeFormFins(StochasticModel):
+class StochasticFreeFormFins(_FinAirfoilValidationMixin, StochasticModel):
     """A Stochastic Free Form Fins class that inherits from StochasticModel.
 
     See Also

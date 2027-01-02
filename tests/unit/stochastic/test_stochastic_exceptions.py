@@ -17,6 +17,7 @@ from rocketpy.stochastic import (
     StochasticFreeFormFins,
     StochasticParachute,
     StochasticRocket,
+    StochasticTrapezoidalFins,
 )
 from rocketpy.stochastic.stochastic_model import StochasticModel
 
@@ -27,6 +28,22 @@ ENSEMBLE_ENVIRONMENT = SimpleNamespace(
 
 def _model_with_mass(**inputs):
     return StochasticModel(SimpleNamespace(mass=1.0), **inputs)
+
+
+def _fins_model():
+    fins = SimpleNamespace(
+        n=4,
+        root_chord=0.1,
+        tip_chord=0.05,
+        span=0.1,
+        rocket_radius=0.05,
+        cant_angle=0.0,
+        sweep_length=0.05,
+        sweep_angle=0.0,
+        airfoil=None,
+        name="fins",
+    )
+    return StochasticTrapezoidalFins(fins)
 
 
 def _free_form_fins(fins, shape_points):
@@ -77,31 +94,41 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="custom_sampler",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil([("naca", "x", "y")]),
+            lambda: _fins_model()._validate_airfoil([("naca", "x", "y")]),
             StochasticValueError,
             id="airfoil_tuple_length",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil(
+            lambda: _fins_model()._validate_airfoil(
                 [([[0, 0, 0], [1, 1, 1]], "degrees")]
             ),
             StochasticValueError,
             id="airfoil_shape_n_by_3",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil([([0, 1, 2], "degrees")]),
+            lambda: _fins_model()._validate_airfoil([([0, 1, 2], "degrees")]),
             StochasticValueError,
             id="airfoil_one_dimensional",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil([([[0, 0], [1]], "degrees")]),
+            lambda: _fins_model()._validate_airfoil([([[0, 0], [1]], "degrees")]),
             StochasticValueError,
             id="airfoil_ragged_rows",
         ),
         pytest.param(
-            lambda: _model_with_mass()._validate_airfoil("naca"),
+            lambda: _fins_model()._validate_airfoil("naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
+        ),
+        pytest.param(
+            lambda: _fins_model()._validate_airfoil([("naca", 1)]),
+            StochasticTypeError,
+            id="airfoil_unit_not_a_string",
+        ),
+        pytest.param(
+            lambda: _fins_model()._validate_airfoil([(1, "degrees")]),
+            StochasticTypeError,
+            id="airfoil_source_not_str_or_callable",
         ),
         pytest.param(
             lambda: _model_with_mass()._validate_positive_int_list("m", [-1]),
@@ -185,7 +212,7 @@ def test_stochastic_model_inputs_raise_the_matching_error(build, error):
 )
 def test_airfoil_inputs_that_are_in_shape_are_accepted(airfoil):
     """A (n, 2) array, a file path and a Function source stay valid."""
-    _model_with_mass()._validate_airfoil(airfoil)
+    _fins_model()._validate_airfoil(airfoil)
 
 
 def test_wrong_flight_inputs_raise_the_matching_error(flight_calisto_robust):
@@ -251,4 +278,4 @@ def test_wrong_rocket_components_raise_the_matching_error(calisto_robust, calist
 def test_stochastic_invalid_airfoil_unit():
     """Ensure an invalid airfoil angle unit raises StochasticValueError."""
     with pytest.raises(StochasticValueError):
-        _model_with_mass()._validate_airfoil([("naca", "deg")])
+        _fins_model()._validate_airfoil([("naca", "deg")])
