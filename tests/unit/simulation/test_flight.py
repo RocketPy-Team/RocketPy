@@ -1,5 +1,6 @@
 import json
 import os
+import warnings
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -483,6 +484,39 @@ def test_rail_buttons_forces(flight_calisto_custom_wind):
     assert pytest.approx(0.715483, abs=atol) == test.max_rail_button1_shear_force
     assert pytest.approx(5.135214, abs=atol) == test.max_rail_button2_normal_force
     assert pytest.approx(15.020664, abs=atol) == test.max_rail_button2_shear_force
+
+
+def test_rail_button_max_values_zero_without_rail_phase(
+    calisto_motorless, example_plain_env
+):
+    """Maximum rail button forces and bending moments must be zero when the
+    flight has no rail phase, instead of raising on the constant zero
+    Functions returned for the rail button forces.
+    """
+    # Arrange
+    calisto_motorless.set_rail_buttons(
+        upper_button_position=0.2,
+        lower_button_position=-0.5,
+    )
+    calisto_motorless.rail_buttons[0].component.button_height = 0.02
+    flight = Flight(
+        rocket=calisto_motorless,
+        environment=example_plain_env,
+        rail_length=5,
+        max_time=5,
+        initial_solution=[0, 0, 0, 1000, 0, 0, 50, 1, 0, 0, 0, 0, 0, 0],
+    )
+    assert flight.out_of_rail_time_index == 0
+
+    # Act and Assert
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        assert flight.max_rail_button1_normal_force == 0.0
+        assert flight.max_rail_button1_shear_force == 0.0
+        assert flight.max_rail_button2_normal_force == 0.0
+        assert flight.max_rail_button2_shear_force == 0.0
+        assert flight.max_rail_button1_bending_moment == 0.0
+        assert flight.max_rail_button2_bending_moment == 0.0
 
 
 def test_max_values(flight_calisto_robust):
