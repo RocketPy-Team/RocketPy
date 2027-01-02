@@ -12,6 +12,18 @@ from rocketpy.stochastic.custom_sampler import CustomSampler
 from ..tools import _seed_sequence_to_int, get_distribution
 
 
+class _Omitted:
+    """Default of an argument whose explicit ``None`` means something else than
+    leaving it out.
+    """
+
+    def __repr__(self):
+        return "<omitted>"
+
+
+_OMITTED = _Omitted()
+
+
 def _snapshot_of(value):
     """Returns a copy of value that a later write cannot reach.
 
@@ -198,18 +210,19 @@ class StochasticModel:
         and y in one call and a y that will not validate must not leave x
         already replaced.
 
-        ``None`` leaves any earlier declaration alone. It reads the same way
-        whether the caller wrote it or left the argument out, and removing on
-        the second reading would take away an axis nobody mentioned.
+        ``None`` replaces an earlier declaration with the nominal value. The
+        input keeps its entry, so its nominal is not read again when a later
+        call leaves it out, and declaring it again does not change the order of
+        the draws. ``_OMITTED`` leaves the declaration alone, so that an axis
+        nobody mentioned is not taken away.
         """
         inputs = tuple(inputs)
-        # A None that already has a configuration is an axis the caller left
-        # out, since an omitted argument arrives the same way. It keeps what it
-        # had: not validated again, and its kept nominal not read again.
+        # A declared input the caller left out keeps what it had: not validated
+        # again, and its kept nominal not read again.
         untouched = {
             name
             for name, value in inputs
-            if value is None and name in self.__stochastic_dict
+            if value is _OMITTED and name in self.__stochastic_dict
         }
         kept = {
             name: self.__nominal_values.pop(name)
@@ -218,7 +231,9 @@ class StochasticModel:
         }
         try:
             validated = [
-                getattr(self, name) if name in untouched else validate(name, value)
+                getattr(self, name)
+                if name in untouched
+                else validate(name, None if value is _OMITTED else value)
                 for name, value in inputs
             ]
         except BaseException:
@@ -228,7 +243,7 @@ class StochasticModel:
             self.__nominal_values.update(kept)
             raise
         for name, value in inputs:
-            if value is not None:
+            if value is not _OMITTED:
                 self.__stochastic_dict[name] = value
         return validated
 
@@ -681,7 +696,7 @@ class StochasticModel:
         StochasticTypeError
             If the input is not a list of integers.
         StochasticValueError
-            If any member is negative.
+            If any member is zero or negative.
         """
         if input_value is not None:
             error_msg = f"`{input_name}` must be a list of positive integers"
@@ -690,8 +705,29 @@ class StochasticModel:
                 and all(isinstance(member, int) for member in input_value)
             ):
                 raise StochasticTypeError(error_msg)
-            if not all(member >= 0 for member in input_value):
+            if not all(member > 0 for member in input_value):
                 raise StochasticValueError(error_msg)
+
+    def _validate_fixed_parameter(self, input_name, input_value):
+        """
+        Validate that a list input does not vary a fixed parameter.
+
+        Parameters
+        ----------
+        input_name : str
+            Name of the input argument.
+        input_value : list
+            Value of the input argument.
+
+        Raises
+        ------
+        StochasticValueError
+            If the list has more than one value.
+        """
+        if input_value is not None and len(input_value) > 1:
+            raise StochasticValueError(
+                f"`{input_name}` is a fixed parameter and cannot be varied"
+            )
 
     def _reset_custom_samplers(self, seed):
         """Seed each sampler, and each shared generator once.
@@ -751,6 +787,45 @@ class StochasticModel:
                 f"`{input_name}` must be a CustomSampler, not {type(sampler).__name__}"
             )
         return sampler
+
+    def _validate_airfoil(self, airfoil):
+        """
+        Validate airfoil input.
+
+        Parameters
+        ----------
+        airfoil : list[tuple]
+            List of tuples with two items.
+
+        Raises
+        ------
+        StochasticTypeError, StochasticValueError
+            If the input is not in a valid format.
+        """
+        # TODO: The _validate_airfoil should be defined in a child class.
+        if airfoil is not None:
+            if not (
+                isinstance(airfoil, list)
+                and all(isinstance(member, tuple) for member in airfoil)
+            ):
+                raise StochasticTypeError("`airfoil` must be a list of tuples")
+            for member in airfoil:
+                if not len(member) == 2:
+                    raise StochasticValueError("`airfoil` tuples must have length 2")
+                if not isinstance(member[1], str):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string as the second item"
+                    )
+                if isinstance(member[0], list):
+                    if len(np.shape(member[0])) != 2 and np.shape(member[0])[1] != 2:
+                        raise StochasticValueError(
+                            "`airfoil` tuples must have shape (n,2)"
+                        )
+                elif not isinstance(member[0], str) and not callable(member[0]):
+                    raise StochasticTypeError(
+                        "`airfoil` tuples must have a string or Function as "
+                        "the first item"
+                    )
 
     def dict_generator(self):
         """
