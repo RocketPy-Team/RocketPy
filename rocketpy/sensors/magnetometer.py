@@ -11,6 +11,10 @@ from rocketpy.prints.sensors_prints import _InertialSensorPrints
 from rocketpy.sensors.sensor import InertialSensor
 from rocketpy.tools import import_optional_dependency, inverted_haversine
 
+# The World Magnetic Model is a five-year model: its coefficients are valid from
+# their epoch to five years after it.
+WMM_VALIDITY_YEARS = 5
+
 if TYPE_CHECKING:  # pragma: no cover
     # Only needed for the annotations below. Importing the rocket package at
     # runtime would make rocketpy.sensors depend on it for nothing more than a
@@ -28,7 +32,9 @@ class Magnetometer(InertialSensor):
     quantization.
 
     The World Magnetic Model is evaluated with the optional dependency ``pywmm``,
-    installed with ``pip install rocketpy[sensors]``.
+    installed with ``pip install rocketpy[sensors]``. Its coefficients are only
+    valid for a few years after their epoch, so the sensor warns when the
+    Environment's date is outside that window.
 
     Attributes
     ----------
@@ -277,6 +283,9 @@ class Magnetometer(InertialSensor):
         # initialize the magnetic model. pywmm is an optional dependency, only
         # needed by this sensor, so it is imported here rather than with rocketpy
         self.wmm = import_optional_dependency("pywmm").WMMv2()
+        # Whether this flight was already warned that its date is outside the
+        # window the model is valid for: see _warn_if_outside_wmm_window
+        self._warned_outside_wmm_window = False
 
         # initialize InertialSensor class
         super().__init__(
@@ -322,6 +331,7 @@ class Magnetometer(InertialSensor):
         )
         self._communications_interference = Vector(self.communications_interference)
         self.communications_computed = False
+        self._warned_outside_wmm_window = False
 
     def _validate_soft_iron(self, soft_iron_distortion) -> None:
         """Checks and defines the soft_iron_distortion parameter."""
@@ -440,7 +450,9 @@ class Magnetometer(InertialSensor):
         Returns
         -------
         float
-            Decimal year, e.g. 2025.5 for the 1st of July 2025.
+            Decimal year, counted as in NOAA's WMM software: the 1st of January
+            at 0 h is the start of the year, and the time of day counts. For
+            example, 2027.5 for the 2nd of July 2027 at 12 h.
         """
         date = getattr(environment, "datetime_date", None)
         if date is None:
@@ -452,8 +464,37 @@ class Magnetometer(InertialSensor):
                 "Environment.set_date() to make this simulation reproducible.",
                 UserWarning,
             )
-        date_utils = import_optional_dependency("pywmm.date_utils")
-        return date_utils.decimal_year(date.strftime("%Y-%m-%d"))
+        start_of_year = date.replace(
+            month=1, day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        start_of_next_year = start_of_year.replace(year=date.year + 1)
+        return date.year + (date - start_of_year) / (start_of_next_year - start_of_year)
+
+    def _warn_if_outside_wmm_window(self, year) -> None:
+        """Warns, once per flight, when ``year`` is outside the window the
+        World Magnetic Model's coefficients are valid for.
+
+        Outside it the model is extrapolated, and its error grows with the
+        distance to the window. The window starts at the epoch of the
+        coefficients pywmm ships and lasts ``WMM_VALIDITY_YEARS``.
+
+        Parameters
+        ----------
+        year : float
+            Decimal year the field is evaluated at.
+        """
+        start = self.wmm.epoch
+        end = start + WMM_VALIDITY_YEARS
+        if self._warned_outside_wmm_window or start <= year < end:
+            return
+        self._warned_outside_wmm_window = True
+        warnings.warn(
+            f"The magnetometer evaluates the World Magnetic Model at {year:.2f}, "
+            f"outside the {start:g} to {end:g} window its coefficients are valid "
+            "for, so the geomagnetic field is extrapolated. Its error grows with "
+            "the distance to that window.",
+            UserWarning,
+        )
 
     def measure(self, time: float, **kwargs) -> None:
         """Obtains the simulated reading of the magnetometer for a given time step.
@@ -504,6 +545,7 @@ class Magnetometer(InertialSensor):
         )
         earth_radius = kwargs["environment"].earth_radius
         self.year = self._resolve_year(kwargs["environment"])
+        self._warn_if_outside_wmm_window(self.year)
         rocket = kwargs.get(
             "rocket"
         )  # if there is no distortion the rocket is not necessary
