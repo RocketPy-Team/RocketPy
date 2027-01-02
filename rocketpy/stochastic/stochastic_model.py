@@ -3,6 +3,8 @@ Defines the `StochasticModel` class, which is used as a base class for all other
 Stochastic classes.
 """
 
+from pathlib import Path
+
 import numpy as np
 
 from rocketpy.exceptions import StochasticTypeError, StochasticValueError
@@ -820,7 +822,7 @@ class StochasticModel:
                     raise StochasticValueError(
                         "Airfoil angle unit must be 'degrees' or 'radians'."
                     )
-                if isinstance(member[0], list):
+                if isinstance(member[0], (list, np.ndarray)):
                     try:
                         shape = np.shape(member[0])
                     except ValueError:
@@ -830,7 +832,7 @@ class StochasticModel:
                         raise StochasticValueError(
                             "`airfoil` tuples must have shape (n,2)"
                         )
-                elif not isinstance(member[0], str) and not callable(member[0]):
+                elif not isinstance(member[0], (str, Path)) and not callable(member[0]):
                     raise StochasticTypeError(
                         "`airfoil` tuples must have a string or Function as "
                         "the first item"
