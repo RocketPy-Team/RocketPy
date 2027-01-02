@@ -526,6 +526,36 @@ class StochasticRocket(StochasticModel):
         self.rail_buttons = Components()
         self.rail_buttons.add(rail_buttons, position)
 
+    @property
+    def air_brake_controller(self):
+        """The controller of the last air brake added.
+
+        .. deprecated::
+            Each air brake keeps the controller it was added with, so
+            there is no single controller for the rocket. This only
+            returns the last added brake's controller, for backwards
+            compatibility with code written before that change.
+
+        Raises
+        ------
+        AttributeError
+            If no air brake has been added yet.
+        """
+        for air_brake in reversed(self.air_brakes):
+            controller = self.__air_brake_controllers.get(air_brake)
+            if controller is not None:
+                warnings.warn(
+                    "`air_brake_controller` is deprecated: each air brake "
+                    "keeps its own controller, so this only returns the "
+                    "controller of the last air brake added.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                return controller
+        raise AttributeError(
+            "'StochasticRocket' object has no attribute 'air_brake_controller'"
+        )
+
     def add_air_brakes(self, air_brakes, controller):
         """Adds an air brake to the stochastic rocket.
 
@@ -538,6 +568,8 @@ class StochasticRocket(StochasticModel):
 
         Raises
         ------
+        StochasticTypeError
+            If ``controller`` is not a ``_Controller``.
         StochasticValueError
             If the same stochastic wrapper is already added to the rocket.
         """
@@ -545,6 +577,8 @@ class StochasticRocket(StochasticModel):
             raise StochasticTypeError(
                 "`air_brake` must be of AirBrakes or StochasticAirBrakes type"
             )
+        if not isinstance(controller, _Controller):
+            raise StochasticTypeError("`controller` must be of _Controller type")
         if isinstance(air_brakes, AirBrakes):
             air_brakes = StochasticAirBrakes(air_brakes=air_brakes)
         self._validate_new_component(air_brakes)
@@ -895,6 +929,26 @@ class StochasticRocket(StochasticModel):
         rocket.add_cp_eccentricity(*values[:2])
         rocket.add_thrust_eccentricity(*values[2:4])
 
+    def _controller_for(self, air_brake):
+        """The controller ``air_brake`` was added with.
+
+        Raises
+        ------
+        StochasticValueError
+            If the brake was appended directly to ``air_brakes`` instead
+            of being added through `add_air_brakes`, so no controller
+            was recorded for it.
+        """
+        try:
+            return self.__air_brake_controllers[air_brake]
+        except KeyError:
+            raise StochasticValueError(
+                "Air brakes must be added through `add_air_brakes`, "
+                "which records the controller each brake flies with; "
+                "a brake appended directly to `air_brakes` has no "
+                "controller."
+            ) from None
+
     def create_object(self):
         """Creates and returns a Rocket object from the randomly generated input
         arguments.
@@ -937,8 +991,10 @@ class StochasticRocket(StochasticModel):
             rocket.add_surfaces(surface, position_rnd)
 
         for stochastic_air_brake in self.air_brakes:
+            # Look the controller up before drawing the brake, so a brake
+            # with no recorded controller fails without consuming a draw.
+            controller = self._controller_for(stochastic_air_brake)
             air_brake = self._create_air_brake(stochastic_air_brake)
-            controller = self.__air_brake_controllers[stochastic_air_brake]
             _controller = _Controller(
                 interactive_objects=air_brake,
                 controller_function=controller.base_controller_function,

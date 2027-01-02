@@ -368,6 +368,69 @@ def test_clearing_air_brakes_does_not_reuse_the_old_controller(
     assert [c.sampling_rate for c in rocket._controllers] == [100]
 
 
+def test_air_brake_controller_returns_the_last_added_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """The deprecated singular attribute still works for old code: it
+    returns the last added brake's controller, with a warning."""
+    first_controller = calisto_air_brakes_clamp_on._controllers[0]
+    second_controller = copy.copy(first_controller)
+    for controller in (first_controller, second_controller):
+        stochastic_calisto.add_air_brakes(
+            StochasticAirBrakes(
+                air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+                deployment_level=(0.5, 0.1),
+            ),
+            controller,
+        )
+
+    with pytest.warns(DeprecationWarning, match="air_brake_controller"):
+        assert stochastic_calisto.air_brake_controller is second_controller
+
+
+def test_air_brake_controller_without_air_brakes(stochastic_calisto):
+    """With no brake added there is no controller to return, as before."""
+    with pytest.raises(AttributeError, match="air_brake_controller"):
+        stochastic_calisto.air_brake_controller  # pylint: disable=pointless-statement
+
+
+def test_add_air_brakes_rejects_a_non_controller(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """A controller of the wrong type is rejected at add time, not left
+    to fail inside ``create_object`` after the brake has been drawn."""
+    brakes = StochasticAirBrakes(
+        air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+        deployment_level=(0.5, 0.1),
+    )
+
+    with pytest.raises(StochasticTypeError, match="controller"):
+        stochastic_calisto.add_air_brakes(brakes, object())
+
+    assert stochastic_calisto.air_brakes == []
+
+
+def test_create_object_rejects_a_brake_added_directly(
+    stochastic_calisto, calisto_air_brakes_clamp_on
+):
+    """A brake appended to ``air_brakes`` bypassing ``add_air_brakes``
+    has no recorded controller: ``create_object`` says so, instead of
+    raising a raw ``KeyError`` after drawing the brake."""
+    stochastic_calisto.air_brakes.append(
+        StochasticAirBrakes(
+            air_brakes=calisto_air_brakes_clamp_on.air_brakes[0],
+            deployment_level=(0.5, 0.1),
+        )
+    )
+    stochastic_calisto._set_stochastic(42)
+
+    with pytest.raises(StochasticValueError, match="add_air_brakes"):
+        stochastic_calisto.create_object()
+
+    # The brake was not drawn before the failure.
+    assert stochastic_calisto.last_rnd_dict["air_brakes"] == []
+
+
 def test_create_object_keeps_the_input_rockets_eccentricities(calisto):
     """Eccentricities set on the nominal rocket are part of that rocket.
 
@@ -545,8 +608,10 @@ def test_rejected_air_brakes_add_keeps_the_controller(
     controller = calisto_air_brakes_clamp_on._controllers[0]
     stochastic_calisto.add_air_brakes(brakes, controller)
 
+    other_controller = copy.copy(controller)
+    other_controller.sampling_rate = 100
     with pytest.raises(StochasticValueError, match="already added"):
-        stochastic_calisto.add_air_brakes(brakes, object())
+        stochastic_calisto.add_air_brakes(brakes, other_controller)
 
     assert stochastic_calisto.air_brakes == [brakes]
     # The rejected add did not swap in the bogus controller: the brake
