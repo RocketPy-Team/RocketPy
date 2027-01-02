@@ -373,8 +373,8 @@ def test_magnetometer_ned_to_sensor_transformations():
         frame rotations through three independent checks.
 
     1. Comparing WMM reading: With the body and sensor frames aligned with the
-       inertial ENU frame (zero rotation), the reading matches the NOAA WMM2020
-       reference vector in Tesla ([B_east, B_north, -B_down]) with no unintended
+       inertial ENU frame (zero rotation), the reading matches the NOAA WMM2025
+       test value in Tesla ([B_east, B_north, -B_down]) with no unintended
        alteration.
     2. ENU -> BACS rotation: A +90° rotation about the z-axis rotates BACS +x
        to north and +y to west, yielding [B_north, -B_east, -B_down] and
@@ -384,9 +384,15 @@ def test_magnetometer_ned_to_sensor_transformations():
        z-axis ([0, 0, ||B||]), verifying the body-to-sensor transformation.
     """
 
-    env_2020 = Environment(date=(2020, 1, 1, 0), latitude=80, longitude=0, elevation=0)
-    # NOAA WMM2020 values for (2020.0, 0 km, 80° N, 0° E) in T
-    b_north_ref, b_east_ref, b_down_ref = 6276.4e-9, -146.3e-9, 54906.0e-9
+    env_2027 = Environment(
+        date=(2027, 7, 2, 12), latitude=-13, longitude=-59, elevation=0
+    )
+    # NOAA WMM2025 test values for (2027.5, 0 km, 13° S, 59° W) in T
+    b_north_ref, b_east_ref, b_down_ref = (
+        21365.849306e-9,
+        -6732.560620e-9,
+        -6112.313520e-9,
+    )
     relative_position, u_dot = Vector([0, 0, 0]), [0.0] * 13
 
     # 1) Comparing WMM reading
@@ -396,11 +402,11 @@ def test_magnetometer_ned_to_sensor_transformations():
         u=[0.0] * 6 + [1.0] + [0.0] * 6,
         u_dot=u_dot,
         relative_position=relative_position,
-        environment=env_2020,
+        environment=env_2027,
     )
     b_inertial = Vector(ideal_mag.measurement)
     assert ideal_mag.measurement == approx(
-        [b_east_ref, b_north_ref, -b_down_ref], rel=5e-2
+        [b_east_ref, b_north_ref, -b_down_ref], abs=0.01e-9
     )
 
     # 2) ENU -> BACS rotation
@@ -409,10 +415,10 @@ def test_magnetometer_ned_to_sensor_transformations():
         u=[0.0] * 6 + list(euler313_to_quaternions(np.pi / 2, 0.0, 0.0)) + [0.0] * 3,
         u_dot=u_dot,
         relative_position=relative_position,
-        environment=env_2020,
+        environment=env_2027,
     )
     assert ideal_mag.measurement == approx(
-        [b_north_ref, -b_east_ref, -b_down_ref], rel=5e-2
+        [b_north_ref, -b_east_ref, -b_down_ref], abs=0.01e-9
     )
 
     # 3) BACS -> Sensor rotation
@@ -430,7 +436,7 @@ def test_magnetometer_ned_to_sensor_transformations():
         u=[0.0] * 6 + quat_align_b + [0.0] * 3,
         u_dot=u_dot,
         relative_position=relative_position,
-        environment=env_2020,
+        environment=env_2027,
     )
     assert rotated_mag.measurement == approx([0.0, 0.0, abs(b_inertial)], abs=1e-12)
 

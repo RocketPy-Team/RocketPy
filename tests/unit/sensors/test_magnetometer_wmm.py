@@ -87,3 +87,57 @@ def test_the_window_warning_is_given_once_per_flight(calisto):
 
         assert len(magnetometer.measured_data) > 1
         assert len(_window_warnings(record)) == 1
+
+
+# Test values published by NOAA with the WMM2025 coefficients
+# (WMM2025COF/WMM2025_TestValues.txt): decimal year, height in km, geodetic
+# latitude and longitude in degrees, and the north (X), east (Y) and down (Z)
+# components in nT.
+NOAA_WMM2025_TEST_VALUES = [
+    (2025.0, 28, 89, -121, -255.388723, -1482.460628, 56194.288771),
+    (2025.5, 6, -36, -137, 23781.930678, 8786.698927, -32577.518648),
+    (2026.5, 14, 0, 80, 39431.415992, -2133.456168, -12188.838466),
+    (2027.5, 0, -13, -59, 21365.849306, -6732.560620, -6112.313520),
+    (2028.5, 59, 32, 163, 28217.104175, 75.200106, 26405.862611),
+    (2029.5, 33, 17, 5, 34021.976056, 531.446418, 8341.137769),
+]
+
+# The dates those decimal years stand for. 2028 is a leap year, so its middle
+# falls at 0 h rather than 12 h.
+DATES = {
+    2025.0: (2025, 1, 1, 0),
+    2025.5: (2025, 7, 2, 12),
+    2026.5: (2026, 7, 2, 12),
+    2027.5: (2027, 7, 2, 12),
+    2028.5: (2028, 7, 2, 0),
+    2029.5: (2029, 7, 2, 12),
+}
+
+
+@pytest.mark.parametrize(
+    "year, height, latitude, longitude, north, east, down",
+    NOAA_WMM2025_TEST_VALUES,
+    ids=[
+        f"{row[0]}, {row[2]} deg N, {row[3]} deg E" for row in NOAA_WMM2025_TEST_VALUES
+    ],
+)
+def test_the_field_matches_the_noaa_wmm2025_test_values(
+    year, height, latitude, longitude, north, east, down
+):
+    """With the body and sensor axes along the inertial (east, north, up)
+    axes, an ideal sensor reads the WMM field as [east, north, -down].
+
+    The sensor matches the published values to less than 0.001 nT. The 0.01 nT
+    tolerance still catches an epoch off by one day, which moves the field by
+    0.05 nT or more at these points."""
+    magnetometer = Magnetometer(sampling_rate=100)
+    environment = Environment(
+        date=DATES[year], latitude=latitude, longitude=longitude, elevation=0
+    )
+
+    _measure(magnetometer, environment, height=height * 1000)
+
+    assert magnetometer.year == pytest.approx(year, abs=1e-9)
+    assert magnetometer.measurement == pytest.approx(
+        [east * 1e-9, north * 1e-9, -down * 1e-9], abs=0.01e-9
+    )
