@@ -83,6 +83,23 @@ def test_stochastic_errors_are_the_matching_builtin():
             id="airfoil_tuple_length",
         ),
         pytest.param(
+            lambda: _validate_airfoil_mixin()._validate_airfoil(
+                [([[0, 0, 0], [1, 1, 1]], "degrees")]
+            ),
+            StochasticValueError,
+            id="airfoil_shape_n_by_3",
+        ),
+        pytest.param(
+            lambda: _validate_airfoil_mixin()._validate_airfoil([([0, 1, 2], "degrees")]),
+            StochasticValueError,
+            id="airfoil_one_dimensional",
+        ),
+        pytest.param(
+            lambda: _validate_airfoil_mixin()._validate_airfoil([([[0, 0], [1]], "degrees")]),
+            StochasticValueError,
+            id="airfoil_ragged_rows",
+        ),
+        pytest.param(
             lambda: _validate_airfoil_mixin()._validate_airfoil("naca"),
             StochasticTypeError,
             id="airfoil_not_a_list",
@@ -91,6 +108,11 @@ def test_stochastic_errors_are_the_matching_builtin():
             lambda: _model_with_mass()._validate_positive_int_list("m", [-1]),
             StochasticValueError,
             id="negative_int_list",
+        ),
+        pytest.param(
+            lambda: _model_with_mass()._validate_positive_int_list("m", [0]),
+            StochasticValueError,
+            id="zero_int_list",
         ),
         pytest.param(
             lambda: _model_with_mass()._validate_positive_int_list("m", "abc"),
@@ -153,6 +175,20 @@ def test_stochastic_model_inputs_raise_the_matching_error(build, error):
         build()
 
 
+@pytest.mark.parametrize(
+    "airfoil",
+    [
+        [([[0.0, 0.0], [1.0, 1.0]], "degrees")],
+        [("naca0012", "degrees")],
+        [(lambda x: x, "degrees")],
+    ],
+    ids=["n_by_2_array", "file_path", "function"],
+)
+def test_airfoil_inputs_that_are_in_shape_are_accepted(airfoil):
+    """A (n, 2) array, a file path and a Function source stay valid."""
+    _validate_airfoil_mixin()._validate_airfoil(airfoil)
+
+
 def test_wrong_flight_inputs_raise_the_matching_error(flight_calisto_robust):
     with pytest.raises(StochasticTypeError):
         StochasticFlight(flight=flight_calisto_robust, terminate_on_apogee="yes")
@@ -211,3 +247,9 @@ def test_wrong_rocket_components_raise_the_matching_error(calisto_robust, calist
         stochastic.add_air_brakes("air_brakes", controller=None)
     with pytest.raises(AssertionError):
         stochastic.set_rail_buttons("buttons")
+
+
+def test_stochastic_invalid_airfoil_unit():
+    """Ensure an invalid airfoil angle unit raises StochasticValueError."""
+    with pytest.raises(StochasticValueError):
+        _validate_airfoil_mixin()._validate_airfoil([("naca", "deg")])
