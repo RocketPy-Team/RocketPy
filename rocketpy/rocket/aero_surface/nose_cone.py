@@ -187,9 +187,10 @@ class NoseCone(AeroSurface):
     @base_radius.setter
     def base_radius(self, value):
         self._base_radius = value
-        self.evaluate_geometrical_parameters()
+        # Setting the kind again updates k and the curve, which for an ogive are
+        # calculated from the base radius
+        self.kind = self.kind
         self.evaluate_lift_coefficient()
-        self.evaluate_nose_shape()
 
     @property
     def length(self):
@@ -198,8 +199,9 @@ class NoseCone(AeroSurface):
     @length.setter
     def length(self, value):
         self._length = value
-        self.evaluate_center_of_pressure()
-        self.evaluate_nose_shape()
+        # Setting the kind again updates k and the curve, which for an ogive are
+        # calculated from the length
+        self.kind = self.kind
 
     @property
     def power(self):
