@@ -88,6 +88,7 @@ def setup_rocket_with_given_static_margin(rocket, static_margin):
 def _make_impact_event_state():
     flight = object.__new__(Flight)
     flight.env = SimpleNamespace(elevation=0)
+    flight.time_overshoot = False
     flight.solution = [
         [10.0, 0, 0, 1, 0, 0, -1],
         [11.0, 0, 0, -1, 0, 0, -1],
@@ -1159,21 +1160,21 @@ def _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, trigger):
     return rocket
 
 
-def _fly(rocket, env, **kwargs):
+def _fly(rocket, env, max_time=600, terminate_on_apogee=False, **kwargs):
     return Flight(
         rocket=rocket,
         environment=env,
         rail_length=5.2,
         inclination=85,
         heading=0,
-        terminate_on_apogee=False,
-        max_time=600,
+        terminate_on_apogee=terminate_on_apogee,
+        max_time=max_time,
         **kwargs,
     )
 
 
 @pytest.mark.parametrize("time_overshoot", [True, False])
-@pytest.mark.parametrize("t_deploy", [0.05, 0.2, 0.3])
+@pytest.mark.parametrize("t_deploy", [i / 100 for i in range(1, 37)])
 def test_time_trigger_before_rail_exit_is_refused(
     calisto_motorless, cesaroni_m1670, example_plain_env, t_deploy, time_overshoot
 ):
@@ -1204,6 +1205,57 @@ def test_callable_trigger_on_the_rail_is_refused(
 
 
 @pytest.mark.parametrize("time_overshoot", [True, False])
+def test_trigger_on_the_rail_is_refused_if_rocket_never_leaves_it(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    """The parachute used to be dropped without an error when the thrust could
+    not lift the rocket off the rail."""
+    calisto_motorless.mass = 500
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, ("time", 0.5))
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Parachute 'early' is set to deploy at 0\.5 s, "
+            r"but the flight ends at 30 s, before the rocket leaves the rail"
+        ),
+    ):
+        _fly(rocket, example_plain_env, max_time=30, time_overshoot=time_overshoot)
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+def test_trigger_on_the_rail_is_refused_if_flight_ends_on_it(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    """The rocket would leave the rail at about 0.36 s, but max_time comes first."""
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, ("time", 0.1))
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"Parachute 'early' is set to deploy at 0\.1 s, "
+            r"but the flight ends at 0\.2 s, before the rocket leaves the rail"
+        ),
+    ):
+        _fly(rocket, example_plain_env, max_time=0.2, time_overshoot=time_overshoot)
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
+def test_trigger_on_the_rail_is_not_called_again(
+    calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
+):
+    """A trigger that already fired is not evaluated at later samples."""
+    calls = []
+
+    def trigger(_pressure, _height, _state):
+        calls.append(True)
+        return True
+
+    rocket = _calisto_with_early_chute(calisto_motorless, cesaroni_m1670, trigger)
+    with pytest.raises(ValueError, match="before the rocket leaves the rail"):
+        _fly(rocket, example_plain_env, time_overshoot=time_overshoot)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("time_overshoot", [True, False])
 def test_time_trigger_after_rail_exit_still_deploys(
     calisto_motorless, cesaroni_m1670, example_plain_env, time_overshoot
 ):
@@ -1212,6 +1264,65 @@ def test_time_trigger_after_rail_exit_still_deploys(
     assert [(round(t, 6), p.name) for t, p in flight.parachute_events] == [
         (1.0, "early")
     ]
+
+
+@pytest.mark.parametrize("terminate_on_apogee", [True, False])
+@pytest.mark.parametrize("samples_before", [1, 5, 10])
+def test_time_trigger_just_before_apogee_deploys_on_time(
+    calisto_motorless,
+    cesaroni_m1670,
+    example_plain_env,
+    samples_before,
+    terminate_on_apogee,
+):
+    """The samples between the start of a solver step and the apogee inside it
+    used to be skipped, which delayed the parachute to the apogee."""
+    rocket = _calisto_with_early_chute(
+        calisto_motorless, cesaroni_m1670, lambda p, h, y: False
+    )
+    apogee_time = _fly(rocket, example_plain_env).apogee_time
+    t_deploy = (int(apogee_time * 100) - samples_before) / 100
+
+    rocket.parachutes.clear()
+    rocket.add_parachute("early", cd_s=1.0, trigger=("time", t_deploy), lag=0)
+    flight = _fly(rocket, example_plain_env, terminate_on_apogee=terminate_on_apogee)
+
+    assert [t for t, _ in flight.parachute_events] == pytest.approx([t_deploy])
+    assert flight.apogee_time > t_deploy
+    assert np.all(np.diff(flight.solution_array[:, 0]) > 0)
+
+
+def test_apogee_at_the_end_of_a_solver_step_is_not_repeated(
+    calisto_motorless, cesaroni_m1670, example_plain_env, monkeypatch
+):
+    """The apogee can be found exactly at the end of the solver step. That time
+    is already in the solution, and the samples of the step come only once."""
+    monkeypatch.setattr(
+        Flight,
+        "_Flight__root_find_apogee_time",
+        lambda flight, _phase: flight.solution[-1][0],
+    )
+    rocket = _calisto_with_early_chute(
+        calisto_motorless, cesaroni_m1670, lambda p, h, y: False
+    )
+    flight = _fly(rocket, example_plain_env)
+    sampled = [t for t, _ in rocket.parachutes[0].clean_pressure_signal]
+    assert flight.apogee_time in flight.solution_array[:, 0]
+    assert np.all(np.diff(flight.solution_array[:, 0]) > 0)
+    assert np.all(np.diff(sampled) > 0)
+
+
+def test_every_sample_of_the_flight_is_evaluated_once(
+    calisto_motorless, cesaroni_m1670, example_plain_env
+):
+    """No sample may be lost, or repeated, in the solver steps that contain the
+    rail exit, the end of the tip-off, the apogee and the impact."""
+    rocket = _calisto_with_early_chute(
+        calisto_motorless, cesaroni_m1670, lambda p, h, y: False
+    )
+    flight = _fly(rocket, example_plain_env, time_overshoot=True)
+    sampled = [round(t * 100) for t, _ in rocket.parachutes[0].clean_pressure_signal]
+    assert sampled == list(range(sampled[0], int(flight.t_final * 100) + 1))
 
 
 def test_atol_given_as_numpy_array(calisto, example_plain_env):

@@ -763,9 +763,14 @@ class Flight:
                     if self.__check_simulation_events(phase, phase_index, node_index):
                         break  # Stop if simulation termination event occurred
 
-                    # Process overshootable time nodes if enabled
-                    if self.time_overshoot and self.__process_overshootable_nodes(
-                        phase, phase_index, node_index
+                    # Process overshootable time nodes if enabled. If the step ends
+                    # exactly at the apogee, its samples were already processed
+                    if (
+                        self.time_overshoot
+                        and self.t != self.apogee_time
+                        and self.__process_overshootable_nodes(
+                            phase, phase_index, node_index
+                        )
                     ):
                         break
 
@@ -773,6 +778,9 @@ class Flight:
                     # Post-process controllers if needed
                     if self._controllers:
                         phase.derivative(self.t, self.y_sol, post_processing=True)
+
+        if len(self.out_of_rail_state) == 1:
+            self.__raise_if_triggered_on_rail()
 
         self.t_final = self.t
         self.__transform_pressure_signals_lists_to_functions()
@@ -911,6 +919,9 @@ class Flight:
             True if a parachute was triggered and the phase should break.
         """
         for parachute in node.parachutes:
+            if parachute not in self.parachutes:
+                continue  # Parachute already triggered, skip to next
+
             # Calculate and save pressure signal
             (
                 noisy_pressure,
@@ -929,11 +940,8 @@ class Flight:
             ):
                 continue  # Check next parachute
 
-            # Remove parachute from flight parachutes (if not already removed)
-            if parachute in self.parachutes:
-                self.parachutes.remove(parachute)
-            else:
-                continue  # Parachute already triggered, skip to next
+            # Remove parachute from flight parachutes
+            self.parachutes.remove(parachute)
 
             if self.__defer_trigger_on_rail(parachute, node.t):
                 continue
@@ -995,7 +1003,8 @@ class Flight:
 
         Deploying there would swap the rail dynamics for free flight, so the
         rocket would sink into the ground or lose the parachute at rail exit.
-        The error is raised at rail exit, once that time is known.
+        The error is raised at rail exit, once that time is known, or at the end of
+        the simulation if it ends before the rocket leaves the rail.
         """
         if len(self.out_of_rail_state) > 1:
             return False
@@ -1003,14 +1012,24 @@ class Flight:
         return True
 
     def __raise_if_triggered_on_rail(self):
-        """Raise if a parachute trigger fired before the rail exit."""
+        """Raise if a parachute trigger fired on the rail. Called at rail exit, or
+        at the end of a simulation that ended before the rocket left it."""
         if not self._triggered_on_rail:
             return
         parachute, t = self._triggered_on_rail[0]
+        if len(self.out_of_rail_state) == 1:
+            reason = (
+                f"but the flight ends at {round(self.t, 3):g} s, "
+                "before the rocket leaves the rail."
+            )
+        else:
+            reason = (
+                f"before the rocket leaves the rail at "
+                f"{round(self.out_of_rail_time, 3):g} s."
+            )
         raise ValueError(
             f"Parachute '{parachute.name}' is set to deploy at {round(t, 3):g} s, "
-            f"before the rocket leaves the rail at "
-            f"{round(self.out_of_rail_time, 3):g} s."
+            f"{reason}"
         )
 
     def __check_simulation_events(self, phase, phase_index, node_index):
@@ -1118,6 +1137,8 @@ class Flight:
         """
         # Determine final state when upper button is going out of rail
         self.t = self.__root_find_rail_exit_time(phase, self.effective_1rl)
+        if self.__process_samples_before_event(phase, phase_index, node_index):
+            return True
         interpolator = phase.solver.dense_output()
         self.y_sol = interpolator(self.t)
         self.solution[-1] = [self.t, *self.y_sol]
@@ -1173,6 +1194,8 @@ class Flight:
         """
         # Determine final state when lower button is going out of rail
         self.t = self.__root_find_rail_exit_time(phase, self.effective_2rl)
+        if self.__process_samples_before_event(phase, phase_index, node_index):
+            return True
         interpolator = phase.solver.dense_output()
         self.y_sol = interpolator(self.t)
         self.solution[-1] = [self.t, *self.y_sol]
@@ -1191,6 +1214,39 @@ class Flight:
         phase.solver.status = "finished"
         return True
 
+    def __root_find_apogee_time(self, phase):
+        """Find the time, within the last solver step, at which the vertical
+        velocity becomes zero.
+
+        Parameters
+        ----------
+        phase : FlightPhase
+            The current flight phase, whose solver has just taken a step that
+            ends with the rocket falling.
+
+        Returns
+        -------
+        float
+            Simulation time of the apogee, in seconds.
+        """
+        t0, vz0 = self.solution[-2][0], self.solution[-2][6]
+        t1, vz1 = self.solution[-1][0], self.solution[-1][6]
+        if vz0 < 0:
+            # The flight started already falling: estimate the past apogee
+            return find_root_linear_interpolation(t0, t1, vz0, vz1, 0)
+
+        interpolator = phase.solver.dense_output()
+
+        def vertical_velocity(t):
+            return interpolator(t)[5]
+
+        # The interpolation may differ from the solution by a rounding error
+        if vertical_velocity(t0) <= 0:
+            return t0
+        if vertical_velocity(t1) >= 0:
+            return t1
+        return brentq(vertical_velocity, t0, t1)
+
     def __handle_apogee_event(self, phase, phase_index, node_index):
         """Handle the apogee event.
 
@@ -1208,10 +1264,12 @@ class Flight:
         bool
             True if simulation should break, False otherwise.
         """
-        # Assume linear vz(t) to detect when vz = 0
-        t0, vz0 = self.solution[-2][0], self.solution[-2][6]
-        t1, vz1 = self.solution[-1][0], self.solution[-1][6]
-        t_root = find_root_linear_interpolation(t0, t1, vz0, vz1, 0)
+        t_root = self.__root_find_apogee_time(phase)
+        # Samples before the apogee come first: a parachute may open there
+        t_step_end, self.t = self.t, t_root
+        if self.__process_samples_before_event(phase, phase_index, node_index):
+            return True
+        self.t = t_step_end
         # Fetch state at t_root
         interpolator = phase.solver.dense_output()
         self.apogee_state = interpolator(t_root)
@@ -1233,9 +1291,9 @@ class Flight:
             phase.time_nodes.add_node(self.t, [], [], [])
             phase.solver.status = "finished"
             return True
-        elif len(self.solution) > 2:
+        elif self.solution[-2][0] < t_root < self.solution[-1][0]:
             # adding the apogee state to solution increases accuracy
-            # we can only do this if the apogee is not the first state
+            # we can only do this if the apogee is not at either end of the step
             self.solution.insert(-1, [t_root, *self.apogee_state])
         return False
 
@@ -1282,6 +1340,8 @@ class Flight:
         # Determine impact state at t_root
         self.t = self.t_final = valid_t_root[0] + self.solution[-2][0]
         interpolator = phase.solver.dense_output()
+        if self.__process_samples_before_event(phase, phase_index, node_index):
+            return True
         self.y_sol = self.impact_state = interpolator(self.t)
         # Roll back solution
         self.solution[-1] = [self.t, *self.y_sol]
@@ -1298,6 +1358,18 @@ class Flight:
         phase.time_nodes.add_node(self.t, [], [], [])
         phase.solver.status = "finished"
         return True
+
+    def __process_samples_before_event(self, phase, phase_index, node_index):
+        """Process the overshootable nodes between the start of the last solver
+        step and an event found inside it, before the event is recorded.
+
+        ``self.t`` must already be the time of the event. Returns True if a
+        parachute was triggered, in which case the event did not happen yet and
+        must not be recorded.
+        """
+        return self.time_overshoot and self.__process_overshootable_nodes(
+            phase, phase_index, node_index
+        )
 
     def __process_overshootable_nodes(self, phase, phase_index, node_index):
         """Process overshootable time nodes for parachutes, controllers, and sensors.
@@ -1415,6 +1487,9 @@ class Flight:
             True if a parachute was triggered and the simulation should break.
         """
         for parachute in overshootable_node.parachutes:
+            if parachute not in self.parachutes:
+                continue  # Parachute already triggered, skip to next
+
             is_ascending = overshootable_node.y_sol[5] >= 0
             trigger_falling_only = getattr(parachute, "_trigger_falling_only", False)
             trigger_needs_height = getattr(parachute, "_trigger_needs_height", True)
