@@ -81,11 +81,16 @@ maps = [
     "folium>=0.14",
 ]
 
+sensors = [
+    "pywmm>=1.1.1",
+]
+
 all = [
     "rocketpy[env-analysis]",
     "rocketpy[monte-carlo]",
     "rocketpy[animation]",
     "rocketpy[maps]",
+    "rocketpy[sensors]",
 ]
 
 

@@ -4,15 +4,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import numpy as np
-from pywmm import WMMv2
-from pywmm.calculator import calculate_geomagnetic
-from pywmm.date_utils import decimal_year
 
 from rocketpy.exceptions import InvalidParameterError
 from rocketpy.mathutils.vector_matrix import Matrix, Vector
 from rocketpy.prints.sensors_prints import _InertialSensorPrints
 from rocketpy.sensors.sensor import InertialSensor
-from rocketpy.tools import inverted_haversine
+from rocketpy.tools import import_optional_dependency, inverted_haversine
 
 if TYPE_CHECKING:  # pragma: no cover
     # Only needed for the annotations below. Importing the rocket package at
@@ -29,6 +26,9 @@ class Magnetometer(InertialSensor):
     distortions, including hard iron, soft iron (via plates), power wire
     interferences (via communication & ignition wires), thermal drifts, noise, and
     quantization.
+
+    The World Magnetic Model is evaluated with the optional dependency ``pywmm``,
+    installed with ``pip install rocketpy[sensors]``.
 
     Attributes
     ----------
@@ -274,8 +274,9 @@ class Magnetometer(InertialSensor):
         # reproducible: see ``_resolve_year``.
         self.year = None
 
-        # initialize the magnetic model
-        self.wmm = WMMv2()
+        # initialize the magnetic model. pywmm is an optional dependency, only
+        # needed by this sensor, so it is imported here rather than with rocketpy
+        self.wmm = import_optional_dependency("pywmm").WMMv2()
 
         # initialize InertialSensor class
         super().__init__(
@@ -451,7 +452,8 @@ class Magnetometer(InertialSensor):
                 "Environment.set_date() to make this simulation reproducible.",
                 UserWarning,
             )
-        return decimal_year(date.strftime("%Y-%m-%d"))
+        date_utils = import_optional_dependency("pywmm.date_utils")
+        return date_utils.decimal_year(date.strftime("%Y-%m-%d"))
 
     def measure(self, time: float, **kwargs) -> None:
         """Obtains the simulated reading of the magnetometer for a given time step.
@@ -602,7 +604,10 @@ class Magnetometer(InertialSensor):
             lat0, lon0, drift, bearing, earth_radius
         )
 
-        calculate_geomagnetic(self.wmm, latitude, longitude, year, altitude_wgs84_km)
+        calculator = import_optional_dependency("pywmm.calculator")
+        calculator.calculate_geomagnetic(
+            self.wmm, latitude, longitude, year, altitude_wgs84_km
+        )
 
         b_north = self.wmm.bx / 1e9
         b_east = self.wmm.by / 1e9

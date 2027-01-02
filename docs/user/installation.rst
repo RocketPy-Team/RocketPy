@@ -190,6 +190,14 @@ Once installed, you can build a map from a :class:`rocketpy.Flight` object:
 
 See :ref:`flightusage` for full details and parameter descriptions.
 
+**Magnetometer** — the Earth's magnetic field read by the
+:class:`rocketpy.Magnetometer` sensor, from the World Magnetic Model through
+`pywmm <https://github.com/dougc95/pywmm>`_:
+
+.. code-block:: shell
+
+    pip install rocketpy[sensors]
+
 **All extras** — install every optional dependency at once:
 
 .. code-block:: shell
