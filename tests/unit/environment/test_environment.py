@@ -60,6 +60,24 @@ def test_time_array_interval_helper_accepts_a_single_time():
     assert get_interval_date_from_time_array(SingleTimeArray()) == 0
 
 
+@pytest.mark.parametrize(
+    "time_array, units, expected_interval",
+    [
+        ([0, 6, 12], "hours since 2025-06-01 00:00:00", 6),
+        ([0, 6, 12], "hours since 2025-06-01 12:00:00", 6),
+        ([0, 30, 60], "minutes since 2025-06-01 00:00:00", 0.5),
+        ([0, 5, 10], "minutes since 2025-06-01 00:00:00", 0.083333),
+        ([0, 2, 4], "days since 2025-06-01 00:00:00", 48),
+    ],
+)
+def test_time_array_interval_is_a_duration(time_array, units, expected_interval):
+    """The interval does not depend on the time of day of the reference date."""
+    interval = get_interval_date_from_time_array(np.array(time_array), units)
+
+    assert interval == expected_interval
+    assert type(interval) is type(expected_interval)
+
+
 def test_create_ensemble_exports_and_activates_profiles(tmp_path):
     """Export user profiles and expose each member through Environment."""
     # Arrange

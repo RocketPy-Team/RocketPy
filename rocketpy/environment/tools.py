@@ -889,19 +889,21 @@ def get_interval_date_from_time_array(time_array, units=None):
 
     Returns
     -------
-    int
-        The interval in hours between times in the array, or 0 when the array
-        contains a single time.
+    int or float
+        The mean interval in hours between times in the array, or 0 when the
+        array contains a single time. Whole hours are returned as an int.
     """
     if len(time_array) < 2:
         return 0
 
     units = units or time_array.units
-    return netCDF4.num2date(
-        (time_array[-1] - time_array[0]) / (len(time_array) - 1),
-        units,
-        calendar="gregorian",
-    ).hour
+    first, last = (
+        netCDF4.num2date(time_array[index], units, calendar="gregorian")
+        for index in (0, -1)
+    )
+    hours = (last - first).total_seconds() / 3600 / (len(time_array) - 1)
+    hours = round(hours, 6)
+    return int(hours) if hours.is_integer() else hours
 
 
 # Geodesic conversions functions
