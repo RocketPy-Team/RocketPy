@@ -4,7 +4,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
-from rocketpy import Function, SolidMotor
+from rocketpy import Function, GenericMotor, SolidMotor
 
 BURN_TIME = 3.9
 GRAIN_NUMBER = 5
@@ -214,6 +214,20 @@ def test_export_eng_non_ascii_motor_name(tmp_path, cesaroni_m1670):
     assert description[0] == "Júpiter-2号機"
 
 
+def test_export_eng_keeps_dry_mass(tmp_path, cesaroni_m1670):
+    """Tests that the dry mass survives an export and an import."""
+    eng_file = str(tmp_path / "motor.eng")
+    cesaroni_m1670.export_eng(file_name=eng_file, motor_name="test_motor")
+
+    loaded_motor = GenericMotor.load_from_eng_file(eng_file)
+
+    # The file stores each mass with three significant digits.
+    assert loaded_motor.dry_mass == pytest.approx(cesaroni_m1670.dry_mass, abs=0.01)
+    assert loaded_motor.propellant_initial_mass == pytest.approx(
+        cesaroni_m1670.propellant_initial_mass, abs=0.01
+    )
+
+
 def tests_export_eng_asserts_exported_values_correct(cesaroni_m1670):
     """Tests the export_eng method. It checks whether the exported values
     of the thrust curve still match data_points.
@@ -239,7 +253,7 @@ def tests_export_eng_asserts_exported_values_correct(cesaroni_m1670):
         f"{1000 * 5 * (0.12 + 0.005):3.1f}",
         "0",
         f"{GRAIN_MASS:2.3}",
-        f"{GRAIN_MASS:2.3}",
+        f"{cesaroni_m1670.dry_mass + GRAIN_MASS:2.3}",
         "RocketPy",
     ]
 
