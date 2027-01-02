@@ -820,7 +820,7 @@ class StochasticModel:
                     raise StochasticValueError(
                         "Airfoil angle unit must be 'degrees' or 'radians'."
                     )
-                if isinstance(member[0], list):
+                if isinstance(member[0], (list, np.ndarray)):
                     try:
                         shape = np.shape(member[0])
                     except ValueError:
